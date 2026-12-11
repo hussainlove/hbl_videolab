@@ -18,7 +18,6 @@ import {
   ClipAnimationPreset,
   CustomFont,
   GLOW_COLOR_SWATCHES,
-  isTitleTrack,
   TextAnimation,
   TextConfig,
   TimelineClip,
@@ -332,9 +331,7 @@ export function TextStudioModal({
       a.category === 'Combo' &&
       (a.id === animationCombo || !animNeedle || a.label.toLowerCase().includes(animNeedle))
   );
-  const hasSelectedTitle = Boolean(
-    selectedTextClip && isTitleTrack(selectedTextClip.track) && selectedTextClip.textConfig
-  );
+  const hasSelectedTitle = Boolean(selectedTextClip && selectedTextClip.textConfig);
 
   const loadFromSelectedClip = () => {
     if (!selectedTextClip?.textConfig) return;
@@ -367,12 +364,12 @@ export function TextStudioModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5"
+      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-2.5 sm:p-5"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-4xl max-h-[90vh] bg-[#0F131C] border border-white/[0.12] rounded-xl shadow-[0_24px_80px_rgba(0,0,0,0.8)] flex flex-col overflow-hidden">
+      <div className="w-full max-w-4xl max-h-[92dvh] bg-[#0F131C] border border-white/[0.12] rounded-xl shadow-[0_24px_80px_rgba(0,0,0,0.8)] flex flex-col overflow-hidden">
         {/* Header */}
         <div className="px-4 sm:px-5 py-3.5 border-b border-white/[0.08] bg-[#0B0E16] flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-3 min-w-0">
@@ -569,7 +566,7 @@ export function TextStudioModal({
                     min={0.2}
                     max={60}
                     inputMin={0.1}
-                    inputMax={3600}
+                    inputMax={86400}
                     step={0.1}
                     unit="s"
                     onChange={setDuration}
@@ -580,7 +577,7 @@ export function TextStudioModal({
                     min={0}
                     max={300}
                     inputMin={0}
-                    inputMax={3600}
+                    inputMax={86400}
                     step={0.1}
                     unit="s"
                     onChange={setStartTime}

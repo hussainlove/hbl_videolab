@@ -42,8 +42,8 @@ export const PWAInstallButton: React.FC<{ compact?: boolean }> = ({ compact = fa
         </button>
 
         {showIOSGuide && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
-            <div className="w-full max-w-sm rounded-xl bg-[#141822] border border-white/[0.1] p-5 shadow-2xl space-y-4">
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-2.5 sm:p-4">
+            <div className="w-full max-w-sm max-h-[92dvh] overflow-y-auto studio-scroll rounded-xl bg-[#141822] border border-white/[0.1] p-4 sm:p-5 shadow-2xl space-y-4">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="font-display text-base font-semibold text-white">
                   Install HBL videolab Offline App
@@ -91,7 +91,7 @@ export const OfflineIndicator: React.FC = () => {
   if (isOnline || dismissed) return null;
 
   return (
-    <div className="fixed bottom-4 left-4 z-50 flex items-center gap-2 rounded-lg bg-[#141822]/95 border border-amber-400/40 px-3 py-2 text-xs font-medium text-amber-200 shadow-xl backdrop-blur-md">
+    <div className="fixed bottom-4 left-4 z-50 max-w-[calc(100vw-2rem)] flex items-center gap-2 rounded-lg bg-[#141822]/95 border border-amber-400/40 px-3 py-2 text-xs font-medium text-amber-200 shadow-xl backdrop-blur-md">
       <WifiOff className="w-3.5 h-3.5 text-amber-400 shrink-0" />
       <span>Offline Mode — Editing, Sync Captions & Export Ready</span>
       <button

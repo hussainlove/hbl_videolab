@@ -47,6 +47,32 @@ export function isAudioTrack(trackId: string): boolean {
   return getTrackKind(trackId) === 'A';
 }
 
+export function isRenderablePayloadClip(clip: { track: string }): boolean {
+  return !isAudioTrack(clip.track);
+}
+
+export function isVisualPayloadClip(clip: {
+  track: string;
+  textConfig?: unknown;
+  stickerConfig?: unknown;
+}): boolean {
+  return !isAudioTrack(clip.track) && !clip.textConfig && !clip.stickerConfig;
+}
+
+export function isTextPayloadClip(clip: {
+  track: string;
+  textConfig?: unknown;
+}): boolean {
+  return !isAudioTrack(clip.track) && Boolean(clip.textConfig);
+}
+
+export function isStickerPayloadClip(clip: {
+  track: string;
+  stickerConfig?: unknown;
+}): boolean {
+  return !isAudioTrack(clip.track) && Boolean(clip.stickerConfig);
+}
+
 export function getTrackControl(
   settings: TrackSettingsMap | undefined,
   trackId: string
@@ -82,7 +108,8 @@ function buildTrackDescriptor(kind: TrackKind, index: number): OrderedTrackInfo 
 export function getOrderedTracks(
   clips: Array<{ track: string }>,
   extraTrackIds: string[] = [],
-  trackSettings?: TrackSettingsMap
+  trackSettings?: TrackSettingsMap,
+  trackOrder?: TrackId[]
 ): OrderedTrackInfo[] {
   const maxByKind: Record<TrackKind, number> = { T: 1, V: 1, A: 1 };
   const register = (trackId: string) => {
@@ -97,18 +124,104 @@ export function getOrderedTracks(
   if (trackSettings) {
     for (const id of Object.keys(trackSettings)) register(id);
   }
+  if (trackOrder) {
+    for (const id of trackOrder) register(id);
+  }
 
-  const ordered: OrderedTrackInfo[] = [];
+  const defaultRenderable: OrderedTrackInfo[] = [];
   for (let i = maxByKind.T; i >= 1; i--) {
-    ordered.push(buildTrackDescriptor('T', i));
+    defaultRenderable.push(buildTrackDescriptor('T', i));
   }
   for (let i = maxByKind.V; i >= 1; i--) {
-    ordered.push(buildTrackDescriptor('V', i));
+    defaultRenderable.push(buildTrackDescriptor('V', i));
   }
+
+  const defaultAudio: OrderedTrackInfo[] = [];
   for (let i = 1; i <= maxByKind.A; i++) {
-    ordered.push(buildTrackDescriptor('A', i));
+    defaultAudio.push(buildTrackDescriptor('A', i));
   }
-  return ordered;
+
+  if (!trackOrder || trackOrder.length === 0) {
+    return [...defaultRenderable, ...defaultAudio];
+  }
+
+  const byId = new Map<string, OrderedTrackInfo>();
+  for (const t of defaultRenderable) byId.set(t.id, t);
+  for (const t of defaultAudio) byId.set(t.id, t);
+
+  const orderedRenderable: OrderedTrackInfo[] = [];
+  const orderedAudio: OrderedTrackInfo[] = [];
+  const placed = new Set<string>();
+
+  for (const id of trackOrder) {
+    const desc = byId.get(id);
+    if (!desc || placed.has(id)) continue;
+    placed.add(id);
+    if (desc.kind === 'A') orderedAudio.push(desc);
+    else orderedRenderable.push(desc);
+  }
+
+  // Insert any newly discovered renderable tracks cleanly (new V2+/T2+ sit near top of their kind or top overlay)
+  for (const desc of defaultRenderable) {
+    if (placed.has(desc.id)) continue;
+    placed.add(desc.id);
+    if (desc.index > 1) {
+      orderedRenderable.unshift(desc);
+    } else {
+      orderedRenderable.push(desc);
+    }
+  }
+
+  for (const desc of defaultAudio) {
+    if (placed.has(desc.id)) continue;
+    placed.add(desc.id);
+    orderedAudio.push(desc);
+  }
+
+  return [...orderedRenderable, ...orderedAudio];
+}
+
+export function moveTrackInOrder(
+  orderedTrackIds: TrackId[],
+  trackId: TrackId,
+  target: 'up' | 'down' | number
+): TrackId[] {
+  const isAudio = isAudioTrack(trackId);
+  const renderable = orderedTrackIds.filter((id) => !isAudioTrack(id));
+  const audio = orderedTrackIds.filter((id) => isAudioTrack(id));
+  const list = isAudio ? [...audio] : [...renderable];
+  const fromIdx = list.indexOf(trackId);
+  if (fromIdx === -1) return orderedTrackIds;
+
+  let toIdx = fromIdx;
+  if (target === 'up') {
+    toIdx = Math.max(0, fromIdx - 1);
+  } else if (target === 'down') {
+    toIdx = Math.min(list.length - 1, fromIdx + 1);
+  } else {
+    toIdx = Math.max(0, Math.min(list.length - 1, Math.round(target)));
+  }
+
+  if (toIdx === fromIdx) return orderedTrackIds;
+  const [removed] = list.splice(fromIdx, 1);
+  list.splice(toIdx, 0, removed);
+
+  return isAudio ? [...renderable, ...list] : [...list, ...audio];
+}
+
+/**
+ * Returns draw priority rank (higher = foreground overlay drawn on top).
+ * When `trackOrder` is supplied (top row = index 0 = top overlay), respects exact custom track order.
+ */
+export function getTrackLayerRank(trackId: TrackId, trackOrder?: TrackId[]): number {
+  if (trackOrder && trackOrder.length > 0) {
+    const renderable = trackOrder.filter((id) => !isAudioTrack(id));
+    const idx = renderable.indexOf(trackId);
+    if (idx !== -1) {
+      return (renderable.length - idx) * 1000;
+    }
+  }
+  return (isTitleTrack(trackId) ? 10000 : 0) + getTrackIndex(trackId);
 }
 
 export function findOrExpandTrackForSpan(
@@ -160,6 +273,28 @@ export function findOrExpandTrackForSpan(
   return makeTrackId(kind, maxIndex + 1);
 }
 
+export function getExpectedTrackKindForAsset(assetType: MediaType): TrackKind {
+  return assetType === 'audio' ? 'A' : 'V';
+}
+
+export function getExpectedTrackKindForClip(clip: {
+  track: string;
+  textConfig?: unknown;
+  stickerConfig?: unknown;
+}): TrackKind {
+  if (isAudioTrack(clip.track)) return 'A';
+  if (clip.textConfig || clip.stickerConfig) return 'T';
+  return 'V';
+}
+
+export function resolveCompatiblePreferredTrack(
+  expectedKind: TrackKind,
+  preferredTrackId?: TrackId
+): TrackId | undefined {
+  if (!preferredTrackId) return undefined;
+  return getTrackKind(preferredTrackId) === expectedKind ? preferredTrackId : undefined;
+}
+
 export type AspectRatio = '16:9' | '9:16' | '1:1' | '4:5';
 
 export type KenBurnsPreset =
@@ -170,7 +305,38 @@ export type KenBurnsPreset =
   | 'pan-right'
   | 'pan-zoom';
 
-export type FilterPreset = 'neutral' | 'warm-film' | 'cool-slate' | 'mono-contrast' | 'vivid';
+export type FilterPreset =
+  | 'neutral'
+  | 'warm-film'
+  | 'cool-slate'
+  | 'mono-contrast'
+  | 'vivid'
+  | 'clarendon'
+  | 'juno'
+  | 'lark'
+  | 'gingham'
+  | 'valencia'
+  | 'nashville'
+  | 'xpro2'
+  | 'lofi'
+  | 'toaster'
+  | 'aden'
+  | 'reyes'
+  | 'ludwig'
+  | 'perpetua'
+  | 'slumber'
+  | 'kodak-portra'
+  | 'fuji-velvia'
+  | 'teal-orange-lut'
+  | 'golden-hour'
+  | 'cyberpunk-lut'
+  | 'moonlight'
+  | 'matte-fade'
+  | 'bleach-bypass'
+  | 'sepia-antique'
+  | 'mocha-espresso'
+  | 'rose-pastel'
+  | 'emerald-cine';
 
 export type TextFontFamily = string;
 
@@ -269,7 +435,14 @@ export type VisualEffectPreset =
   | 'sketch-ink'
   | 'pop-poster'
   | 'flash-strobe'
-  | 'fisheye-vignette';
+  | 'fisheye-vignette'
+  | 'black-noise'
+  | 'white-noise'
+  | 'bw-dust-noise'
+  | 'frame-electro'
+  | 'black-fade'
+  | 'border'
+  | 'outline';
 
 export type VisualEffectCategory = 'Glow' | 'Blur' | 'Mosaic' | 'Cinema' | 'Glitch' | 'Stylize';
 
@@ -435,7 +608,7 @@ export const VISUAL_EFFECT_PRESETS: VisualEffectInfo[] = [
     accent: '#818CF8',
     defaultGlowColor: '#818CF8',
     defaultGlowIntensity: 18,
-    builtIn: false,
+    builtIn: true,
   },
   {
     id: 'frosted-glass',
@@ -721,10 +894,104 @@ export const VISUAL_EFFECT_PRESETS: VisualEffectInfo[] = [
     defaultGlowIntensity: 0,
     builtIn: false,
   },
+  {
+    id: 'black-noise',
+    label: 'Black Noise',
+    category: 'Glitch',
+    description: 'Dark static charcoal noise speckles & analog interference',
+    accent: '#64748B',
+    defaultGlowColor: '#334155',
+    defaultGlowIntensity: 0,
+    builtIn: true,
+  },
+  {
+    id: 'white-noise',
+    label: 'White Noise',
+    category: 'Glitch',
+    description: 'Bright snow white static noise & high-frequency TV grain',
+    accent: '#F8FAFC',
+    defaultGlowColor: '#E2E8F0',
+    defaultGlowIntensity: 18,
+    builtIn: true,
+  },
+  {
+    id: 'bw-dust-noise',
+    label: 'B&W Dust Noise',
+    category: 'Glitch',
+    description: 'Monochrome black & white analog dust particles, film hair scratches & static noise speckles',
+    accent: '#CBD5E1',
+    defaultGlowColor: '#94A3B8',
+    defaultGlowIntensity: 0,
+    builtIn: true,
+  },
+  {
+    id: 'frame-electro',
+    label: 'Frame Electro',
+    category: 'Glow',
+    description: 'High-voltage animated electric plasma lightning border frame',
+    accent: '#22D3EE',
+    defaultGlowColor: '#22D3EE',
+    defaultGlowIntensity: 55,
+    builtIn: true,
+  },
+  {
+    id: 'black-fade',
+    label: 'Black Fade',
+    category: 'Cinema',
+    description: 'Deep cinematic black fade vignette & smooth dark edge fade',
+    accent: '#475569',
+    defaultGlowColor: '#0F172A',
+    defaultGlowIntensity: 0,
+    builtIn: true,
+  },
+  {
+    id: 'border',
+    label: 'Border',
+    category: 'Stylize',
+    description: 'Customizable frame border effect around image or video clips',
+    accent: '#F8FAFC',
+    defaultGlowColor: '#FFFFFF',
+    defaultGlowIntensity: 0,
+    builtIn: true,
+  },
+  {
+    id: 'outline',
+    label: 'Outline',
+    category: 'Stylize',
+    description: 'Crisp silhouette outline effect for cutout characters, PNGs, or frames',
+    accent: '#38BDF8',
+    defaultGlowColor: '#38BDF8',
+    defaultGlowIntensity: 0,
+    builtIn: true,
+  },
 ];
 
 export type FramePreset =
   | 'none'
+  | 'solid-thin'
+  | 'solid-thick'
+  | 'double-line'
+  | 'dashed-border'
+  | 'dotted-border'
+  | 'inset-bevel'
+  | 'soft-vignette-border'
+  | 'shadow-frame'
+  | 'wood-gallery'
+  | 'rainbow-border'
+  | 'rgb-gaming'
+  | 'fire-border'
+  | 'laser-scan'
+  | 'glitter-sparkle'
+  | 'frosted-border'
+  | 'ornate-royal'
+  | 'corner-accents'
+  | 'crt-tv'
+  | 'split-bars-vertical'
+  | 'newspaper-print'
+  | 'torn-paper'
+  | 'comic-halftone'
+  | 'glitch-border'
+  | 'tape-corners'
   | 'electro-frame'
   | 'electro-pulse'
   | 'cinema-bars'
@@ -754,6 +1021,198 @@ export const FRAME_PRESETS: FramePresetInfo[] = [
     description: 'Full edge-to-edge frame',
     accent: '#94A3B8',
     defaultColor: '#38BDF8',
+    builtIn: true,
+  },
+  {
+    id: 'solid-thin',
+    label: 'Solid Hairline Border',
+    description: 'Clean minimal single-line edge border',
+    accent: '#F8FAFC',
+    defaultColor: '#FFFFFF',
+    builtIn: true,
+  },
+  {
+    id: 'solid-thick',
+    label: 'Solid Bold Frame',
+    description: 'Thick crisp outer studio border',
+    accent: '#E2E8F0',
+    defaultColor: '#FFFFFF',
+    builtIn: true,
+  },
+  {
+    id: 'double-line',
+    label: 'Double Rule Border',
+    description: 'Parallel inner & outer hairline border',
+    accent: '#38BDF8',
+    defaultColor: '#FFFFFF',
+    builtIn: true,
+  },
+  {
+    id: 'dashed-border',
+    label: 'Dashed Stitch Border',
+    description: 'Crisp dashed cutline perimeter frame',
+    accent: '#38BDF8',
+    defaultColor: '#38BDF8',
+    builtIn: true,
+  },
+  {
+    id: 'dotted-border',
+    label: 'Dotted Marquee Border',
+    description: 'Symmetric dotted ring around the frame',
+    accent: '#FBBF24',
+    defaultColor: '#F8FAFC',
+    builtIn: true,
+  },
+  {
+    id: 'inset-bevel',
+    label: '3D Bevel Frame',
+    description: 'Sculpted metallic light/shadow 3D edge',
+    accent: '#CBD5E1',
+    defaultColor: '#94A3B8',
+    builtIn: true,
+  },
+  {
+    id: 'soft-vignette-border',
+    label: 'Soft Vignette Border',
+    description: 'Smooth feathered tinted edge fade',
+    accent: '#64748B',
+    defaultColor: '#020617',
+    builtIn: true,
+  },
+  {
+    id: 'shadow-frame',
+    label: 'Drop Shadow Floating Card',
+    description: 'Elevated white mat frame with soft drop shadow',
+    accent: '#F1F5F9',
+    defaultColor: '#F8FAFC',
+    builtIn: true,
+  },
+  {
+    id: 'wood-gallery',
+    label: 'Classic Museum Frame',
+    description: 'Rich carved gallery frame with warm gold inner trim',
+    accent: '#D97706',
+    defaultColor: '#78350F',
+    builtIn: true,
+  },
+  {
+    id: 'rainbow-border',
+    label: 'Animated Rainbow Border',
+    description: 'Flowing multi-spectrum gradient border',
+    accent: '#EC4899',
+    defaultColor: '#EC4899',
+    builtIn: true,
+  },
+  {
+    id: 'rgb-gaming',
+    label: 'RGB Gaming Chase',
+    description: 'High-energy rotating RGB stream edge border',
+    accent: '#22D3EE',
+    defaultColor: '#22D3EE',
+    builtIn: true,
+  },
+  {
+    id: 'fire-border',
+    label: 'Blazing Fire Border',
+    description: 'Flickering amber-crimson flame edge glow',
+    accent: '#F97316',
+    defaultColor: '#F97316',
+    builtIn: true,
+  },
+  {
+    id: 'laser-scan',
+    label: 'Cyber Laser Scan Frame',
+    description: 'Animated dual laser tracer running along perimeter',
+    accent: '#10B981',
+    defaultColor: '#10B981',
+    builtIn: true,
+  },
+  {
+    id: 'glitter-sparkle',
+    label: 'Glitter Sparkle Border',
+    description: 'Shimmering metallic rim with twinkling star glints',
+    accent: '#FDE047',
+    defaultColor: '#FDE047',
+    builtIn: true,
+  },
+  {
+    id: 'frosted-border',
+    label: 'Frosted Glass Matte',
+    description: 'Translucent icy glass border with crisp rim highlight',
+    accent: '#BAE6FD',
+    defaultColor: '#E0F2FE',
+    builtIn: true,
+  },
+  {
+    id: 'ornate-royal',
+    label: 'Royal Ornate Corners',
+    description: 'Filigree gold flourishes & layered heritage border',
+    accent: '#FBBF24',
+    defaultColor: '#FBBF24',
+    builtIn: true,
+  },
+  {
+    id: 'corner-accents',
+    label: 'Tech HUD Corner Brackets',
+    description: 'Minimal precision L-brackets with tick marks',
+    accent: '#38BDF8',
+    defaultColor: '#38BDF8',
+    builtIn: true,
+  },
+  {
+    id: 'crt-tv',
+    label: 'Retro CRT TV Tube',
+    description: 'Curved vintage television bezel with subtle scan sheen',
+    accent: '#94A3B8',
+    defaultColor: '#0F172A',
+    builtIn: true,
+  },
+  {
+    id: 'split-bars-vertical',
+    label: 'Vertical Pillar Bars',
+    description: 'Sleek left & right side framing bars',
+    accent: '#E2E8F0',
+    defaultColor: '#050608',
+    builtIn: true,
+  },
+  {
+    id: 'newspaper-print',
+    label: 'Editorial Print Margin',
+    description: 'Vintage newspaper ink margin & ruled border lines',
+    accent: '#D6D3D1',
+    defaultColor: '#F5F5F4',
+    builtIn: true,
+  },
+  {
+    id: 'torn-paper',
+    label: 'Torn Paper Edge',
+    description: 'Hand-ripped textured paper deckle border',
+    accent: '#F5F5F4',
+    defaultColor: '#F8FAFC',
+    builtIn: true,
+  },
+  {
+    id: 'comic-halftone',
+    label: 'Comic Book Panel',
+    description: 'Bold ink comic gutter with halftone dot corner accent',
+    accent: '#FACC15',
+    defaultColor: '#09090B',
+    builtIn: true,
+  },
+  {
+    id: 'glitch-border',
+    label: 'RGB Glitch Border',
+    description: 'Chromatic cyan/magenta offset stutter edge bars',
+    accent: '#F43F5E',
+    defaultColor: '#22D3EE',
+    builtIn: true,
+  },
+  {
+    id: 'tape-corners',
+    label: 'Scrapbook Washi Tape',
+    description: 'Warm craft border pinned with translucent corner tape',
+    accent: '#FCD34D',
+    defaultColor: '#FEF3C7',
     builtIn: true,
   },
   {
@@ -851,6 +1310,89 @@ export const FRAME_PRESETS: FramePresetInfo[] = [
     accent: '#A855F7',
     defaultColor: '#A855F7',
     builtIn: false,
+  },
+];
+
+export type OutlineEffectPreset =
+  | 'solid'
+  | 'neon'
+  | 'double'
+  | 'dashed'
+  | 'gradient'
+  | 'shadow'
+  | 'electro';
+
+export interface OutlineEffectInfo {
+  id: OutlineEffectPreset;
+  label: string;
+  shortLabel: string;
+  description: string;
+  defaultColor: string;
+  defaultSecondaryColor: string;
+  usesSecondaryColor?: boolean;
+}
+
+export const OUTLINE_EFFECT_PRESETS: OutlineEffectInfo[] = [
+  {
+    id: 'solid',
+    label: 'Solid Crisp Outline',
+    shortLabel: 'Solid',
+    description: 'Clean uniform outline around transparent cutout or frame border on full media',
+    defaultColor: '#FFFFFF',
+    defaultSecondaryColor: '#38BDF8',
+  },
+  {
+    id: 'neon',
+    label: 'Neon Halo Glow',
+    shortLabel: 'Neon',
+    description: 'Luminous neon aura surrounding cutout character or outer frame',
+    defaultColor: '#38BDF8',
+    defaultSecondaryColor: '#E0F2FE',
+    usesSecondaryColor: true,
+  },
+  {
+    id: 'double',
+    label: 'Double Rim Accent',
+    shortLabel: 'Double',
+    description: 'Dual concentric outline / parallel double border line',
+    defaultColor: '#38BDF8',
+    defaultSecondaryColor: '#FFFFFF',
+    usesSecondaryColor: true,
+  },
+  {
+    id: 'dashed',
+    label: 'Sticker Cutline (Dashed)',
+    shortLabel: 'Dashed',
+    description: 'Dashed stitch outline on full frame or crisp cutout sticker contour',
+    defaultColor: '#FACC15',
+    defaultSecondaryColor: '#FFFFFF',
+  },
+  {
+    id: 'gradient',
+    label: 'Prism Gradient Rim',
+    shortLabel: 'Gradient',
+    description: 'Smooth multi-tone gradient outline across character or frame border',
+    defaultColor: '#38BDF8',
+    defaultSecondaryColor: '#EC4899',
+    usesSecondaryColor: true,
+  },
+  {
+    id: 'shadow',
+    label: '3D Studio Pop Shadow',
+    shortLabel: '3D Pop',
+    description: 'Crisp rim stroke paired with elevated depth shadow behind subject or frame',
+    defaultColor: '#FFFFFF',
+    defaultSecondaryColor: '#020617',
+    usesSecondaryColor: true,
+  },
+  {
+    id: 'electro',
+    label: 'Electro Pulse Rim',
+    shortLabel: 'Electro',
+    description: 'Animated high-voltage electric rim outline / neon frame border',
+    defaultColor: '#22D3EE',
+    defaultSecondaryColor: '#A855F7',
+    usesSecondaryColor: true,
   },
 ];
 
@@ -1354,7 +1896,7 @@ export const ANIMATION_PRESETS: AnimationPresetInfo[] = [
   },
 ];
 
-export type StickerCategory = 'Social' | 'Reactions' | 'Badges' | 'Arrows';
+export type StickerCategory = 'Social' | 'Reactions' | 'Badges' | 'Arrows' | 'Audio Wave';
 
 export type StickerStyleKind =
   | 'pill-badge'
@@ -1363,7 +1905,49 @@ export type StickerStyleKind =
   | 'neon-tag'
   | 'arrow-vector'
   | 'hud-indicator'
-  | 'star-rating';
+  | 'star-rating'
+  | 'audio-wave';
+
+export type AudioWaveStyle =
+  | 'classic-bars'
+  | 'mirror-eq'
+  | 'smooth-sine'
+  | 'circular-ring'
+  | 'voice-note'
+  | 'spotify-bar'
+  | 'podcast-mic'
+  | 'cyber-led'
+  | 'oscilloscope'
+  | 'bass-ripples'
+  | 'vu-meter'
+  | 'tiktok-rgb'
+  | 'liquid-ribbon'
+  | 'dot-matrix'
+  | 'dj-strip'
+  | 'ai-orb'
+  | 'mp3-player'
+  | 'mp3-player-borderless';
+
+export const AUDIO_WAVE_STYLE_OPTIONS: Array<{ id: AudioWaveStyle; label: string }> = [
+  { id: 'classic-bars', label: 'Classic Equalizer Bars' },
+  { id: 'mirror-eq', label: 'Mirror Center Equalizer' },
+  { id: 'smooth-sine', label: 'Smooth Neon Sine Wave' },
+  { id: 'circular-ring', label: 'Circular Beat Ring (NCS)' },
+  { id: 'voice-note', label: 'Voice Note Waveform' },
+  { id: 'spotify-bar', label: 'Spotify / Music Bar Wave' },
+  { id: 'podcast-mic', label: 'Podcast Studio Stereo Wave' },
+  { id: 'cyber-led', label: 'LED Matrix VU Equalizer' },
+  { id: 'oscilloscope', label: 'Oscilloscope Bass Pulse' },
+  { id: 'bass-ripples', label: 'Subwoofer Bass Ripples' },
+  { id: 'vu-meter', label: 'Retro Analog VU Meter' },
+  { id: 'tiktok-rgb', label: 'TikTok / Reels RGB Wave' },
+  { id: 'liquid-ribbon', label: 'Lo-Fi Liquid Ribbon Wave' },
+  { id: 'dot-matrix', label: 'Minimal Dot Matrix Wave' },
+  { id: 'dj-strip', label: 'DJ Track Beat Waveform' },
+  { id: 'ai-orb', label: 'AI Voice Harmonic Ribbon' },
+  { id: 'mp3-player', label: 'MP3 Player + Audio Wave' },
+  { id: 'mp3-player-borderless', label: 'mp3-2 (Media Player + Wave, No Border)' },
+];
 
 export interface StickerConfig {
   stickerId: string;
@@ -1371,6 +1955,7 @@ export interface StickerConfig {
   emoji?: string;
   category: StickerCategory;
   kind: StickerStyleKind;
+  waveStyle?: AudioWaveStyle;
   size: number;
   primaryColor: string;
   accentColor: string;
@@ -1384,6 +1969,7 @@ export interface StickerPresetInfo {
   emoji?: string;
   category: StickerCategory;
   kind: StickerStyleKind;
+  waveStyle?: AudioWaveStyle;
   description: string;
   primaryColor: string;
   accentColor: string;
@@ -2251,6 +2837,253 @@ export const FAMOUS_STICKERS: StickerPresetInfo[] = [
     defaultSize: 140,
     defaultCombo: 'flash-pulse',
   },
+
+  // Famous & Essential Audio Wave Stickers
+  {
+    id: 'wave-mp3-player',
+    label: 'MP3',
+    emoji: '🎵',
+    category: 'Audio Wave',
+    kind: 'audio-wave',
+    waveStyle: 'mp3-player',
+    description: 'MP3 player deck with spinning vinyl disc, play controls, live timer & animated audio wave',
+    primaryColor: '#38BDF8',
+    accentColor: '#A855F7',
+    textColor: '#F8FAFC',
+    showBadgeBg: true,
+    defaultSize: 215,
+  },
+  {
+    id: 'wave-mp3-2',
+    label: 'mp3-2',
+    emoji: '🎵',
+    category: 'Audio Wave',
+    kind: 'audio-wave',
+    waveStyle: 'mp3-player-borderless',
+    description: 'Clean borderless media player deck with animated audio wave, scrubber & play controls (mp3-2)',
+    primaryColor: '#38BDF8',
+    accentColor: '#A855F7',
+    textColor: '#F8FAFC',
+    showBadgeBg: false,
+    defaultSize: 215,
+  },
+  {
+    id: 'wave-classic-eq',
+    label: 'EQUALIZER',
+    emoji: '🎵',
+    category: 'Audio Wave',
+    kind: 'audio-wave',
+    waveStyle: 'classic-bars',
+    description: 'Classic vertical neon spectrum equalizer bars',
+    primaryColor: '#38BDF8',
+    accentColor: '#6366F1',
+    textColor: '#E0F2FE',
+    showBadgeBg: true,
+    defaultSize: 185,
+  },
+  {
+    id: 'wave-mirror-tiktok',
+    label: 'MUSIC BEAT',
+    emoji: '🎶',
+    category: 'Audio Wave',
+    kind: 'audio-wave',
+    waveStyle: 'mirror-eq',
+    description: 'Symmetrical center-mirrored Reels & TikTok visualizer bars',
+    primaryColor: '#EC4899',
+    accentColor: '#38BDF8',
+    textColor: '#FFFFFF',
+    showBadgeBg: false,
+    defaultSize: 195,
+  },
+  {
+    id: 'wave-smooth-sine',
+    label: 'VOICE FLOW',
+    category: 'Audio Wave',
+    kind: 'audio-wave',
+    waveStyle: 'smooth-sine',
+    description: 'Silky multi-layered glowing harmonic sine wave',
+    primaryColor: '#22D3EE',
+    accentColor: '#A855F7',
+    textColor: '#F8FAFC',
+    showBadgeBg: false,
+    defaultSize: 200,
+  },
+  {
+    id: 'wave-circular-ncs',
+    label: 'BASS DROP',
+    emoji: '🎧',
+    category: 'Audio Wave',
+    kind: 'audio-wave',
+    waveStyle: 'circular-ring',
+    description: 'Iconic NCS / Trap circular radial beat spectrum ring',
+    primaryColor: '#38BDF8',
+    accentColor: '#EC4899',
+    textColor: '#FFFFFF',
+    showBadgeBg: false,
+    defaultSize: 205,
+  },
+  {
+    id: 'wave-voice-note',
+    label: '0:15 VOICE',
+    emoji: '▶',
+    category: 'Audio Wave',
+    kind: 'audio-wave',
+    waveStyle: 'voice-note',
+    description: 'WhatsApp / Messenger voice note playback waveform pill',
+    primaryColor: '#25D366',
+    accentColor: '#34D399',
+    textColor: '#ECFDF5',
+    showBadgeBg: true,
+    defaultSize: 195,
+  },
+  {
+    id: 'wave-spotify-code',
+    label: 'NOW PLAYING',
+    emoji: '🎧',
+    category: 'Audio Wave',
+    kind: 'audio-wave',
+    waveStyle: 'spotify-bar',
+    description: 'Spotify-style scannable track waveform card',
+    primaryColor: '#1DB954',
+    accentColor: '#4ADE80',
+    textColor: '#FFFFFF',
+    showBadgeBg: true,
+    defaultSize: 195,
+  },
+  {
+    id: 'wave-podcast-onair',
+    label: 'PODCAST',
+    emoji: '🎙️',
+    category: 'Audio Wave',
+    kind: 'audio-wave',
+    waveStyle: 'podcast-mic',
+    description: 'Broadcast studio microphone with dual stereo waves',
+    primaryColor: '#F59E0B',
+    accentColor: '#F43F5E',
+    textColor: '#FEF3C7',
+    showBadgeBg: true,
+    defaultSize: 200,
+  },
+  {
+    id: 'wave-cyber-led',
+    label: 'LED VU METER',
+    category: 'Audio Wave',
+    kind: 'audio-wave',
+    waveStyle: 'cyber-led',
+    description: 'Retro-cyber segmented LED matrix equalizer with peak caps',
+    primaryColor: '#10B981',
+    accentColor: '#F43F5E',
+    textColor: '#F8FAFC',
+    showBadgeBg: true,
+    defaultSize: 190,
+  },
+  {
+    id: 'wave-oscilloscope',
+    label: 'PULSE LINE',
+    category: 'Audio Wave',
+    kind: 'audio-wave',
+    waveStyle: 'oscilloscope',
+    description: 'High-energy beat oscilloscope / sound pulse line',
+    primaryColor: '#FACC15',
+    accentColor: '#F97316',
+    textColor: '#FEF9C3',
+    showBadgeBg: false,
+    defaultSize: 195,
+  },
+  {
+    id: 'wave-bass-ripples',
+    label: 'SUB BASS',
+    emoji: '🔊',
+    category: 'Audio Wave',
+    kind: 'audio-wave',
+    waveStyle: 'bass-ripples',
+    description: 'Concentric pulsing subwoofer shockwave rings',
+    primaryColor: '#8B5CF6',
+    accentColor: '#22D3EE',
+    textColor: '#FFFFFF',
+    showBadgeBg: false,
+    defaultSize: 195,
+  },
+  {
+    id: 'wave-vu-analog',
+    label: 'STEREO VU',
+    category: 'Audio Wave',
+    kind: 'audio-wave',
+    waveStyle: 'vu-meter',
+    description: 'Classic vintage analog dual-needle VU sound meter',
+    primaryColor: '#FBBF24',
+    accentColor: '#EF4444',
+    textColor: '#FEF3C7',
+    showBadgeBg: true,
+    defaultSize: 190,
+  },
+  {
+    id: 'wave-tiktok-rgb',
+    label: 'ORIGINAL SOUND',
+    emoji: '🎵',
+    category: 'Audio Wave',
+    kind: 'audio-wave',
+    waveStyle: 'tiktok-rgb',
+    description: 'Viral TikTok cyan & magenta chromatic offset wave',
+    primaryColor: '#25F4EE',
+    accentColor: '#FE2C55',
+    textColor: '#FFFFFF',
+    showBadgeBg: true,
+    defaultSize: 195,
+  },
+  {
+    id: 'wave-liquid-lofi',
+    label: 'LO-FI CHILL',
+    category: 'Audio Wave',
+    kind: 'audio-wave',
+    waveStyle: 'liquid-ribbon',
+    description: 'Smooth gradient-filled aesthetic lo-fi ribbon wave',
+    primaryColor: '#60A5FA',
+    accentColor: '#C084FC',
+    textColor: '#F1F5F9',
+    showBadgeBg: false,
+    defaultSize: 195,
+  },
+  {
+    id: 'wave-dot-matrix',
+    label: 'VLOG AUDIO',
+    category: 'Audio Wave',
+    kind: 'audio-wave',
+    waveStyle: 'dot-matrix',
+    description: 'Clean minimal floating dot-grid sound visualizer',
+    primaryColor: '#E2E8F0',
+    accentColor: '#38BDF8',
+    textColor: '#F8FAFC',
+    showBadgeBg: false,
+    defaultSize: 190,
+  },
+  {
+    id: 'wave-dj-waveform',
+    label: 'DJ MIX WAVE',
+    emoji: '🎛️',
+    category: 'Audio Wave',
+    kind: 'audio-wave',
+    waveStyle: 'dj-strip',
+    description: 'Club DJ deck high-density beat track waveform strip',
+    primaryColor: '#06B6D4',
+    accentColor: '#F97316',
+    textColor: '#FFFFFF',
+    showBadgeBg: true,
+    defaultSize: 205,
+  },
+  {
+    id: 'wave-ai-siri',
+    label: 'AI VOICE',
+    category: 'Audio Wave',
+    kind: 'audio-wave',
+    waveStyle: 'ai-orb',
+    description: 'Iridescent Siri / AI assistant flowing voice energy wave',
+    primaryColor: '#22D3EE',
+    accentColor: '#EC4899',
+    textColor: '#FFFFFF',
+    showBadgeBg: false,
+    defaultSize: 200,
+  },
 ];
 
 export interface MediaAsset {
@@ -2975,7 +3808,124 @@ export interface TextConfig {
   detectedLanguage?: string;
 }
 
-export type KeyframeEasing = 'linear' | 'ease-in-out';
+export type KeyframeEasing =
+  | 'ease-in-out'
+  | 'linear'
+  | 'ease-in'
+  | 'ease-out'
+  | 'cubic-bezier'
+  | 'bounce'
+  | 'hold';
+
+export const KEYFRAME_EASING_OPTIONS: Array<{
+  id: KeyframeEasing;
+  label: string;
+  description: string;
+}> = [
+  { id: 'ease-in-out', label: 'Smooth', description: 'Silky S-curve ease in & out' },
+  { id: 'linear', label: 'Linear', description: 'Constant mechanical velocity' },
+  { id: 'ease-in', label: 'Ease In', description: 'Slow launch accelerating into target' },
+  { id: 'ease-out', label: 'Ease Out', description: 'Fast punch settling softly' },
+  { id: 'cubic-bezier', label: 'Speed Ramp', description: 'Dramatic viral exponential snap curve' },
+  { id: 'bounce', label: 'Bounce', description: 'Playful spring overshoot settle' },
+  { id: 'hold', label: 'Hold', description: 'Instant stop-motion step jump' },
+];
+
+export type FamousKeyframePresetId =
+  | 'zoom-in-smooth'
+  | 'zoom-out-reveal'
+  | 'ken-burns-drift'
+  | 'beat-pulse-loop'
+  | 'whip-slide-in'
+  | 'dutch-tilt-zoom'
+  | 'fade-rise-in'
+  | 'pop-bounce-in'
+  | 'impact-shake'
+  | 'spin-360'
+  | 'slide-across'
+  | 'fade-arch';
+
+export interface FamousKeyframePreset {
+  id: FamousKeyframePresetId;
+  label: string;
+  description: string;
+  defaultEasing: KeyframeEasing;
+}
+
+export const FAMOUS_KEYFRAME_PRESETS: FamousKeyframePreset[] = [
+  {
+    id: 'zoom-in-smooth',
+    label: 'Smooth Zoom In',
+    description: 'Gradual 100% -> 124% push in',
+    defaultEasing: 'ease-in-out',
+  },
+  {
+    id: 'zoom-out-reveal',
+    label: 'Dramatic Zoom Out',
+    description: 'Wide reveal 128% -> 100%',
+    defaultEasing: 'ease-out',
+  },
+  {
+    id: 'ken-burns-drift',
+    label: 'Ken Burns Pan & Zoom',
+    description: 'Documentary 104% -> 120% diagonal drift',
+    defaultEasing: 'ease-in-out',
+  },
+  {
+    id: 'beat-pulse-loop',
+    label: 'Beat Pulse Pump',
+    description: 'Rhythmic mid-clip 100% -> 116% -> 100% beat',
+    defaultEasing: 'cubic-bezier',
+  },
+  {
+    id: 'whip-slide-in',
+    label: 'Whip Slide Enter',
+    description: 'Fast off-screen glide into center',
+    defaultEasing: 'ease-out',
+  },
+  {
+    id: 'dutch-tilt-zoom',
+    label: 'Dutch Tilt Zoom',
+    description: 'Dynamic zoom with -5° to +4° cinema tilt',
+    defaultEasing: 'ease-in-out',
+  },
+  {
+    id: 'fade-rise-in',
+    label: 'Fade & Rise In',
+    description: 'Opacity 0% -> 100% with gentle upward float',
+    defaultEasing: 'ease-out',
+  },
+  {
+    id: 'pop-bounce-in',
+    label: 'Pop Bounce In',
+    description: 'Snappy 35% -> 108% -> 100% overshoot pop',
+    defaultEasing: 'bounce',
+  },
+  {
+    id: 'impact-shake',
+    label: 'Impact Camera Shake',
+    description: 'High-energy beat drop multi-keyframe jolt',
+    defaultEasing: 'linear',
+  },
+  {
+    id: 'spin-360',
+    label: '360° Spin Turn',
+    description: 'Full 360-degree rotation turn with zoom dip',
+    defaultEasing: 'cubic-bezier',
+  },
+  {
+    id: 'slide-across',
+    label: 'Pan Left -> Right',
+    description: 'Smooth horizontal camera sweep across frame',
+    defaultEasing: 'ease-in-out',
+  },
+  {
+    id: 'fade-arch',
+    label: 'Fade In & Fade Out',
+    description: 'Clean opacity 0% -> 100% -> 100% -> 0%',
+    defaultEasing: 'ease-in-out',
+  },
+];
 
 export interface ClipKeyframe {
   id: string;
@@ -2994,12 +3944,26 @@ export type MaskShape =
   | 'ellipse'
   | 'rectangle'
   | 'rounded-rect'
-  | 'star'
-  | 'heart'
-  | 'diamond'
+  | 'radial-gradient'
+  | 'linear-gradient'
   | 'split-horizontal'
   | 'split-vertical'
-  | 'linear-gradient'
+  | 'diagonal-slash'
+  | 'cinema-239'
+  | 'film-strip-holes'
+  | 'star'
+  | 'starburst'
+  | 'heart'
+  | 'diamond'
+  | 'triangle'
+  | 'hexagon'
+  | 'octagon'
+  | 'pill-capsule'
+  | 'arch-window'
+  | 'keyhole'
+  | 'cloud'
+  | 'cross-plus'
+  | 'arrow-right'
   | 'custom';
 
 export interface MaskPresetInfo {
@@ -3044,49 +4008,147 @@ export const MASK_PRESETS: MaskPresetInfo[] = [
     label: 'Rounded Card Mask',
     description: 'Soft corner-radius studio frame mask',
     accent: '#22D3EE',
-    builtIn: false,
+    builtIn: true,
   },
   {
-    id: 'star',
-    label: '5-Point Star Mask',
-    description: 'Bold starburst cutout silhouette',
-    accent: '#FBBF24',
-    builtIn: false,
-  },
-  {
-    id: 'heart',
-    label: 'Heart Shape Mask',
-    description: 'Classic romantic heart cutout',
-    accent: '#FB7185',
-    builtIn: false,
-  },
-  {
-    id: 'diamond',
-    label: 'Diamond Rhombus',
-    description: 'Editorial geometric diamond mask',
-    accent: '#C084FC',
-    builtIn: false,
-  },
-  {
-    id: 'split-horizontal',
-    label: 'Horizontal Split Filmstrip',
-    description: 'Top/bottom widescreen split reveal',
-    accent: '#34D399',
-    builtIn: false,
-  },
-  {
-    id: 'split-vertical',
-    label: 'Vertical Split Mirror',
-    description: 'Clean vertical column split mask',
-    accent: '#2DD4BF',
-    builtIn: false,
+    id: 'radial-gradient',
+    label: 'Radial Spotlight Fade',
+    description: 'Soft circular feathered radial vignette fade',
+    accent: '#38BDF8',
+    builtIn: true,
   },
   {
     id: 'linear-gradient',
     label: 'Soft Linear Fade',
     description: 'Smooth feathered transparency gradient',
     accent: '#A855F7',
-    builtIn: false,
+    builtIn: true,
+  },
+  {
+    id: 'split-horizontal',
+    label: 'Horizontal Split Filmstrip',
+    description: 'Top/bottom widescreen split reveal',
+    accent: '#34D399',
+    builtIn: true,
+  },
+  {
+    id: 'split-vertical',
+    label: 'Vertical Split Mirror',
+    description: 'Clean vertical column split mask',
+    accent: '#2DD4BF',
+    builtIn: true,
+  },
+  {
+    id: 'diagonal-slash',
+    label: 'Diagonal Action Slash',
+    description: 'Dynamic angled editorial diagonal split mask',
+    accent: '#F43F5E',
+    builtIn: true,
+  },
+  {
+    id: 'cinema-239',
+    label: 'Cinema 2.39:1 Window',
+    description: 'Ultra-wide anamorphic widescreen cutout',
+    accent: '#E2E8F0',
+    builtIn: true,
+  },
+  {
+    id: 'film-strip-holes',
+    label: 'Film Aperture Frame',
+    description: 'Classic rounded 35mm cinema gate cutout',
+    accent: '#F59E0B',
+    builtIn: true,
+  },
+  {
+    id: 'star',
+    label: '5-Point Star Mask',
+    description: 'Bold starburst cutout silhouette',
+    accent: '#FBBF24',
+    builtIn: true,
+  },
+  {
+    id: 'starburst',
+    label: '12-Point Burst Badge',
+    description: 'High-impact multi-point comic burst cutout',
+    accent: '#F97316',
+    builtIn: true,
+  },
+  {
+    id: 'heart',
+    label: 'Heart Shape Mask',
+    description: 'Classic romantic heart cutout',
+    accent: '#FB7185',
+    builtIn: true,
+  },
+  {
+    id: 'diamond',
+    label: 'Diamond Rhombus',
+    description: 'Editorial geometric diamond mask',
+    accent: '#C084FC',
+    builtIn: true,
+  },
+  {
+    id: 'triangle',
+    label: 'Triangle Prism',
+    description: 'Sharp equilateral pyramid triangle mask',
+    accent: '#22D3EE',
+    builtIn: true,
+  },
+  {
+    id: 'hexagon',
+    label: 'Hexagon Shield',
+    description: 'Modern 6-sided honeycomb polygon mask',
+    accent: '#38BDF8',
+    builtIn: true,
+  },
+  {
+    id: 'octagon',
+    label: 'Octagon Frame',
+    description: 'Architectural 8-sided chamfered polygon mask',
+    accent: '#818CF8',
+    builtIn: true,
+  },
+  {
+    id: 'pill-capsule',
+    label: 'Pill / Stadium Mask',
+    description: 'Ultra-rounded sleek horizontal capsule cutout',
+    accent: '#10B981',
+    builtIn: true,
+  },
+  {
+    id: 'arch-window',
+    label: 'Arch Portal Mask',
+    description: 'Architectural rounded cathedral arch window',
+    accent: '#FDE047',
+    builtIn: true,
+  },
+  {
+    id: 'keyhole',
+    label: 'Keyhole Reveal Mask',
+    description: 'Iconic mystery keyhole peek cutout',
+    accent: '#EC4899',
+    builtIn: true,
+  },
+  {
+    id: 'cloud',
+    label: 'Soft Cloud Cutout',
+    description: 'Playful puffy cloud silhouette cutout',
+    accent: '#BAE6FD',
+    builtIn: true,
+  },
+  {
+    id: 'cross-plus',
+    label: 'Swiss Cross / Plus',
+    description: 'Bold geometric plus sign mask cutout',
+    accent: '#F8FAFC',
+    builtIn: true,
+  },
+  {
+    id: 'arrow-right',
+    label: 'Directional Arrow',
+    description: 'Forward kinetic arrow pointer cutout',
+    accent: '#34D399',
+    builtIn: true,
   },
 ];
 
@@ -3095,6 +4157,139 @@ export interface CustomMaskItem {
   name: string;
   dataUrl: string;
   createdAt: number;
+}
+
+export type BlendModeCategory =
+  | 'normal'
+  | 'darken'
+  | 'lighten'
+  | 'contrast'
+  | 'inversion'
+  | 'color';
+
+export type BlendMode =
+  | 'normal'
+  | 'darken'
+  | 'multiply'
+  | 'color-burn'
+  | 'linear-burn'
+  | 'darker-color'
+  | 'lighten'
+  | 'screen'
+  | 'color-dodge'
+  | 'lighter'
+  | 'lighter-color'
+  | 'overlay'
+  | 'soft-light'
+  | 'hard-light'
+  | 'vivid-light'
+  | 'linear-light'
+  | 'pin-light'
+  | 'hard-mix'
+  | 'difference'
+  | 'exclusion'
+  | 'subtract'
+  | 'divide'
+  | 'hue'
+  | 'saturation'
+  | 'color'
+  | 'luminosity';
+
+export interface BlendModeOption {
+  id: BlendMode;
+  label: string;
+  shortLabel?: string;
+  category: BlendModeCategory;
+  description: string;
+}
+
+export const BLEND_MODE_CATEGORIES: Array<{ id: 'all' | BlendModeCategory; label: string }> = [
+  { id: 'all', label: 'All' },
+  { id: 'darken', label: 'Darken' },
+  { id: 'lighten', label: 'Lighten' },
+  { id: 'contrast', label: 'Overlay / Contrast' },
+  { id: 'inversion', label: 'Invert' },
+  { id: 'color', label: 'Color' },
+];
+
+export const BLEND_MODE_OPTIONS: BlendModeOption[] = [
+  { id: 'normal', label: 'Normal', category: 'normal', description: 'Standard opaque/alpha compositing' },
+
+  // Darken group
+  { id: 'darken', label: 'Darken', category: 'darken', description: 'Keeps darker pixels from overlapping layers' },
+  { id: 'multiply', label: 'Multiply', category: 'darken', description: 'Darkens shadows and drops pure white' },
+  { id: 'color-burn', label: 'Color Burn', category: 'darken', description: 'Deep dramatic contrast in darker tones' },
+  { id: 'linear-burn', label: 'Linear Burn', category: 'darken', description: 'Rich deep shadow splice preserving rich color' },
+  { id: 'darker-color', label: 'Darker Color', category: 'darken', description: 'Selects lower luminance pixel color directly' },
+
+  // Lighten group
+  { id: 'lighten', label: 'Lighten', category: 'lighten', description: 'Keeps brighter pixels from overlapping layers' },
+  { id: 'screen', label: 'Screen', category: 'lighten', description: 'Brightens by removing black (great for flares & overlays)' },
+  { id: 'color-dodge', label: 'Color Dodge', category: 'lighten', description: 'Vibrant glowing highlights splice' },
+  { id: 'lighter', label: 'Linear Dodge (Add)', shortLabel: 'Add', category: 'lighten', description: 'Additive glow & light-leak splice' },
+  { id: 'lighter-color', label: 'Lighter Color', category: 'lighten', description: 'Selects higher luminance pixel color directly' },
+
+  // Contrast / Overlay group
+  { id: 'overlay', label: 'Overlay', category: 'contrast', description: 'Rich high-contrast blend preserving highlights & shadows' },
+  { id: 'soft-light', label: 'Soft Light', category: 'contrast', description: 'Gentle diffused cinematic contrast splice' },
+  { id: 'hard-light', label: 'Hard Light', category: 'contrast', description: 'Punchy spotlight contrast splice' },
+  { id: 'vivid-light', label: 'Vivid Light', category: 'contrast', description: 'Intense burn & dodge hybrid contrast splice' },
+  { id: 'linear-light', label: 'Linear Light', category: 'contrast', description: 'High-energy linear burn/dodge contrast' },
+  { id: 'pin-light', label: 'Pin Light', category: 'contrast', description: 'Replaces midtones with extreme light & shadow' },
+  { id: 'hard-mix', label: 'Hard Mix', category: 'contrast', description: 'Bold posterized high-threshold splice' },
+
+  // Inversion / Comparative group
+  { id: 'difference', label: 'Difference', category: 'inversion', description: 'Inverted contrast psychedelic splice' },
+  { id: 'exclusion', label: 'Exclusion', category: 'inversion', description: 'Softer inverted tonal splice' },
+  { id: 'subtract', label: 'Subtract', category: 'inversion', description: 'Subtracts top pixel brightness for moody dark tones' },
+  { id: 'divide', label: 'Divide', category: 'inversion', description: 'Bright luminous division splice' },
+
+  // Component / Color group
+  { id: 'hue', label: 'Hue', category: 'color', description: 'Applies hue while preserving base luminosity' },
+  { id: 'saturation', label: 'Saturation', category: 'color', description: 'Applies color saturation from top clip' },
+  { id: 'color', label: 'Color', category: 'color', description: 'Colorizes base video with top clip tones' },
+  { id: 'luminosity', label: 'Luminosity', category: 'color', description: 'Applies brightness detail over base color' },
+];
+
+const CUSTOM_PIXEL_BLEND_MODES = new Set<BlendMode>([
+  'linear-burn',
+  'darker-color',
+  'lighter-color',
+  'vivid-light',
+  'linear-light',
+  'pin-light',
+  'hard-mix',
+  'subtract',
+  'divide',
+]);
+
+const NATIVE_CANVAS_BLEND_MAP: Partial<Record<BlendMode, GlobalCompositeOperation>> = {
+  normal: 'source-over',
+  darken: 'darken',
+  multiply: 'multiply',
+  'color-burn': 'color-burn',
+  lighten: 'lighten',
+  screen: 'screen',
+  'color-dodge': 'color-dodge',
+  lighter: 'lighter',
+  overlay: 'overlay',
+  'soft-light': 'soft-light',
+  'hard-light': 'hard-light',
+  difference: 'difference',
+  exclusion: 'exclusion',
+  hue: 'hue',
+  saturation: 'saturation',
+  color: 'color',
+  luminosity: 'luminosity',
+};
+
+export function isCustomPixelBlendMode(mode?: BlendMode): boolean {
+  return Boolean(mode && CUSTOM_PIXEL_BLEND_MODES.has(mode));
+}
+
+export function toCanvasBlendOperation(mode?: BlendMode): GlobalCompositeOperation {
+  if (!mode || CUSTOM_PIXEL_BLEND_MODES.has(mode)) return 'source-over';
+  return NATIVE_CANVAS_BLEND_MAP[mode] ?? 'source-over';
 }
 
 export interface TimelineClip {
@@ -3109,6 +4304,8 @@ export interface TimelineClip {
   volume: number;
   muted: boolean;
   opacity: number;
+  blendMode?: BlendMode;
+  blendIntensity?: number;
   scale: number;
   x: number;
   y: number;
@@ -3139,6 +4336,8 @@ export interface TimelineClip {
   glowIntensity?: number;
   fxPreset?: VisualEffectPreset;
   fxIntensity?: number;
+  motionBlur?: number;
+  stabilization?: number;
   framePreset?: FramePreset;
   frameColor?: string;
   frameThickness?: number;
@@ -3159,6 +4358,134 @@ export interface TimelineClip {
   maskInvert?: boolean;
   customMaskId?: string;
   customMaskDataUrl?: string;
+  // Chroma Key & Cutout
+  chromaKeyEnabled?: boolean;
+  chromaKeyColor?: string;
+  chromaKeyTolerance?: number;
+  chromaKeySpill?: number;
+  bgRemovalCutout?: boolean;
+  cutoutModel?: 'auto' | 'rmbg' | 'portrait';
+  cutoutEdgeFeather?: number;
+  cutoutEdgeShrink?: number;
+  // Border Effect & Outline
+  borderEnabled?: boolean;
+  borderStyle?: 'auto' | 'frame' | 'silhouette';
+  borderEffect?: OutlineEffectPreset;
+  borderColor?: string;
+  borderSecondaryColor?: string;
+  borderWidth?: number;
+  borderRounded?: number;
+  borderOpacity?: number;
+  // Audio Role & Ducking
+  isBgm?: boolean;
+  duckingEnabled?: boolean;
+  duckingAmount?: number;
+  audioRole?: 'voice' | 'bgm' | 'sfx';
+}
+
+export type MusicCategory =
+  | 'Islamic'
+  | 'Horror'
+  | 'Dramatic'
+  | 'Vlog & Travel'
+  | 'Motivation'
+  | 'Psychology';
+
+export interface MusicPresetInfo {
+  id: string;
+  label: string;
+  category: MusicCategory;
+  description: string;
+  defaultDuration: number;
+  accent: string;
+  tags?: string[];
+}
+
+export function buildVisualEffectClipPatch(
+  presetId: VisualEffectPreset,
+  clip?: Partial<
+    Pick<
+      TimelineClip,
+      | 'fxPreset'
+      | 'fxIntensity'
+      | 'glowColor'
+      | 'glowIntensity'
+      | 'borderEnabled'
+      | 'borderStyle'
+      | 'borderEffect'
+      | 'borderColor'
+      | 'borderSecondaryColor'
+      | 'borderWidth'
+      | 'borderRounded'
+      | 'borderOpacity'
+    >
+  >,
+  overrides?: {
+    fxIntensity?: number;
+    glowColor?: string;
+    glowIntensity?: number;
+  }
+): Partial<TimelineClip> {
+  if (presetId === 'none') {
+    const clearBorder =
+      clip?.fxPreset === 'border' || clip?.fxPreset === 'outline'
+        ? { borderEnabled: false }
+        : {};
+    return {
+      fxPreset: 'none',
+      fxIntensity: 0,
+      ...(overrides?.glowIntensity !== undefined ? { glowIntensity: overrides.glowIntensity } : {}),
+      ...clearBorder,
+    };
+  }
+
+  const info = VISUAL_EFFECT_PRESETS.find((x) => x.id === presetId);
+  const resolvedIntensity =
+    overrides?.fxIntensity !== undefined
+      ? overrides.fxIntensity
+      : clip?.fxIntensity && clip.fxIntensity > 0
+      ? clip.fxIntensity
+      : 75;
+
+  const basePatch: Partial<TimelineClip> = {
+    fxPreset: presetId,
+    fxIntensity: resolvedIntensity,
+  };
+
+  if (overrides?.glowColor !== undefined) {
+    basePatch.glowColor = overrides.glowColor;
+  } else if (info && info.defaultGlowIntensity > 0) {
+    basePatch.glowColor = info.defaultGlowColor;
+  }
+
+  if (overrides?.glowIntensity !== undefined) {
+    basePatch.glowIntensity = overrides.glowIntensity;
+  } else if (info && info.defaultGlowIntensity > 0) {
+    basePatch.glowIntensity = info.defaultGlowIntensity;
+  }
+
+  if (presetId === 'border' || presetId === 'outline') {
+    const isBorder = presetId === 'border';
+    const scaledWidthFromIntensity =
+      overrides?.fxIntensity !== undefined
+        ? Math.max(2, Math.round((overrides.fxIntensity / 100) * 12))
+        : undefined;
+    return {
+      ...basePatch,
+      borderEnabled: true,
+      borderStyle: isBorder ? 'frame' : 'auto',
+      borderEffect: clip?.borderEffect ?? 'solid',
+      borderWidth:
+        scaledWidthFromIntensity ??
+        (clip?.borderWidth && clip.borderWidth > 0 ? clip.borderWidth : 6),
+      borderColor: overrides?.glowColor ?? clip?.borderColor ?? (isBorder ? '#FFFFFF' : '#38BDF8'),
+      borderSecondaryColor: clip?.borderSecondaryColor ?? '#EC4899',
+      borderRounded: clip?.borderRounded ?? (isBorder ? 12 : 12),
+      borderOpacity: clip?.borderOpacity ?? 100,
+    };
+  }
+
+  return basePatch;
 }
 
 export function buildPanZoomClipPatch(
@@ -3243,11 +4570,149 @@ export function buildPanZoomClipPatch(
   };
 }
 
+export function buildFamousKeyframePresetPatch(
+  clip: Pick<TimelineClip, 'duration' | 'scale' | 'x' | 'y' | 'opacity' | 'rotation'>,
+  presetId: FamousKeyframePresetId,
+  easingOverride?: KeyframeEasing
+): Partial<TimelineClip> {
+  const dur = Math.max(0.2, Number(clip.duration.toFixed(2)));
+  const preset = FAMOUS_KEYFRAME_PRESETS.find((p) => p.id === presetId);
+  const easing = easingOverride ?? preset?.defaultEasing ?? 'ease-in-out';
+  const baseX = clip.x ?? 0;
+  const baseY = clip.y ?? 0;
+  const baseScale = clip.scale ?? 100;
+  const baseOpacity = clip.opacity ?? 100;
+  const baseRot = clip.rotation ?? 0;
+  const mk = (
+    idx: number,
+    frac: number,
+    ov: Partial<Omit<ClipKeyframe, 'id' | 'time'>>
+  ): ClipKeyframe => ({
+    id: `kf_${presetId}_${idx}_${Math.round(frac * 100)}`,
+    time: Number((dur * frac).toFixed(2)),
+    x: ov.x ?? baseX,
+    y: ov.y ?? baseY,
+    scale: ov.scale ?? baseScale,
+    opacity: ov.opacity ?? baseOpacity,
+    rotation: ov.rotation ?? baseRot,
+    easing: ov.easing ?? easing,
+  });
+
+  let keyframes: ClipKeyframe[] = [];
+  switch (presetId) {
+    case 'zoom-in-smooth':
+      keyframes = [
+        mk(0, 0, { scale: baseScale }),
+        mk(1, 1, { scale: Math.min(400, Math.round(baseScale * 1.24)) }),
+      ];
+      break;
+    case 'zoom-out-reveal':
+      keyframes = [
+        mk(0, 0, { scale: Math.min(400, Math.round(baseScale * 1.28)) }),
+        mk(1, 1, { scale: baseScale }),
+      ];
+      break;
+    case 'ken-burns-drift':
+      keyframes = [
+        mk(0, 0, { scale: Math.round(baseScale * 1.05), x: baseX - 3, y: baseY - 2 }),
+        mk(1, 1, { scale: Math.min(400, Math.round(baseScale * 1.22)), x: baseX + 3, y: baseY + 2 }),
+      ];
+      break;
+    case 'beat-pulse-loop':
+      keyframes = [
+        mk(0, 0, { scale: baseScale }),
+        mk(1, 0.35, { scale: Math.min(400, Math.round(baseScale * 1.16)) }),
+        mk(2, 0.65, { scale: baseScale }),
+        mk(3, 0.85, { scale: Math.min(400, Math.round(baseScale * 1.12)) }),
+        mk(4, 1, { scale: baseScale }),
+      ];
+      break;
+    case 'whip-slide-in': {
+      const enterFrac = Math.min(0.35, 0.55 / dur);
+      keyframes = [
+        mk(0, 0, { x: -38, opacity: 25, scale: Math.round(baseScale * 1.06) }),
+        mk(1, enterFrac, { x: baseX + 2, opacity: 100, scale: baseScale }),
+        mk(2, Math.min(1, enterFrac + 0.12), { x: baseX, opacity: 100, scale: baseScale }),
+      ];
+      break;
+    }
+    case 'dutch-tilt-zoom':
+      keyframes = [
+        mk(0, 0, { scale: baseScale, rotation: baseRot - 5 }),
+        mk(1, 1, { scale: Math.min(400, Math.round(baseScale * 1.18)), rotation: baseRot + 4 }),
+      ];
+      break;
+    case 'fade-rise-in': {
+      const enterFrac = Math.min(0.4, 0.65 / dur);
+      keyframes = [
+        mk(0, 0, { y: baseY + 12, opacity: 0 }),
+        mk(1, enterFrac, { y: baseY, opacity: 100 }),
+      ];
+      break;
+    }
+    case 'pop-bounce-in': {
+      const midFrac = Math.min(0.28, 0.4 / dur);
+      const settleFrac = Math.min(0.45, 0.7 / dur);
+      keyframes = [
+        mk(0, 0, { scale: Math.max(25, Math.round(baseScale * 0.38)), opacity: 0 }),
+        mk(1, midFrac, { scale: Math.min(400, Math.round(baseScale * 1.1)), opacity: 100 }),
+        mk(2, settleFrac, { scale: baseScale, opacity: 100 }),
+      ];
+      break;
+    }
+    case 'impact-shake': {
+      const s = Math.min(400, Math.round(baseScale * 1.08));
+      keyframes = [
+        mk(0, 0, { scale: s, x: baseX - 4, y: baseY - 3, rotation: baseRot - 2 }),
+        mk(1, 0.08, { scale: s, x: baseX + 4, y: baseY + 3, rotation: baseRot + 2 }),
+        mk(2, 0.16, { scale: s, x: baseX - 3, y: baseY + 2, rotation: baseRot - 1.5 }),
+        mk(3, 0.24, { scale: s, x: baseX + 2, y: baseY - 2, rotation: baseRot + 1 }),
+        mk(4, 0.36, { scale: baseScale, x: baseX, y: baseY, rotation: baseRot }),
+      ];
+      break;
+    }
+    case 'spin-360':
+      keyframes = [
+        mk(0, 0, { rotation: baseRot, scale: baseScale }),
+        mk(1, 0.5, { rotation: baseRot + 180, scale: Math.max(40, Math.round(baseScale * 0.85)) }),
+        mk(2, 1, { rotation: baseRot + 360, scale: baseScale }),
+      ];
+      break;
+    case 'slide-across':
+      keyframes = [
+        mk(0, 0, { scale: Math.max(baseScale, 118), x: -12 }),
+        mk(1, 1, { scale: Math.max(baseScale, 118), x: 12 }),
+      ];
+      break;
+    case 'fade-arch':
+      keyframes = [
+        mk(0, 0, { opacity: 0 }),
+        mk(1, Math.min(0.25, 0.5 / dur), { opacity: 100 }),
+        mk(2, Math.max(0.75, 1 - 0.5 / dur), { opacity: 100 }),
+        mk(3, 1, { opacity: 0 }),
+      ];
+      break;
+  }
+
+  return { keyframes };
+}
+
+export type ExportEncoderModel =
+  | 'auto'
+  | 'h264-fast'
+  | 'h264-hq'
+  | 'hevc'
+  | 'av1'
+  | 'vp8'
+  | 'vp9';
+
 export interface ExportSettings {
   format: 'mp4' | 'webm';
   resolution: '720p' | '1080p' | '4k';
   fps: 24 | 30 | 60;
   quality: 'fast' | 'balanced' | 'master';
+  bitrateMbps?: number;
+  encoderModel?: ExportEncoderModel;
 }
 
 export interface RenderProgress {
@@ -3258,6 +4723,11 @@ export interface RenderProgress {
   elapsedMs: number;
   fpsSpeed: number;
   realtimeFactor: number;
+  stageLabel?: string;
+  outputBytes?: number;
+  bitrateKbps?: number;
+  etaSeconds?: number;
+  uploadMbps?: number;
   previewDataUrl?: string;
   errorMessage?: string;
 }
@@ -3282,15 +4752,305 @@ export const ASPECT_RATIO_DIMENSIONS: Record<AspectRatio, { width: number; heigh
   '4:5': { width: 1080, height: 1350, label: '4:5 Portrait' },
 };
 
-export const FILTER_PRESET_VALUES: Record<
-  FilterPreset,
-  { label: string; brightness: number; contrast: number; saturation: number; warmth: number; vignette: number }
-> = {
+export interface FilterPresetConfig {
+  label: string;
+  brightness: number;
+  contrast: number;
+  saturation: number;
+  warmth: number;
+  vignette: number;
+  sepia?: number;
+  hueRotate?: number;
+  tintColor?: string;
+  tintAlpha?: number;
+  tintBlend?: 'multiply' | 'screen' | 'overlay' | 'soft-light' | 'color';
+}
+
+export const FILTER_PRESET_VALUES: Record<FilterPreset, FilterPresetConfig> = {
   neutral: { label: 'Neutral', brightness: 100, contrast: 100, saturation: 100, warmth: 0, vignette: 0 },
   'warm-film': { label: 'Warm Film', brightness: 102, contrast: 108, saturation: 94, warmth: 18, vignette: 24 },
   'cool-slate': { label: 'Cool Slate', brightness: 98, contrast: 112, saturation: 85, warmth: -20, vignette: 20 },
   'mono-contrast': { label: 'Mono Ink', brightness: 104, contrast: 128, saturation: 0, warmth: 0, vignette: 30 },
   vivid: { label: 'Crisp Vivid', brightness: 103, contrast: 110, saturation: 125, warmth: 6, vignette: 10 },
+  clarendon: {
+    label: 'Clarendon',
+    brightness: 104,
+    contrast: 122,
+    saturation: 128,
+    warmth: -8,
+    vignette: 12,
+    tintColor: '#38BDF8',
+    tintAlpha: 0.14,
+    tintBlend: 'soft-light',
+  },
+  juno: {
+    label: 'Juno',
+    brightness: 104,
+    contrast: 116,
+    saturation: 130,
+    warmth: 12,
+    vignette: 10,
+    tintColor: '#F59E0B',
+    tintAlpha: 0.12,
+    tintBlend: 'soft-light',
+  },
+  lark: {
+    label: 'Lark',
+    brightness: 110,
+    contrast: 96,
+    saturation: 112,
+    warmth: -6,
+    vignette: 0,
+    tintColor: '#BAE6FD',
+    tintAlpha: 0.14,
+    tintBlend: 'screen',
+  },
+  gingham: {
+    label: 'Gingham',
+    brightness: 107,
+    contrast: 88,
+    saturation: 84,
+    warmth: 8,
+    vignette: 14,
+    hueRotate: -8,
+    tintColor: '#E9D5FF',
+    tintAlpha: 0.18,
+    tintBlend: 'soft-light',
+  },
+  valencia: {
+    label: 'Valencia',
+    brightness: 106,
+    contrast: 106,
+    saturation: 112,
+    warmth: 16,
+    vignette: 15,
+    sepia: 14,
+    tintColor: '#FDE68A',
+    tintAlpha: 0.16,
+    tintBlend: 'soft-light',
+  },
+  nashville: {
+    label: 'Nashville',
+    brightness: 106,
+    contrast: 118,
+    saturation: 116,
+    warmth: 14,
+    vignette: 18,
+    sepia: 18,
+    tintColor: '#F9A8D4',
+    tintAlpha: 0.22,
+    tintBlend: 'screen',
+  },
+  xpro2: {
+    label: 'X-Pro II',
+    brightness: 98,
+    contrast: 128,
+    saturation: 124,
+    warmth: 15,
+    vignette: 42,
+    sepia: 22,
+    tintColor: '#0EA5E9',
+    tintAlpha: 0.16,
+    tintBlend: 'overlay',
+  },
+  lofi: {
+    label: 'Lo-Fi',
+    brightness: 98,
+    contrast: 138,
+    saturation: 122,
+    warmth: 4,
+    vignette: 36,
+  },
+  toaster: {
+    label: 'Toaster',
+    brightness: 94,
+    contrast: 132,
+    saturation: 105,
+    warmth: 24,
+    vignette: 48,
+    sepia: 25,
+    tintColor: '#EA580C',
+    tintAlpha: 0.22,
+    tintBlend: 'soft-light',
+  },
+  aden: {
+    label: 'Aden',
+    brightness: 109,
+    contrast: 88,
+    saturation: 82,
+    warmth: 10,
+    vignette: 10,
+    hueRotate: -12,
+    tintColor: '#FBCFE8',
+    tintAlpha: 0.16,
+    tintBlend: 'screen',
+  },
+  reyes: {
+    label: 'Reyes',
+    brightness: 110,
+    contrast: 86,
+    saturation: 78,
+    warmth: 18,
+    vignette: 14,
+    sepia: 22,
+  },
+  ludwig: {
+    label: 'Ludwig',
+    brightness: 104,
+    contrast: 112,
+    saturation: 92,
+    warmth: 6,
+    vignette: 16,
+  },
+  perpetua: {
+    label: 'Perpetua',
+    brightness: 105,
+    contrast: 102,
+    saturation: 108,
+    warmth: -10,
+    vignette: 12,
+    tintColor: '#5EEAD4',
+    tintAlpha: 0.14,
+    tintBlend: 'soft-light',
+  },
+  slumber: {
+    label: 'Slumber',
+    brightness: 103,
+    contrast: 90,
+    saturation: 72,
+    warmth: 14,
+    vignette: 26,
+    sepia: 20,
+    tintColor: '#FDE047',
+    tintAlpha: 0.12,
+    tintBlend: 'soft-light',
+  },
+  'kodak-portra': {
+    label: 'Kodak Portra',
+    brightness: 105,
+    contrast: 104,
+    saturation: 108,
+    warmth: 14,
+    vignette: 14,
+    tintColor: '#FDBA74',
+    tintAlpha: 0.14,
+    tintBlend: 'soft-light',
+  },
+  'fuji-velvia': {
+    label: 'Fuji Velvia',
+    brightness: 99,
+    contrast: 124,
+    saturation: 138,
+    warmth: 4,
+    vignette: 20,
+  },
+  'teal-orange-lut': {
+    label: 'Teal & Orange',
+    brightness: 100,
+    contrast: 118,
+    saturation: 120,
+    warmth: 8,
+    vignette: 26,
+    tintColor: '#0D9488',
+    tintAlpha: 0.18,
+    tintBlend: 'overlay',
+  },
+  'golden-hour': {
+    label: 'Golden Hour',
+    brightness: 106,
+    contrast: 108,
+    saturation: 122,
+    warmth: 32,
+    vignette: 16,
+    tintColor: '#F59E0B',
+    tintAlpha: 0.2,
+    tintBlend: 'soft-light',
+  },
+  'cyberpunk-lut': {
+    label: 'Cyberpunk',
+    brightness: 98,
+    contrast: 126,
+    saturation: 136,
+    warmth: -24,
+    vignette: 32,
+    hueRotate: -16,
+    tintColor: '#EC4899',
+    tintAlpha: 0.2,
+    tintBlend: 'overlay',
+  },
+  moonlight: {
+    label: 'Moonlight',
+    brightness: 92,
+    contrast: 116,
+    saturation: 74,
+    warmth: -34,
+    vignette: 36,
+    tintColor: '#1D4ED8',
+    tintAlpha: 0.22,
+    tintBlend: 'soft-light',
+  },
+  'matte-fade': {
+    label: 'Matte Fade',
+    brightness: 106,
+    contrast: 84,
+    saturation: 82,
+    warmth: 4,
+    vignette: 18,
+    tintColor: '#334155',
+    tintAlpha: 0.18,
+    tintBlend: 'screen',
+  },
+  'bleach-bypass': {
+    label: 'Bleach Bypass',
+    brightness: 97,
+    contrast: 142,
+    saturation: 56,
+    warmth: -8,
+    vignette: 34,
+  },
+  'sepia-antique': {
+    label: 'Antique Sepia',
+    brightness: 101,
+    contrast: 108,
+    saturation: 65,
+    warmth: 26,
+    vignette: 32,
+    sepia: 65,
+  },
+  'mocha-espresso': {
+    label: 'Mocha Tone',
+    brightness: 96,
+    contrast: 114,
+    saturation: 86,
+    warmth: 22,
+    vignette: 26,
+    sepia: 24,
+    tintColor: '#78350F',
+    tintAlpha: 0.2,
+    tintBlend: 'soft-light',
+  },
+  'rose-pastel': {
+    label: 'Rose Pastel',
+    brightness: 108,
+    contrast: 94,
+    saturation: 104,
+    warmth: 8,
+    vignette: 8,
+    tintColor: '#FB7185',
+    tintAlpha: 0.16,
+    tintBlend: 'screen',
+  },
+  'emerald-cine': {
+    label: 'Emerald Cine',
+    brightness: 97,
+    contrast: 116,
+    saturation: 92,
+    warmth: -14,
+    vignette: 28,
+    tintColor: '#059669',
+    tintAlpha: 0.2,
+    tintBlend: 'soft-light',
+  },
 };
 
 export type ToolContextId =

@@ -242,10 +242,10 @@ export function CustomMaskModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-2xl studio-panel border border-white/[0.12] rounded-xl overflow-hidden shadow-2xl flex flex-col max-h-[90vh]">
+    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-2.5 sm:p-4">
+      <div className="w-full max-w-2xl studio-panel border border-white/[0.12] rounded-xl overflow-hidden shadow-2xl flex flex-col max-h-[92dvh]">
         {/* Header */}
-        <div className="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between">
+        <div className="px-4 sm:px-5 py-3.5 sm:py-4 border-b border-white/[0.08] flex items-center justify-between gap-2 shrink-0">
           <div className="flex items-center gap-2.5">
             <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-sky-500/25 to-violet-500/25 border border-sky-400/35 flex items-center justify-center text-sky-300">
               <Sparkles className="w-4 h-4" />
@@ -270,7 +270,7 @@ export function CustomMaskModal({
         </div>
 
         {/* Controls + Canvas */}
-        <div className="p-5 space-y-4 overflow-y-auto studio-scroll">
+        <div className="p-4 sm:p-5 space-y-4 overflow-y-auto studio-scroll min-h-0">
           <div className="flex flex-wrap items-center gap-2.5">
             <input
               type="text"
@@ -483,11 +483,11 @@ export function CustomMaskModal({
         </div>
 
         {/* Footer */}
-        <div className="px-5 py-3.5 border-t border-white/[0.08] bg-[#0D1017] flex items-center justify-between gap-2">
+        <div className="px-4 sm:px-5 py-3 sm:py-3.5 border-t border-white/[0.08] bg-[#0D1017] flex flex-wrap items-center justify-between gap-2 shrink-0">
           <span className="text-[11px] text-slate-500">
             White areas reveal video · Transparent areas hide
           </span>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={onClose}

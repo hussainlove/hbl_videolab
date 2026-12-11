@@ -143,10 +143,10 @@ export function FamousFontsModal({
   );
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="w-full max-w-3xl max-h-[85vh] bg-[#11141B] border border-white/[0.1] rounded-xl shadow-2xl flex flex-col overflow-hidden">
+    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-2.5 sm:p-4">
+      <div className="w-full max-w-3xl max-h-[92dvh] bg-[#11141B] border border-white/[0.1] rounded-xl shadow-2xl flex flex-col overflow-hidden">
         {/* Header */}
-        <div className="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between gap-4 shrink-0">
+        <div className="px-4 sm:px-5 py-3.5 sm:py-4 border-b border-white/[0.08] flex items-center justify-between gap-3 shrink-0">
           <div>
             <div className="flex items-center gap-2">
               <Sparkles className="w-4 h-4 text-blue-400" />
@@ -169,8 +169,8 @@ export function FamousFontsModal({
         </div>
 
         {/* Search + Batch Action */}
-        <div className="px-5 py-3 border-b border-white/[0.08] space-y-3 shrink-0 bg-[#0D1016]">
-          <div className="flex items-center gap-2.5">
+        <div className="px-4 sm:px-5 py-3 border-b border-white/[0.08] space-y-3 shrink-0 bg-[#0D1016]">
+          <div className="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-2.5">
             <div className="relative flex-1">
               <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
@@ -235,7 +235,7 @@ export function FamousFontsModal({
         </div>
 
         {/* Font Grid */}
-        <div className="flex-1 overflow-y-auto studio-scroll p-5 space-y-3">
+        <div className="flex-1 overflow-y-auto studio-scroll p-4 sm:p-5 space-y-3">
           {/* Custom Google Font lookup banner if user typed a font not in starter list */}
           {trimmedSearch.length >= 2 && !exactInCatalog && (
             <div className="p-3 rounded-lg bg-blue-500/10 border border-blue-500/25 flex items-center justify-between gap-3">

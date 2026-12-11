@@ -17,17 +17,19 @@ import {
   AspectRatio,
   ContextPropertiesTarget,
   getTrackControl,
-  getTrackIndex,
-  isTitleTrack,
-  isVisualTrack,
+  getTrackLayerRank,
+  isAudioTrack,
+  isVisualPayloadClip,
   MediaAsset,
   TimelineClip,
+  TrackId,
   TrackSettingsMap,
 } from '../types/editor';
 import {
   LoadedMediaMap,
   measureStickerSelectionBox,
   measureTextSelectionBox,
+  measureVisualSelectionBox,
   renderFrameToContext,
 } from '../utils/compositor';
 import { clamp, formatTimecode } from '../utils/time';
@@ -36,6 +38,7 @@ interface PreviewCanvasProps {
   aspectRatio: AspectRatio;
   fps: 24 | 30 | 60;
   currentTime: number;
+  subscribePlaybackTime?: (listener: (time: number) => void) => () => void;
   totalDuration: number;
   isPlaying: boolean;
   isMuted: boolean;
@@ -57,7 +60,9 @@ interface PreviewCanvasProps {
   onUpdateStickerSize?: (id: string, size: number) => void;
   onOpenProperties: (target: ContextPropertiesTarget) => void;
   fontRevision?: number;
+  mediaRevision?: number;
   trackSettings?: TrackSettingsMap;
+  trackOrder?: TrackId[];
 }
 
 type CornerHandle = 'nw' | 'ne' | 'sw' | 'se';
@@ -66,6 +71,7 @@ export function PreviewCanvas({
   aspectRatio,
   fps,
   currentTime,
+  subscribePlaybackTime,
   totalDuration,
   isPlaying,
   isMuted,
@@ -87,11 +93,25 @@ export function PreviewCanvas({
   onUpdateStickerSize,
   onOpenProperties,
   fontRevision = 0,
+  mediaRevision = 0,
   trackSettings,
+  trackOrder,
 }: PreviewCanvasProps) {
   const sectionRef = useRef<HTMLElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const cachedCtxCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const cachedCtxRef = useRef<CanvasRenderingContext2D | null>(null);
+  const lastPlaybackPaintPerfRef = useRef(0);
+  const dragRafRef = useRef<number | null>(null);
+  const pendingDragActionRef = useRef<(() => void) | null>(null);
+  const progressFillRef = useRef<HTMLDivElement>(null);
+  const seekInputRef = useRef<HTMLInputElement>(null);
+  const timecodePrimaryRef = useRef<HTMLSpanElement>(null);
+  const latestTimeRef = useRef(currentTime);
+  if (!isPlaying) {
+    latestTimeRef.current = currentTime;
+  }
   const [stageSize, setStageSize] = useState({ width: 640, height: 360 });
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [internalPreviewScale, setInternalPreviewScale] = useState<'auto' | 'half'>('auto');
@@ -101,6 +121,23 @@ export function PreviewCanvas({
     else setInternalPreviewScale((prev) => (prev === 'auto' ? 'half' : 'auto'));
   };
   const [canvasCursor, setCanvasCursor] = useState<string>('default');
+  const canvasCursorRef = useRef<string>('default');
+  const updateCanvasCursor = (next: string) => {
+    if (canvasCursorRef.current !== next) {
+      canvasCursorRef.current = next;
+      setCanvasCursor(next);
+    }
+  };
+
+  const getCached2dContext = (canvas: HTMLCanvasElement): CanvasRenderingContext2D | null => {
+    if (cachedCtxCanvasRef.current === canvas && cachedCtxRef.current) {
+      return cachedCtxRef.current;
+    }
+    const ctx = canvas.getContext('2d', { alpha: false });
+    cachedCtxCanvasRef.current = canvas;
+    cachedCtxRef.current = ctx;
+    return ctx;
+  };
 
   const handleToggleFullscreen = async () => {
     const el = sectionRef.current;
@@ -160,7 +197,7 @@ export function PreviewCanvas({
       }
     | {
         mode: 'resize';
-        kind: 'text' | 'sticker';
+        kind: 'text' | 'sticker' | 'visual';
         clipId: string;
         isCaption?: boolean;
         anchorX: number;
@@ -183,7 +220,7 @@ export function PreviewCanvas({
     const updateSize = () => {
       const rect = el.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) return;
-      const pad = Math.min(28, Math.max(8, Math.floor(Math.min(rect.width, rect.height) * 0.06)));
+      const pad = Math.min(12, Math.max(4, Math.floor(Math.min(rect.width, rect.height) * 0.02)));
       const availW = Math.max(40, rect.width - pad);
       const availH = Math.max(40, rect.height - pad);
       const targetRatio = dims.width / dims.height;
@@ -203,56 +240,163 @@ export function PreviewCanvas({
     return () => obs.disconnect();
   }, [dims.width, dims.height, isFullscreen]);
 
-  // Render frame whenever time, clips, aspect ratio, or media changes
-  useEffect(() => {
+  const renderStateRef = useRef({
+    clips,
+    assets,
+    mediaMap,
+    dimsWidth: dims.width,
+    dimsHeight: dims.height,
+    stageWidth: stageSize.width,
+    previewScale,
+    selectedClipId,
+    isPlaying,
+    isFullscreen,
+    trackSettings,
+    trackOrder,
+    totalDuration,
+    fps,
+  });
+  renderStateRef.current = {
+    clips,
+    assets,
+    mediaMap,
+    dimsWidth: dims.width,
+    dimsHeight: dims.height,
+    stageWidth: stageSize.width,
+    previewScale,
+    selectedClipId,
+    isPlaying,
+    isFullscreen,
+    trackSettings,
+    trackOrder,
+    totalDuration,
+    fps,
+  };
+
+  const paintAtTimeRef = useRef<(time: number, skipCanvas?: boolean) => void>(() => {});
+  paintAtTimeRef.current = (time: number, skipCanvas = false) => {
+    const st = renderStateRef.current;
+    const pct = st.totalDuration > 0 ? clamp((time / st.totalDuration) * 100, 0, 100) : 0;
+    if (progressFillRef.current) {
+      progressFillRef.current.style.width = `${pct}%`;
+    }
+    if (seekInputRef.current) {
+      const clampedVal = st.totalDuration > 0 ? clamp(time, 0, st.totalDuration) : 0;
+      seekInputRef.current.value = String(clampedVal);
+    }
+    const formatted = formatTimecode(time, st.fps);
+    if (timecodePrimaryRef.current) {
+      timecodePrimaryRef.current.textContent = formatted;
+    }
+    if (skipCanvas) return;
+
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const ctx = canvas.getContext('2d', { alpha: false });
+    const ctx = getCached2dContext(canvas);
     if (!ctx) return;
 
-    const scaleFactor = previewScale === 'half' ? 0.5 : isFullscreen ? 1 : 0.667;
-    const renderW = Math.max(320, Math.round(dims.width * scaleFactor));
-    const renderH = Math.max(180, Math.round(dims.height * scaleFactor));
+    const scaleFactor = st.previewScale === 'half' ? 0.5 : st.isFullscreen ? 1 : 0.667;
+    const dpr = typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 1.5) : 1;
+    const targetRenderW = Math.round(st.dimsWidth * scaleFactor);
+    const stageBoundW = st.isFullscreen
+      ? targetRenderW
+      : Math.max(480, Math.round(st.stageWidth * dpr));
+    const renderW = Math.max(320, Math.min(targetRenderW, stageBoundW));
+    const renderH = Math.max(180, Math.round(renderW * (st.dimsHeight / st.dimsWidth)));
 
     if (canvas.width !== renderW || canvas.height !== renderH) {
       canvas.width = renderW;
       canvas.height = renderH;
     }
 
-    const selectedClip = clips.find((c) => c.id === selectedClipId);
-    const selCtrl = selectedClip ? getTrackControl(trackSettings, selectedClip.track) : null;
+    const selectedClip = st.clips.find((c) => c.id === st.selectedClipId);
+    const selCtrl = selectedClip ? getTrackControl(st.trackSettings, selectedClip.track) : null;
     const selectedTextClipId =
       selectedClip &&
-      isTitleTrack(selectedClip.track) &&
+      Boolean(selectedClip.textConfig || selectedClip.stickerConfig) &&
+      !isAudioTrack(selectedClip.track) &&
+      selCtrl &&
+      !selCtrl.hidden &&
+      !selCtrl.locked
+        ? selectedClip.id
+        : null;
+    const selectedVisualClipId =
+      selectedClip &&
+      isVisualPayloadClip(selectedClip) &&
       selCtrl &&
       !selCtrl.hidden &&
       !selCtrl.locked
         ? selectedClip.id
         : null;
 
-    const hiddenTracks = trackSettings
-      ? Object.fromEntries(Object.entries(trackSettings).map(([k, v]) => [k, Boolean(v.hidden)]))
+    const hiddenTracks = st.trackSettings
+      ? Object.fromEntries(Object.entries(st.trackSettings).map(([k, v]) => [k, Boolean(v.hidden)]))
       : undefined;
 
-    renderFrameToContext(ctx, renderW, renderH, currentTime, clips, assets, mediaMap, {
+    renderFrameToContext(ctx, renderW, renderH, time, st.clips, st.assets, st.mediaMap, {
       selectedTextClipId,
-      hideSelectionOutline: isPlaying,
+      selectedVisualClipId,
+      hideSelectionOutline: st.isPlaying,
       hiddenTracks,
+      trackOrder: st.trackOrder,
     });
+  };
+
+  // Subscribe directly to 60fps RAF playback clock when playing (bypasses React reconciliation overhead)
+  useEffect(() => {
+    if (!isPlaying || !subscribePlaybackTime) return;
+    lastPlaybackPaintPerfRef.current = 0;
+    return subscribePlaybackTime((t) => {
+      latestTimeRef.current = t;
+      const nowPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      const skipCanvas =
+        lastPlaybackPaintPerfRef.current > 0 && nowPerf - lastPlaybackPaintPerfRef.current < 14;
+      if (!skipCanvas) {
+        lastPlaybackPaintPerfRef.current = nowPerf;
+      }
+      paintAtTimeRef.current(t, skipCanvas);
+    });
+  }, [isPlaying, subscribePlaybackTime]);
+
+  // Render paused scrubbing time without causing duplicate repaints during 60fps RAF playback
+  useEffect(() => {
+    if (isPlaying && subscribePlaybackTime) return;
+    latestTimeRef.current = currentTime;
+    paintAtTimeRef.current(currentTime, false);
+  }, [currentTime, isPlaying, subscribePlaybackTime]);
+
+  // Repaint when clips, assets, geometry, or selection change
+  useEffect(() => {
+    lastPlaybackPaintPerfRef.current =
+      typeof performance !== 'undefined' ? performance.now() : Date.now();
+    paintAtTimeRef.current(latestTimeRef.current, false);
   }, [
-    currentTime,
     clips,
     assets,
     mediaMap,
     dims.width,
     dims.height,
+    stageSize.width,
     previewScale,
     selectedClipId,
     isPlaying,
     isFullscreen,
     fontRevision,
+    mediaRevision,
     trackSettings,
+    trackOrder,
   ]);
+
+  // Cancel any pending drag RAF on unmount
+  useEffect(() => {
+    return () => {
+      if (dragRafRef.current !== null) {
+        cancelAnimationFrame(dragRafRef.current);
+        dragRafRef.current = null;
+      }
+      pendingDragActionRef.current = null;
+    };
+  }, []);
 
   const getCanvasPoint = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;
@@ -272,13 +416,18 @@ export function PreviewCanvas({
     box: { boxX: number; boxY: number; boxW: number; boxH: number },
     px: number,
     py: number,
-    hitRadius: number
+    hitRadius: number,
+    canvasW: number,
+    canvasH: number
   ): CornerHandle | null => {
+    const edgePad = Math.max(8, hitRadius * 0.45);
+    const clampX = (v: number) => clamp(v, edgePad, Math.max(edgePad, canvasW - edgePad));
+    const clampY = (v: number) => clamp(v, edgePad, Math.max(edgePad, canvasH - edgePad));
     const corners: Array<{ key: CornerHandle; cx: number; cy: number }> = [
-      { key: 'nw', cx: box.boxX, cy: box.boxY },
-      { key: 'ne', cx: box.boxX + box.boxW, cy: box.boxY },
-      { key: 'sw', cx: box.boxX, cy: box.boxY + box.boxH },
-      { key: 'se', cx: box.boxX + box.boxW, cy: box.boxY + box.boxH },
+      { key: 'nw', cx: clampX(box.boxX), cy: clampY(box.boxY) },
+      { key: 'ne', cx: clampX(box.boxX + box.boxW), cy: clampY(box.boxY) },
+      { key: 'sw', cx: clampX(box.boxX), cy: clampY(box.boxY + box.boxH) },
+      { key: 'se', cx: clampX(box.boxX + box.boxW), cy: clampY(box.boxY + box.boxH) },
     ];
     for (const c of corners) {
       if (Math.abs(px - c.cx) <= hitRadius && Math.abs(py - c.cy) <= hitRadius) {
@@ -288,7 +437,7 @@ export function PreviewCanvas({
     return null;
   };
 
-  const measureOverlayBox = (
+  const measureElementBox = (
     ctx: CanvasRenderingContext2D,
     width: number,
     height: number,
@@ -297,58 +446,72 @@ export function PreviewCanvas({
   ) => {
     if (clip.textConfig) return measureTextSelectionBox(ctx, width, height, time, clip);
     if (clip.stickerConfig) return measureStickerSelectionBox(ctx, width, height, time, clip);
+    if (isVisualPayloadClip(clip)) {
+      return measureVisualSelectionBox(width, height, time, clip, assets, mediaMap);
+    }
     return null;
   };
 
-  // Dragging or resizing text / sticker overlay directly on preview canvas
+  const getActiveInteractiveClips = (time: number): TimelineClip[] => {
+    const getPayloadRank = (c: TimelineClip) => (c.stickerConfig ? 2 : c.textConfig ? 1 : 0);
+    return clips
+      .filter(
+        (c) =>
+          !isAudioTrack(c.track) &&
+          !getTrackControl(trackSettings, c.track).hidden &&
+          time >= c.startTime &&
+          time < c.startTime + c.duration
+      )
+      .sort((a, b) => {
+        const rankDiff =
+          getTrackLayerRank(a.track, trackOrder) - getTrackLayerRank(b.track, trackOrder);
+        if (rankDiff !== 0) return rankDiff;
+        const kindDiff = getPayloadRank(a) - getPayloadRank(b);
+        if (kindDiff !== 0) return kindDiff;
+        return a.startTime - b.startTime;
+      });
+  };
+
+  // Dragging or resizing ANY active element (video, image, motion, text, sticker) directly on preview canvas
   const handleCanvasPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    e.currentTarget.focus({ preventScroll: true });
     const canvas = canvasRef.current;
     const pt = getCanvasPoint(e);
     if (!canvas || !pt) return;
-    const ctx = canvas.getContext('2d', { alpha: false });
+    const ctx = getCached2dContext(canvas);
     if (!ctx) return;
 
-    const activeOverlayClips = clips
-      .filter(
-        (c) =>
-          isTitleTrack(c.track) &&
-          !getTrackControl(trackSettings, c.track).hidden &&
-          (c.textConfig || c.stickerConfig) &&
-          currentTime >= c.startTime &&
-          currentTime < c.startTime + c.duration
-      )
-      .sort((a, b) => {
-        const layerDiff = getTrackIndex(a.track) - getTrackIndex(b.track);
-        return layerDiff !== 0 ? layerDiff : a.startTime - b.startTime;
-      });
-    if (activeOverlayClips.length === 0) return;
+    const activeClips = getActiveInteractiveClips(currentTime);
+    if (activeClips.length === 0) return;
 
-    // 1. Check resize corner handles on currently selected text/sticker overlay
+    // 1. Check resize corner handles on currently selected visual / text / sticker clip
     if (!isPlaying && selectedClipId) {
-      const selectedOverlay = activeOverlayClips.find((c) => c.id === selectedClipId);
-      if (
-        selectedOverlay &&
-        !getTrackControl(trackSettings, selectedOverlay.track).locked &&
-        (selectedOverlay.textConfig || selectedOverlay.stickerConfig)
-      ) {
-        const box = measureOverlayBox(ctx, canvas.width, canvas.height, currentTime, selectedOverlay);
+      const selectedItem = activeClips.find((c) => c.id === selectedClipId);
+      if (selectedItem && !getTrackControl(trackSettings, selectedItem.track).locked) {
+        const box = measureElementBox(ctx, canvas.width, canvas.height, currentTime, selectedItem);
         if (box) {
-          const corner = hitTestCorners(box, pt.x, pt.y, pt.hitRadius);
+          const corner = hitTestCorners(box, pt.x, pt.y, pt.hitRadius, canvas.width, canvas.height);
           if (corner) {
             e.currentTarget.setPointerCapture(e.pointerId);
             dragStateRef.current = {
               mode: 'resize',
-              kind: selectedOverlay.textConfig ? 'text' : 'sticker',
-              clipId: selectedOverlay.id,
-              isCaption: Boolean(selectedOverlay.textConfig?.isCaption),
+              kind: selectedItem.textConfig
+                ? 'text'
+                : selectedItem.stickerConfig
+                ? 'sticker'
+                : 'visual',
+              clipId: selectedItem.id,
+              isCaption: Boolean(selectedItem.textConfig?.isCaption),
               anchorX: box.centerX,
               anchorY: box.centerY,
               startCanvasX: pt.x,
               startCanvasY: pt.y,
-              origSize: selectedOverlay.textConfig
-                ? selectedOverlay.textConfig.fontSize
-                : selectedOverlay.stickerConfig!.size,
-              origScale: selectedOverlay.scale ?? 100,
+              origSize: selectedItem.textConfig
+                ? selectedItem.textConfig.fontSize
+                : selectedItem.stickerConfig
+                ? selectedItem.stickerConfig.size
+                : 100,
+              origScale: selectedItem.scale ?? 100,
             };
             return;
           }
@@ -356,24 +519,28 @@ export function PreviewCanvas({
       }
     }
 
-    // 2. Check if pointer is inside any active overlay bounding box (top-most first)
+    // 2. Check if pointer is inside any active element bounding box (top-most layer first)
     let hitClip: TimelineClip | null = null;
-    for (let i = activeOverlayClips.length - 1; i >= 0; i--) {
-      const candidate = activeOverlayClips[i];
-      const box = measureOverlayBox(ctx, canvas.width, canvas.height, currentTime, candidate);
+    for (let i = activeClips.length - 1; i >= 0; i--) {
+      const candidate = activeClips[i];
+      const pad = candidate.textConfig || candidate.stickerConfig ? 14 : 4;
+      const box = measureElementBox(ctx, canvas.width, canvas.height, currentTime, candidate);
       if (
         box &&
-        pt.x >= box.boxX - 14 &&
-        pt.x <= box.boxX + box.boxW + 14 &&
-        pt.y >= box.boxY - 14 &&
-        pt.y <= box.boxY + box.boxH + 14
+        pt.x >= box.boxX - pad &&
+        pt.x <= box.boxX + box.boxW + pad &&
+        pt.y >= box.boxY - pad &&
+        pt.y <= box.boxY + box.boxH + pad
       ) {
         hitClip = candidate;
         break;
       }
     }
 
-    if (!hitClip) return;
+    if (!hitClip) {
+      if (e.button === 0) onSelectClip(null);
+      return;
+    }
 
     onSelectClip(hitClip.id);
     if (getTrackControl(trackSettings, hitClip.track).locked) return;
@@ -388,6 +555,17 @@ export function PreviewCanvas({
     };
   };
 
+  const scheduleDragCommit = (fn: () => void) => {
+    pendingDragActionRef.current = fn;
+    if (dragRafRef.current !== null) return;
+    dragRafRef.current = requestAnimationFrame(() => {
+      dragRafRef.current = null;
+      const pending = pendingDragActionRef.current;
+      pendingDragActionRef.current = null;
+      if (pending) pending();
+    });
+  };
+
   const handleCanvasPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const drag = dragStateRef.current;
     const canvas = canvasRef.current;
@@ -395,47 +573,36 @@ export function PreviewCanvas({
 
     if (!drag) {
       if (isPlaying) {
-        if (canvasCursor !== 'default') setCanvasCursor('default');
+        updateCanvasCursor('default');
         return;
       }
       const pt = getCanvasPoint(e);
-      const ctx = canvas.getContext('2d', { alpha: false });
+      const ctx = getCached2dContext(canvas);
       if (!pt || !ctx) return;
 
-      const activeOverlayClips = clips
-        .filter(
-          (c) =>
-            isTitleTrack(c.track) &&
-            !getTrackControl(trackSettings, c.track).hidden &&
-            (c.textConfig || c.stickerConfig) &&
-            currentTime >= c.startTime &&
-            currentTime < c.startTime + c.duration
-        )
-        .sort((a, b) => {
-          const layerDiff = getTrackIndex(a.track) - getTrackIndex(b.track);
-          return layerDiff !== 0 ? layerDiff : a.startTime - b.startTime;
-        });
+      const activeClips = getActiveInteractiveClips(currentTime);
 
-      const selectedOverlay = activeOverlayClips.find((c) => c.id === selectedClipId);
-      if (selectedOverlay && !getTrackControl(trackSettings, selectedOverlay.track).locked) {
-        const box = measureOverlayBox(ctx, canvas.width, canvas.height, currentTime, selectedOverlay);
+      const selectedItem = activeClips.find((c) => c.id === selectedClipId);
+      if (selectedItem && !getTrackControl(trackSettings, selectedItem.track).locked) {
+        const box = measureElementBox(ctx, canvas.width, canvas.height, currentTime, selectedItem);
         if (box) {
-          const corner = hitTestCorners(box, pt.x, pt.y, pt.hitRadius);
+          const corner = hitTestCorners(box, pt.x, pt.y, pt.hitRadius, canvas.width, canvas.height);
           if (corner === 'nw' || corner === 'se') {
-            setCanvasCursor('nwse-resize');
+            updateCanvasCursor('nwse-resize');
             return;
           }
           if (corner === 'ne' || corner === 'sw') {
-            setCanvasCursor('nesw-resize');
+            updateCanvasCursor('nesw-resize');
             return;
           }
         }
       }
 
-      for (let i = activeOverlayClips.length - 1; i >= 0; i--) {
-        const cand = activeOverlayClips[i];
+      for (let i = activeClips.length - 1; i >= 0; i--) {
+        const cand = activeClips[i];
         if (getTrackControl(trackSettings, cand.track).locked) continue;
-        const box = measureOverlayBox(
+        const pad = cand.textConfig || cand.stickerConfig ? 14 : 4;
+        const box = measureElementBox(
           ctx,
           canvas.width,
           canvas.height,
@@ -444,16 +611,16 @@ export function PreviewCanvas({
         );
         if (
           box &&
-          pt.x >= box.boxX - 14 &&
-          pt.x <= box.boxX + box.boxW + 14 &&
-          pt.y >= box.boxY - 14 &&
-          pt.y <= box.boxY + box.boxH + 14
+          pt.x >= box.boxX - pad &&
+          pt.x <= box.boxX + box.boxW + pad &&
+          pt.y >= box.boxY - pad &&
+          pt.y <= box.boxY + box.boxH + pad
         ) {
-          setCanvasCursor('move');
+          updateCanvasCursor('move');
           return;
         }
       }
-      setCanvasCursor('default');
+      updateCanvasCursor('default');
       return;
     }
 
@@ -465,17 +632,20 @@ export function PreviewCanvas({
       const distStart = Math.hypot(dirX, dirY) || 1;
       const projected = ((pt.x - drag.anchorX) * dirX + (pt.y - drag.anchorY) * dirY) / distStart;
       const ratio = Math.max(0.08, projected / distStart);
-      if (drag.kind === 'text') {
+      if (drag.kind === 'visual') {
+        const nextScale = Math.round(clamp(drag.origScale * ratio, 10, 500));
+        scheduleDragCommit(() => onUpdateClipScale?.(drag.clipId, nextScale, false));
+      } else if (drag.kind === 'text') {
         if (onUpdateClipScale) {
           const nextScale = Math.round(clamp(drag.origScale * ratio, 15, 500));
-          onUpdateClipScale(drag.clipId, nextScale, drag.isCaption);
+          scheduleDragCommit(() => onUpdateClipScale(drag.clipId, nextScale, drag.isCaption));
         } else {
           const nextFontSize = Math.round(clamp(drag.origSize * ratio, 6, 2000));
-          onUpdateTextFontSize(drag.clipId, nextFontSize);
+          scheduleDragCommit(() => onUpdateTextFontSize(drag.clipId, nextFontSize));
         }
       } else {
         const nextStickerSize = Math.round(clamp(drag.origSize * ratio, 24, 360));
-        onUpdateStickerSize?.(drag.clipId, nextStickerSize);
+        scheduleDragCommit(() => onUpdateStickerSize?.(drag.clipId, nextStickerSize));
       }
       return;
     }
@@ -485,14 +655,20 @@ export function PreviewCanvas({
 
     const dxPct = ((e.clientX - drag.startClientX) / rect.width) * 100;
     const dyPct = ((e.clientY - drag.startClientY) / rect.height) * 100;
-    onUpdateClipPosition(
-      drag.clipId,
-      clamp(Number((drag.origX + dxPct).toFixed(1)), -80, 80),
-      clamp(Number((drag.origY + dyPct).toFixed(1)), -80, 80)
-    );
+    const nextX = clamp(Number((drag.origX + dxPct).toFixed(1)), -100, 100);
+    const nextY = clamp(Number((drag.origY + dyPct).toFixed(1)), -100, 100);
+    scheduleDragCommit(() => onUpdateClipPosition(drag.clipId, nextX, nextY));
   };
 
   const handleCanvasPointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (dragRafRef.current !== null) {
+      cancelAnimationFrame(dragRafRef.current);
+      dragRafRef.current = null;
+    }
+    const pending = pendingDragActionRef.current;
+    pendingDragActionRef.current = null;
+    if (pending) pending();
+
     if (dragStateRef.current) {
       dragStateRef.current = null;
       try {
@@ -508,19 +684,21 @@ export function PreviewCanvas({
     onSeek(clamp(currentTime + dir * delta, 0, Math.max(0, totalDuration)));
   };
 
+  const sliderTime = isPlaying && subscribePlaybackTime ? latestTimeRef.current : currentTime;
+
   return (
     <section
       ref={sectionRef}
       className={
         isFullscreen
-          ? '@container fixed inset-0 z-50 w-screen h-screen bg-[#05070B] flex flex-col'
+          ? '@container fixed inset-0 z-50 w-screen h-[100dvh] bg-[#05070B] flex flex-col'
           : '@container flex-1 min-w-0 min-h-0 bg-[#07090F] flex flex-col h-full'
       }
     >
       {/* Viewport Canvas Stage */}
       <div
         ref={containerRef}
-        className="flex-1 min-h-0 min-w-0 flex items-center justify-center relative overflow-hidden p-1.5 @[420px]:p-3 studio-stage-aura"
+        className="flex-1 min-h-0 min-w-0 flex items-center justify-center relative overflow-hidden p-1 @[420px]:p-1.5 studio-stage-aura"
       >
         <button
           type="button"
@@ -548,41 +726,31 @@ export function PreviewCanvas({
         >
           <canvas
             ref={canvasRef}
+            tabIndex={-1}
             onPointerDown={handleCanvasPointerDown}
             onPointerMove={handleCanvasPointerMove}
             onPointerUp={handleCanvasPointerUp}
             onPointerLeave={() => {
-              if (!dragStateRef.current) setCanvasCursor('default');
+              if (!dragStateRef.current) updateCanvasCursor('default');
             }}
             onContextMenu={(e) => {
               e.preventDefault();
               e.stopPropagation();
               const canvas = canvasRef.current;
               const pt = getCanvasPoint(e);
-              const ctx = canvas?.getContext('2d', { alpha: false });
+              const ctx = canvas ? getCached2dContext(canvas) : null;
               if (canvas && pt && ctx) {
-                const activeOverlay = clips
-                  .filter(
-                    (c) =>
-                      isTitleTrack(c.track) &&
-                      !getTrackControl(trackSettings, c.track).hidden &&
-                      (c.textConfig || c.stickerConfig) &&
-                      currentTime >= c.startTime &&
-                      currentTime < c.startTime + c.duration
-                  )
-                  .sort((a, b) => {
-                    const layerDiff = getTrackIndex(a.track) - getTrackIndex(b.track);
-                    return layerDiff !== 0 ? layerDiff : a.startTime - b.startTime;
-                  });
-                for (let i = activeOverlay.length - 1; i >= 0; i--) {
-                  const cand = activeOverlay[i];
-                  const box = measureOverlayBox(ctx, canvas.width, canvas.height, currentTime, cand);
+                const activeSorted = getActiveInteractiveClips(currentTime);
+                for (let i = activeSorted.length - 1; i >= 0; i--) {
+                  const cand = activeSorted[i];
+                  const box = measureElementBox(ctx, canvas.width, canvas.height, currentTime, cand);
+                  const pad = cand.textConfig || cand.stickerConfig ? 8 : 4;
                   if (
                     box &&
-                    pt.x >= box.boxX - 8 &&
-                    pt.x <= box.boxX + box.boxW + 8 &&
-                    pt.y >= box.boxY - 8 &&
-                    pt.y <= box.boxY + box.boxH + 8
+                    pt.x >= box.boxX - pad &&
+                    pt.x <= box.boxX + box.boxW + pad &&
+                    pt.y >= box.boxY - pad &&
+                    pt.y <= box.boxY + box.boxH + pad
                   ) {
                     onSelectClip(cand.id);
                     onOpenProperties({ kind: 'clip', clipId: cand.id });
@@ -593,12 +761,16 @@ export function PreviewCanvas({
               const visibleActiveVisuals = clips
                 .filter(
                   (c) =>
-                    isVisualTrack(c.track) &&
+                    isVisualPayloadClip(c) &&
                     !getTrackControl(trackSettings, c.track).hidden &&
                     currentTime >= c.startTime &&
                     currentTime < c.startTime + c.duration
                 )
-                .sort((a, b) => getTrackIndex(b.track) - getTrackIndex(a.track));
+                .sort(
+                  (a, b) =>
+                    getTrackLayerRank(b.track, trackOrder) -
+                    getTrackLayerRank(a.track, trackOrder)
+                );
               const activeVisual =
                 visibleActiveVisuals.find((c) => c.id === selectedClipId) ??
                 visibleActiveVisuals[0];
@@ -616,7 +788,7 @@ export function PreviewCanvas({
             }}
             style={{ cursor: canvasCursor }}
             data-framecut-preview="true"
-            className="w-full h-full block"
+            className="w-full h-full block touch-none outline-none"
           />
           {clips.length === 0 && (
             <div className="absolute inset-0 flex flex-col items-center justify-center text-center px-6 pointer-events-none">
@@ -631,52 +803,10 @@ export function PreviewCanvas({
         </div>
       </div>
 
-      {/* Preview Playback Seek Slider (Synced Bidirectionally with Timeline Playhead) */}
-      <div className="shrink-0 studio-panel border-t border-white/[0.08] px-3 @[480px]:px-4 py-1.5 flex items-center gap-2.5">
-        <span className="font-mono text-[10.5px] tabular-nums text-sky-300 shrink-0 min-w-[66px]">
-          {formatTimecode(currentTime, fps)}
-        </span>
-        <div className="relative flex-1 flex items-center h-5 group">
-          <div className="pointer-events-none absolute inset-x-0 h-1.5 rounded-full bg-[#07090F] border border-white/[0.08] overflow-hidden">
-            <div
-              className="h-full rounded-full bg-gradient-to-r from-cyan-400 via-purple-500 to-pink-500 transition-[width] duration-75"
-              style={{
-                width: `${totalDuration > 0 ? clamp((currentTime / totalDuration) * 100, 0, 100) : 0}%`,
-              }}
-            />
-          </div>
-          <input
-            type="range"
-            min={0}
-            max={Math.max(0.01, Number(totalDuration.toFixed(3)))}
-            step={Number((1 / fps).toFixed(4))}
-            disabled={totalDuration <= 0}
-            value={totalDuration > 0 ? clamp(currentTime, 0, totalDuration) : 0}
-            onChange={(e) => onSeek(Number(e.target.value))}
-            aria-label="Preview playback position"
-            title="Scrub video playback (linked with timeline playhead)"
-            className="relative z-10 w-full studio-slider !bg-transparent cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-          />
-        </div>
-        <span className="font-mono text-[10.5px] tabular-nums text-slate-400 shrink-0 flex items-center gap-1.5">
-          <span>{formatTimecode(totalDuration, fps)}</span>
-          <span className="hidden @[500px]:inline text-[10px] text-slate-500">
-            ({totalDuration > 0 ? Math.round(clamp((currentTime / totalDuration) * 100, 0, 100)) : 0}%)
-          </span>
-        </span>
-      </div>
-
-      {/* Transport Bar */}
-      <div className="min-h-11 h-auto shrink-0 studio-panel border-t border-white/[0.06] px-2.5 @[480px]:px-4 py-1.5 flex flex-wrap @[720px]:grid @[720px]:grid-cols-[1fr_auto_1fr] items-center justify-between gap-2 overflow-x-auto studio-scroll-thin">
-        {/* Left: Timecode Readout */}
-        <div className="justify-self-start min-w-0 flex items-center gap-1 @[480px]:gap-1.5 text-[11px] @[480px]:text-xs font-mono text-slate-300">
-          <span className="text-white font-semibold truncate">{formatTimecode(currentTime, fps)}</span>
-          <span className="text-slate-600">/</span>
-          <span className="text-slate-400 truncate">{formatTimecode(totalDuration, fps)}</span>
-        </div>
-
-        {/* Center: Playback Transport Controls */}
-        <div className="justify-self-center flex items-center gap-1 @[480px]:gap-1.5 shrink-0">
+      {/* Unified Single-Line Preview Controls: Play/Transport, Seek Slider & Audio Slider */}
+      <div className="h-10 shrink-0 studio-panel border-t border-white/[0.08] px-2 @[480px]:px-3 flex items-center flex-nowrap gap-1.5 @[520px]:gap-2 min-w-0">
+        {/* Playback Transport Controls */}
+        <div className="flex items-center gap-0.5 @[480px]:gap-1 shrink-0">
           <button
             type="button"
             onClick={() => onSeek(0)}
@@ -691,7 +821,7 @@ export function PreviewCanvas({
                 shortcut: 'Home / Space',
               });
             }}
-            className="glow-btn w-7 h-7 @[480px]:w-8 @[480px]:h-8 rounded-md text-slate-400 hover:text-white border border-transparent flex items-center justify-center"
+            className="glow-btn w-6 h-6 @[520px]:w-7 @[520px]:h-7 rounded-md text-slate-400 hover:text-white border border-transparent flex items-center justify-center"
             title="Jump to start (Home)"
           >
             <SkipBack className="w-3.5 h-3.5" />
@@ -710,10 +840,10 @@ export function PreviewCanvas({
                 shortcut: 'Left Arrow',
               });
             }}
-            className="glow-btn w-7 h-7 @[480px]:w-8 @[480px]:h-8 rounded-md text-slate-400 hover:text-white border border-transparent flex items-center justify-center"
+            className="hidden @[460px]:flex glow-btn w-6 h-6 @[520px]:w-7 @[520px]:h-7 rounded-md text-slate-400 hover:text-white border border-transparent items-center justify-center"
             title="Previous frame (Left Arrow)"
           >
-            <ChevronLeft className="w-4 h-4" />
+            <ChevronLeft className="w-3.5 h-3.5" />
           </button>
           <button
             type="button"
@@ -729,10 +859,10 @@ export function PreviewCanvas({
                 shortcut: 'Space',
               });
             }}
-            className="glow-btn-prism w-8 h-7 @[480px]:w-9 @[480px]:h-8 rounded-md text-white flex items-center justify-center"
+            className="glow-btn-prism w-7 h-6 @[480px]:w-8 @[480px]:h-7 rounded-md text-white flex items-center justify-center"
             title="Play / Pause (Space)"
           >
-            {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ml-0.5" />}
+            {isPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5 ml-0.5" />}
           </button>
           <button
             type="button"
@@ -748,122 +878,131 @@ export function PreviewCanvas({
                 shortcut: 'Right Arrow',
               });
             }}
-            className="glow-btn w-7 h-7 @[480px]:w-8 @[480px]:h-8 rounded-md text-slate-400 hover:text-white border border-transparent flex items-center justify-center"
+            className="hidden @[460px]:flex glow-btn w-6 h-6 @[520px]:w-7 @[520px]:h-7 rounded-md text-slate-400 hover:text-white border border-transparent items-center justify-center"
             title="Next frame (Right Arrow)"
           >
-            <ChevronRight className="w-4 h-4" />
+            <ChevronRight className="w-3.5 h-3.5" />
           </button>
         </div>
 
-        {/* Right: Preview Quality & Audio Volume/Mute Group */}
-        <div className="justify-self-end flex items-center gap-1.5 p-1 rounded-lg bg-white/[0.03] border border-white/[0.08] shrink-0 max-w-full">
-          <button
-            type="button"
-            onClick={handleToggleScale}
-            aria-pressed={previewScale === 'auto'}
-            onContextMenu={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              onOpenProperties({
-                kind: 'tool',
-                toolId: 'preview-quality',
-                title: 'Preview Render Resolution',
-                description:
-                  'Switch between HD Preview and 1/2 Res for faster scrubbing with heavy effects.',
-              });
-            }}
-            className={`glow-btn h-7 px-2 @[420px]:px-2.5 rounded-md text-[11px] font-medium border flex items-center gap-1.5 whitespace-nowrap ${
-              previewScale === 'half'
-                ? 'text-amber-300 bg-amber-500/12 border-amber-400/30'
-                : 'text-sky-300 bg-sky-500/12 border-sky-400/30'
-            }`}
-            title="Toggle preview render resolution (HD Preview / 1/2 Res)"
-          >
-            <Monitor className="w-3.5 h-3.5 shrink-0" />
-            <span className="@[420px]:hidden">{previewScale === 'half' ? '1/2' : 'HD'}</span>
-            <span className="hidden @[420px]:inline">
-              {previewScale === 'half' ? '1/2 Res' : 'HD Preview'}
-            </span>
-          </button>
+        {/* Current Timecode */}
+        <span
+          ref={timecodePrimaryRef}
+          className="font-mono text-[10px] @[520px]:text-[10.5px] tabular-nums text-sky-300 shrink-0 min-w-[52px] @[520px]:min-w-[60px]"
+        >
+          {formatTimecode(sliderTime, fps)}
+        </span>
 
-          <div className="w-px h-4 bg-white/[0.1]" />
-
-          <div
-            className="flex items-center gap-1.5"
-            onContextMenu={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              onOpenProperties({
-                kind: 'tool',
-                toolId: 'preview-audio',
-                title: 'Preview Audio Output',
-                description: 'Adjust master preview volume or mute live audio playback.',
-              });
-            }}
-          >
-            <button
-              type="button"
-              onClick={onToggleMute}
-              aria-pressed={isMuted}
-              className={`glow-btn h-7 px-2 @[560px]:px-2.5 rounded-md text-[11px] font-medium border flex items-center gap-1.5 whitespace-nowrap ${
-                isMuted || previewVolume === 0
-                  ? 'text-rose-300 bg-rose-500/12 border-rose-400/30'
-                  : 'text-slate-200 bg-white/[0.04] border-white/[0.08] hover:text-white'
-              }`}
-              title={isMuted ? 'Unmute preview audio' : 'Mute preview audio'}
-              aria-label={isMuted ? 'Unmute preview audio' : 'Mute preview audio'}
-            >
-              {isMuted || previewVolume === 0 ? (
-                <VolumeX className="w-3.5 h-3.5 text-rose-400 shrink-0" />
-              ) : previewVolume <= 50 ? (
-                <Volume1 className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-              ) : (
-                <Volume2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-              )}
-              <span className="hidden @[640px]:inline">
-                {isMuted || previewVolume === 0 ? 'Muted' : 'Audio'}
-              </span>
-            </button>
-
-            <input
-              type="range"
-              min={0}
-              max={100}
-              value={isMuted ? 0 : previewVolume}
-              onChange={(e) => onChangePreviewVolume?.(Number(e.target.value))}
-              className="w-14 @[420px]:w-16 @[600px]:w-20 studio-slider cursor-pointer"
-              aria-label="Preview audio volume"
-              title={`Preview audio volume: ${isMuted ? 0 : previewVolume}%`}
+        {/* Preview Seek Slider */}
+        <div className="relative flex-1 min-w-[64px] flex items-center h-5 group">
+          <div className="pointer-events-none absolute inset-x-0 h-1.5 rounded-full bg-[#07090F] border border-white/[0.08] overflow-hidden">
+            <div
+              ref={progressFillRef}
+              className="h-full rounded-full bg-gradient-to-r from-cyan-400 via-purple-500 to-pink-500"
+              style={{
+                width: `${totalDuration > 0 ? clamp((sliderTime / totalDuration) * 100, 0, 100) : 0}%`,
+              }}
             />
-            <span className="hidden @[700px]:inline font-mono text-[10px] text-slate-400 w-7 text-right">
-              {isMuted ? 0 : previewVolume}%
-            </span>
           </div>
+          <input
+            ref={seekInputRef}
+            type="range"
+            min={0}
+            max={Math.max(0.01, Number(totalDuration.toFixed(3)))}
+            step={Number((1 / fps).toFixed(4))}
+            disabled={totalDuration <= 0}
+            value={totalDuration > 0 ? clamp(sliderTime, 0, totalDuration) : 0}
+            onChange={(e) => onSeek(Number(e.target.value))}
+            aria-label="Preview playback position"
+            title="Scrub video playback (linked with timeline playhead)"
+            className="relative z-10 w-full studio-slider !bg-transparent cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+          />
+        </div>
 
-          <div className="w-px h-4 bg-white/[0.1]" />
+        {/* Total Duration */}
+        <span className="hidden @[500px]:inline font-mono text-[10px] @[520px]:text-[10.5px] tabular-nums text-slate-400 shrink-0">
+          {formatTimecode(totalDuration, fps)}
+        </span>
 
+        {/* Audio Volume Slider + Mute */}
+        <div
+          className="flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-white/[0.03] border border-white/[0.08] shrink-0"
+          onContextMenu={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            onOpenProperties({
+              kind: 'tool',
+              toolId: 'preview-audio',
+              title: 'Preview Audio Output',
+              description: 'Adjust master preview volume or mute live audio playback.',
+            });
+          }}
+        >
           <button
             type="button"
-            onClick={() => void handleToggleFullscreen()}
-            aria-pressed={isFullscreen}
-            title={isFullscreen ? 'Exit Fullscreen Preview (Esc)' : 'Fullscreen Preview'}
-            aria-label={isFullscreen ? 'Exit Fullscreen Preview' : 'Fullscreen Preview'}
-            className={`glow-btn h-7 px-2 @[480px]:px-2.5 rounded-md text-[11px] font-medium border flex items-center gap-1.5 whitespace-nowrap ${
-              isFullscreen
-                ? 'text-sky-200 bg-sky-500/20 border-sky-400/45'
+            onClick={onToggleMute}
+            aria-pressed={isMuted}
+            className={`glow-btn w-6 h-6 rounded border flex items-center justify-center ${
+              isMuted || previewVolume === 0
+                ? 'text-rose-300 bg-rose-500/12 border-rose-400/30'
                 : 'text-slate-200 bg-white/[0.04] border-white/[0.08] hover:text-white'
             }`}
+            title={isMuted ? 'Unmute preview audio' : 'Mute preview audio'}
+            aria-label={isMuted ? 'Unmute preview audio' : 'Mute preview audio'}
           >
-            {isFullscreen ? (
-              <Minimize2 className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+            {isMuted || previewVolume === 0 ? (
+              <VolumeX className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+            ) : previewVolume <= 50 ? (
+              <Volume1 className="w-3.5 h-3.5 text-sky-400 shrink-0" />
             ) : (
-              <Maximize2 className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+              <Volume2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
             )}
-            <span className="hidden @[540px]:inline">
-              {isFullscreen ? 'Exit' : 'Full'}
-            </span>
           </button>
+
+          <input
+            type="range"
+            min={0}
+            max={100}
+            value={isMuted ? 0 : previewVolume}
+            onChange={(e) => onChangePreviewVolume?.(Number(e.target.value))}
+            className="w-12 @[440px]:w-16 @[640px]:w-20 studio-slider cursor-pointer"
+            aria-label="Preview audio volume"
+            title={`Preview audio volume: ${isMuted ? 0 : previewVolume}%`}
+          />
+          <span className="hidden @[760px]:inline font-mono text-[10px] text-slate-400 w-7 text-right">
+            {isMuted ? 0 : previewVolume}%
+          </span>
         </div>
+
+        {/* Preview Quality Toggle */}
+        <button
+          type="button"
+          onClick={handleToggleScale}
+          aria-pressed={previewScale === 'auto'}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            onOpenProperties({
+              kind: 'tool',
+              toolId: 'preview-quality',
+              title: 'Preview Render Resolution',
+              description:
+                'Switch between HD Preview and 1/2 Res for faster scrubbing with heavy effects.',
+            });
+          }}
+          className={`glow-btn h-6 @[520px]:h-7 px-1.5 @[520px]:px-2 rounded-md text-[10.5px] font-medium border flex items-center gap-1 whitespace-nowrap shrink-0 ${
+            previewScale === 'half'
+              ? 'text-amber-300 bg-amber-500/12 border-amber-400/30'
+              : 'text-sky-300 bg-sky-500/12 border-sky-400/30'
+          }`}
+          title="Toggle preview render resolution (HD Preview / 1/2 Res)"
+        >
+          <Monitor className="w-3 h-3 shrink-0" />
+          <span className="@[620px]:hidden">{previewScale === 'half' ? '1/2' : 'HD'}</span>
+          <span className="hidden @[620px]:inline">
+            {previewScale === 'half' ? '1/2 Res' : 'HD'}
+          </span>
+        </button>
       </div>
     </section>
   );

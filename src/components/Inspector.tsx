@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AlignCenter,
   AlignLeft,
@@ -8,6 +8,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Copy,
+  Crosshair,
   Diamond,
   Download,
   Layers,
@@ -17,6 +18,7 @@ import {
   Smile,
   Sparkles,
   Trash2,
+  Wind,
   X,
   Zap,
 } from 'lucide-react';
@@ -24,30 +26,37 @@ import {
   ANIMATION_PRESETS,
   ASPECT_RATIO_DIMENSIONS,
   AspectRatio,
+  AUDIO_WAVE_STYLE_OPTIONS,
+  AudioWaveStyle,
+  buildFamousKeyframePresetPatch,
   buildPanZoomClipPatch,
   BUILTIN_FONT_FAMILIES,
   CAPTION_STYLE_PRESETS,
   CaptionActiveMode,
   CaptionLineMode,
   CaptionPositionPreset,
+  buildVisualEffectClipPatch,
   CaptionStylePreset,
   ClipAnimationPreset,
   ClipKeyframe,
   CustomFont,
   CustomMaskItem,
+  FAMOUS_KEYFRAME_PRESETS,
+  FamousKeyframePresetId,
   FILTER_PRESET_VALUES,
   FilterPreset,
   FRAME_PRESETS,
   FramePreset,
   GLOW_COLOR_SWATCHES,
   isAudioTrack,
-  isTitleTrack,
-  isVisualTrack,
   KenBurnsPreset,
+  KEYFRAME_EASING_OPTIONS,
   KeyframeEasing,
   MASK_PRESETS,
   MaskShape,
   MediaAsset,
+  OUTLINE_EFFECT_PRESETS,
+  OutlineEffectPreset,
   TextAnimation,
   TextConfig,
   TextFontFamily,
@@ -57,6 +66,7 @@ import {
   VisualEffectPreset,
 } from '../types/editor';
 import { applyCaptionPresetToTextConfig, getYForCaptionPosition } from '../utils/captions';
+import { BlendSplicePanel } from './BlendSplicePanel';
 import {
   makeAnimationStorageKey,
   makeFrameStorageKey,
@@ -65,6 +75,13 @@ import {
 } from '../utils/effectsStorage';
 import { detectTextLanguage, ensureScriptFontLoaded } from '../utils/languageSupport';
 import { downloadCustomMaskPng } from '../utils/maskStorage';
+import {
+  CutoutModelMode,
+  CutoutStatusInfo,
+  ensureMediaPipeVideoSegmenter,
+  getCutoutStatus,
+  subscribeCutoutUpdates,
+} from '../utils/aiCutoutEngine';
 import { TRANSITIONS_CATALOG } from '../utils/transitionsStorage';
 import { clamp, formatShortTime, uid } from '../utils/time';
 
@@ -285,8 +302,17 @@ export function Inspector({
   const [transSearch, setTransSearch] = useState('');
   const [colorSearch, setColorSearch] = useState('');
   const [kfEasing, setKfEasing] = useState<KeyframeEasing>('ease-in-out');
+  const [selectedKfPreset, setSelectedKfPreset] =
+    useState<FamousKeyframePresetId>('zoom-in-smooth');
   const [batchDurationInput, setBatchDurationInput] = useState('4');
   const [batchRippleSequence, setBatchRippleSequence] = useState(true);
+  const [cutoutStatus, setCutoutStatus] = useState<CutoutStatusInfo>(() => getCutoutStatus());
+
+  useEffect(() => {
+    return subscribeCutoutUpdates(() => {
+      setCutoutStatus(getCutoutStatus());
+    });
+  }, []);
 
   const availableTransitions = TRANSITIONS_CATALOG.filter(
     (t) => t.builtIn || downloadedTransitionIds.includes(t.id)
@@ -407,7 +433,9 @@ export function Inspector({
   if (selectedClips.length > 1) {
     const earliest = Math.min(...selectedClips.map((c) => c.startTime));
     const latest = Math.max(...selectedClips.map((c) => c.startTime + c.duration));
-    const hasVisual = selectedClips.some((c) => isVisualTrack(c.track));
+    const hasVisual = selectedClips.some(
+      (c) => !isAudioTrack(c.track) && !c.textConfig && !c.stickerConfig
+    );
     const hasRenderable = selectedClips.some((c) => !isAudioTrack(c.track));
     const avgOpacity = Math.round(
       selectedClips.reduce((acc, c) => acc + c.opacity, 0) / selectedClips.length
@@ -418,8 +446,8 @@ export function Inspector({
 
     return (
       <aside
-        style={{ width }}
-        className="@container shrink-0 min-w-0 studio-panel border-l border-white/[0.08] flex flex-col h-full overflow-y-auto overflow-x-hidden studio-scroll"
+        style={{ '--panel-w': `${width}px` } as React.CSSProperties}
+        className="@container w-full lg:w-[var(--panel-w)] shrink-0 min-w-0 studio-panel lg:border-l border-white/[0.08] flex flex-col h-full overflow-y-auto overflow-x-hidden studio-scroll"
       >
         <div className="px-3 @[260px]:px-4 py-3.5 border-b border-white/[0.08] flex items-center justify-between gap-2">
           <div className="min-w-0">
@@ -493,7 +521,7 @@ export function Inspector({
                 <input
                   type="number"
                   min={0.1}
-                  max={3600}
+                  max={86400}
                   step={0.1}
                   value={batchDurationInput}
                   onChange={(e) => setBatchDurationInput(e.target.value)}
@@ -501,7 +529,7 @@ export function Inspector({
                     if (e.key === 'Enter') {
                       const val = parseFloat(batchDurationInput);
                       if (Number.isFinite(val) && val >= 0.1) {
-                        const clamped = Number(clamp(val, 0.1, 3600).toFixed(2));
+                        const clamped = Number(clamp(val, 0.1, 86400).toFixed(2));
                         if (onSetBatchDuration) {
                           onSetBatchDuration(clamped, batchRippleSequence);
                         } else {
@@ -519,7 +547,7 @@ export function Inspector({
                   onClick={() => {
                     const val = parseFloat(batchDurationInput);
                     if (!Number.isFinite(val) || val < 0.1) return;
-                    const clamped = Number(clamp(val, 0.1, 3600).toFixed(2));
+                    const clamped = Number(clamp(val, 0.1, 86400).toFixed(2));
                     setBatchDurationInput(String(clamped));
                     if (onSetBatchDuration) {
                       onSetBatchDuration(clamped, batchRippleSequence);
@@ -605,9 +633,17 @@ export function Inspector({
           </div>
           )}
 
-          {hasRenderable && showBatch('batch glow visual effect fx animation pan loop in out') && (
+          {hasRenderable && showBatch('batch glow visual effect fx motion blur stabilization shake animation pan loop in out blend splice mode screen multiply overlay add') && (
             <div className="pt-4 border-t border-white/[0.08] space-y-3.5">
-              <div className="text-xs font-medium text-slate-300">Batch Glow & Visual FX</div>
+              <div className="text-xs font-medium text-slate-300">Batch Blend, Glow & Visual FX</div>
+
+              <BlendSplicePanel
+                blendMode={firstRenderable.blendMode ?? 'normal'}
+                blendIntensity={firstRenderable.blendIntensity ?? 100}
+                onChangeBlendMode={(mode) => onBatchUpdateSelected({ blendMode: mode })}
+                onChangeBlendIntensity={(val) => onBatchUpdateSelected({ blendIntensity: val })}
+                onReset={() => onBatchUpdateSelected({ blendMode: 'normal', blendIntensity: 100 })}
+              />
 
               <div className="space-y-1.5">
                 <span className="block text-xs text-slate-400">Glow Color</span>
@@ -658,6 +694,27 @@ export function Inspector({
                 onChange={(val) => onBatchUpdateSelected({ glowIntensity: val })}
               />
 
+              {hasVisual && (
+                <>
+                  <SliderRow
+                    label="Motion Blur Intensity"
+                    value={firstRenderable.motionBlur ?? 0}
+                    min={0}
+                    max={100}
+                    unit="%"
+                    onChange={(val) => onBatchUpdateSelected({ motionBlur: val })}
+                  />
+                  <SliderRow
+                    label="Video Stabilization"
+                    value={firstRenderable.stabilization ?? 0}
+                    min={0}
+                    max={100}
+                    unit="%"
+                    onChange={(val) => onBatchUpdateSelected({ stabilization: val })}
+                  />
+                </>
+              )}
+
               <div className="space-y-1.5">
                 <label className="block text-xs text-slate-400">Visual Effect</label>
                 <InspectorSearchInput
@@ -670,17 +727,7 @@ export function Inspector({
                   onChange={(e) => {
                     const fxId = e.target.value as VisualEffectPreset;
                     if (!fxId) return;
-                    const info = VISUAL_EFFECT_PRESETS.find((x) => x.id === fxId);
-                    onBatchUpdateSelected({
-                      fxPreset: fxId,
-                      fxIntensity: fxId === 'none' ? 0 : 75,
-                      ...(info && info.defaultGlowIntensity > 0
-                        ? {
-                            glowColor: info.defaultGlowColor,
-                            glowIntensity: info.defaultGlowIntensity,
-                          }
-                        : {}),
-                    });
+                    onBatchUpdateSelected(buildVisualEffectClipPatch(fxId, undefined, { fxIntensity: fxId === 'none' ? 0 : 75 }));
                   }}
                   className="w-full px-3 py-1.5 text-xs text-slate-100 bg-[#07090F] border border-white/[0.1] rounded-lg focus:outline-none focus:border-sky-400"
                 >
@@ -861,8 +908,8 @@ export function Inspector({
     const dims = ASPECT_RATIO_DIMENSIONS[aspectRatio];
     return (
       <aside
-        style={{ width }}
-        className="@container shrink-0 min-w-0 studio-panel border-l border-white/[0.08] flex flex-col h-full overflow-y-auto overflow-x-hidden studio-scroll"
+        style={{ '--panel-w': `${width}px` } as React.CSSProperties}
+        className="@container w-full lg:w-[var(--panel-w)] shrink-0 min-w-0 studio-panel lg:border-l border-white/[0.08] flex flex-col h-full overflow-y-auto overflow-x-hidden studio-scroll"
       >
         <div className="px-3 @[260px]:px-4 py-3.5 border-b border-white/[0.08] space-y-2.5">
           <h2 className="text-xs font-semibold text-slate-200 tracking-wide">
@@ -889,7 +936,8 @@ export function Inspector({
               { label: 'Undo / Redo', keys: 'Ctrl+Z / Ctrl+Y' },
               { label: 'Select All Timeline', keys: 'Ctrl+A' },
               { label: 'Multi-Select Clips', keys: 'Ctrl/Shift+Click' },
-              { label: 'Step Frame / Jump 1s', keys: 'Left/Right · J/L' },
+              { label: 'Move Selected Object', keys: 'Arrows (Shift=Fast)' },
+              { label: 'Step Frame / Jump 1s', keys: ', / . · Left/Right · J/L' },
               { label: 'Start / End · Mute', keys: 'Home/End · M' },
               { label: 'Timeline Zoom', keys: '+ / -' },
               { label: 'Save / Export', keys: 'Ctrl+S / Ctrl+E' },
@@ -977,10 +1025,10 @@ export function Inspector({
     );
   }
 
-  const isTitle = isTitleTrack(selectedClip.track) && Boolean(selectedClip.textConfig);
-  const isSticker = isTitleTrack(selectedClip.track) && Boolean(selectedClip.stickerConfig);
   const isAudio = isAudioTrack(selectedClip.track);
-  const isVisual = isVisualTrack(selectedClip.track);
+  const isTitle = !isAudio && Boolean(selectedClip.textConfig);
+  const isSticker = !isAudio && Boolean(selectedClip.stickerConfig);
+  const isVisual = !isAudio && !isTitle && !isSticker;
   const isRenderable = isVisual || isTitle || isSticker;
 
   const applyFilterPreset = (preset: FilterPreset) => {
@@ -1005,8 +1053,8 @@ export function Inspector({
 
   return (
     <aside
-      style={{ width }}
-      className="@container shrink-0 min-w-0 studio-panel border-l border-white/[0.08] flex flex-col h-full overflow-y-auto overflow-x-hidden studio-scroll"
+      style={{ '--panel-w': `${width}px` } as React.CSSProperties}
+      className="@container w-full lg:w-[var(--panel-w)] shrink-0 min-w-0 studio-panel lg:border-l border-white/[0.08] flex flex-col h-full overflow-y-auto overflow-x-hidden studio-scroll"
     >
       {/* Header */}
       <div className="px-3 @[260px]:px-4 py-3.5 border-b border-white/[0.08] flex items-center justify-between gap-2">
@@ -1028,6 +1076,8 @@ export function Inspector({
                 y: 0,
                 rotation: 0,
                 opacity: 100,
+                blendMode: 'normal',
+                blendIntensity: 100,
                 brightness: 100,
                 contrast: 100,
                 saturation: 100,
@@ -1036,8 +1086,11 @@ export function Inspector({
                 vignette: 0,
                 filterPreset: 'neutral',
                 glowIntensity: 0,
+                motionBlur: 0,
+                stabilization: 0,
                 fxPreset: 'none',
                 fxIntensity: 0,
+                borderEnabled: false,
                 framePreset: 'none',
                 maskShape: 'none',
                 animationIn: 'none',
@@ -1059,7 +1112,7 @@ export function Inspector({
         <InspectorSearchInput
           value={clipSettingSearch}
           onChange={setClipSettingSearch}
-          placeholder="Search settings (pan, caption, color, glow, speed)..."
+          placeholder="Search settings (blend, splice, overlay, dark, light, pan, color, glow)..."
         />
       </div>
 
@@ -1084,7 +1137,7 @@ export function Inspector({
                   ).toFixed(2)
                 )
               )
-            : 3600;
+            : 86400;
           return (
             <div className="p-2.5 rounded-lg bg-[#090C13] border border-white/[0.08] space-y-2.5">
               <div className="flex items-center justify-between text-[11px] font-medium text-slate-300">
@@ -1125,7 +1178,7 @@ export function Inspector({
         })()}
 
         {/* Text Content & Typography Editor */}
-        {isTitle && selectedClip.textConfig && showSection('title copy text typeface font size scale rotation alignment color entrance motion backdrop scrim caption subtitle') && (
+        {isTitle && selectedClip.textConfig && showSection('title copy text typeface font size scale rotation alignment color entrance motion backdrop scrim caption subtitle blend splice mode darken multiply burn lighten screen dodge add overlay soft hard contrast difference exclusion hue saturation luminosity') && (
           <div className="space-y-4">
             <div className="space-y-1.5">
               <div className="flex items-center justify-between gap-2">
@@ -1364,6 +1417,23 @@ export function Inspector({
                   </button>
                 ))}
               </div>
+            </div>
+
+            <div className="p-2.5 rounded-lg bg-[#090C13] border border-white/[0.08]">
+              <BlendSplicePanel
+                compact
+                blendMode={selectedClip.blendMode ?? 'normal'}
+                blendIntensity={selectedClip.blendIntensity ?? 100}
+                opacity={selectedClip.opacity}
+                onChangeBlendMode={(mode) => onUpdateClip(selectedClip.id, { blendMode: mode })}
+                onChangeBlendIntensity={(val) =>
+                  onUpdateClip(selectedClip.id, { blendIntensity: val })
+                }
+                onChangeOpacity={(val) => onUpdateClip(selectedClip.id, { opacity: val })}
+                onReset={() =>
+                  onUpdateClip(selectedClip.id, { blendMode: 'normal', blendIntensity: 100 })
+                }
+              />
             </div>
 
             <label className="flex items-center justify-between text-xs text-slate-300 cursor-pointer pt-1">
@@ -1784,7 +1854,7 @@ export function Inspector({
         )}
 
         {/* Sticker Settings */}
-        {isSticker && selectedClip.stickerConfig && showSection('sticker settings label emoji size scale rotation opacity color badge') && (
+        {isSticker && selectedClip.stickerConfig && showSection('sticker settings label emoji size scale rotation opacity color badge audio wave equalizer mp3 player blend splice mode darken multiply burn lighten screen dodge add overlay soft hard contrast difference exclusion hue saturation luminosity') && (
           <div className="space-y-4">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-medium text-fuchsia-200 flex items-center gap-1.5">
@@ -1795,6 +1865,30 @@ export function Inspector({
                 {selectedClip.stickerConfig.category}
               </span>
             </div>
+
+            {selectedClip.stickerConfig.kind === 'audio-wave' && (
+              <div className="space-y-1">
+                <label className="block text-[11px] text-slate-400">Audio Wave Style</label>
+                <select
+                  value={selectedClip.stickerConfig.waveStyle ?? 'classic-bars'}
+                  onChange={(e) =>
+                    onUpdateClip(selectedClip.id, {
+                      stickerConfig: {
+                        ...selectedClip.stickerConfig!,
+                        waveStyle: e.target.value as AudioWaveStyle,
+                      },
+                    })
+                  }
+                  className="w-full px-2.5 py-1.5 text-xs text-slate-100 bg-[#07090F] border border-white/[0.1] rounded-lg focus:outline-none focus:border-fuchsia-400"
+                >
+                  {AUDIO_WAVE_STYLE_OPTIONS.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
 
             <div className="grid grid-cols-1 @[230px]:grid-cols-[1fr_76px] gap-2">
               <div className="space-y-1">
@@ -1879,6 +1973,22 @@ export function Inspector({
               onChange={(val) => onUpdateClip(selectedClip.id, { opacity: val })}
             />
 
+            <div className="p-2.5 rounded-lg bg-[#090C13] border border-white/[0.08]">
+              <BlendSplicePanel
+                compact
+                accent="fuchsia"
+                blendMode={selectedClip.blendMode ?? 'normal'}
+                blendIntensity={selectedClip.blendIntensity ?? 100}
+                onChangeBlendMode={(mode) => onUpdateClip(selectedClip.id, { blendMode: mode })}
+                onChangeBlendIntensity={(val) =>
+                  onUpdateClip(selectedClip.id, { blendIntensity: val })
+                }
+                onReset={() =>
+                  onUpdateClip(selectedClip.id, { blendMode: 'normal', blendIntensity: 100 })
+                }
+              />
+            </div>
+
             <div className="grid grid-cols-3 gap-2">
               <label className="space-y-1">
                 <span className="block text-[10px] text-slate-400 truncate">Primary</span>
@@ -1949,22 +2059,50 @@ export function Inspector({
           </div>
         )}
 
+        {/* Dedicated Splice / Blending Mode (Visual Clips) */}
+        {isVisual && showSection('blending splice mode normal darken multiply color burn linear darker lighten screen dodge add lighter overlay soft hard vivid linear pin mix difference exclusion subtract divide hue saturation color luminosity opacity dark light') && (
+          <div className="p-2.5 rounded-lg bg-[#090C13] border border-white/[0.08]">
+            <BlendSplicePanel
+              blendMode={selectedClip.blendMode ?? 'normal'}
+              blendIntensity={selectedClip.blendIntensity ?? 100}
+              opacity={selectedClip.opacity}
+              onChangeBlendMode={(mode) => onUpdateClip(selectedClip.id, { blendMode: mode })}
+              onChangeBlendIntensity={(val) =>
+                onUpdateClip(selectedClip.id, { blendIntensity: val })
+              }
+              onChangeOpacity={(val) => onUpdateClip(selectedClip.id, { opacity: val })}
+              onReset={() =>
+                onUpdateClip(selectedClip.id, { blendMode: 'normal', blendIntensity: 100 })
+              }
+            />
+          </div>
+        )}
+
         {/* Glowing Color Effects & Visual FX (Visual, Title & Sticker Clips) */}
-        {isRenderable && showSection('glow visual effects fx blur mosaic glitch neon') && (
+        {isRenderable && showSection('glow visual effects fx blur motion blur stabilization shake mosaic glitch neon') && (() => {
+          const isVideoClip = isVisual && selectedAsset?.type === 'video';
+          const activeMotionBlur =
+            selectedClip.motionBlur ??
+            (activeFxPreset === 'motion-blur' ? activeFxIntensity : 0);
+          const isMotionBlurOn = activeMotionBlur > 0 || activeFxPreset === 'motion-blur';
+          const activeStabilization = selectedClip.stabilization ?? 0;
+          const isStabilizationOn = activeStabilization > 0;
+
+          return (
           <div className={`space-y-3.5 ${isTitle || isSticker ? 'pt-4 border-t border-white/[0.08]' : ''}`}>
             <div className="flex items-center justify-between">
               <span className="text-xs font-medium text-slate-200 flex items-center gap-1.5">
                 <Sparkles className="w-3.5 h-3.5 text-sky-400" />
                 <span>Glow & Visual Effects</span>
               </span>
-              {(activeGlowIntensity > 0 || activeFxPreset !== 'none') && (
+              {(activeGlowIntensity > 0 || activeFxPreset !== 'none' || activeMotionBlur > 0 || activeStabilization > 0) && (
                 <button
                   type="button"
                   onClick={() =>
                     onUpdateClip(selectedClip.id, {
-                      glowIntensity: 0,
-                      fxPreset: 'none',
-                      fxIntensity: 0,
+                      motionBlur: 0,
+                      stabilization: 0,
+                      ...buildVisualEffectClipPatch('none', selectedClip, { glowIntensity: 0 }),
                     })
                   }
                   className="glow-btn px-2 py-0.5 rounded text-[11px] text-slate-400 hover:text-white border border-transparent"
@@ -2036,17 +2174,7 @@ export function Inspector({
                 value={activeFxPreset}
                 onChange={(e) => {
                   const fxId = e.target.value as VisualEffectPreset;
-                  const info = VISUAL_EFFECT_PRESETS.find((x) => x.id === fxId);
-                  onUpdateClip(selectedClip.id, {
-                    fxPreset: fxId,
-                    fxIntensity: fxId === 'none' ? 0 : activeFxIntensity || 75,
-                    ...(info && info.defaultGlowIntensity > 0
-                      ? {
-                          glowColor: info.defaultGlowColor,
-                          glowIntensity: info.defaultGlowIntensity,
-                        }
-                      : {}),
-                  });
+                  onUpdateClip(selectedClip.id, buildVisualEffectClipPatch(fxId, selectedClip));
                 }}
                 className="w-full px-3 py-1.5 text-xs text-slate-100 bg-[#07090F] border border-white/[0.1] rounded-lg focus:outline-none focus:border-sky-400"
               >
@@ -2068,8 +2196,494 @@ export function Inspector({
                 onChange={(val) => onUpdateClip(selectedClip.id, { fxIntensity: val })}
               />
             )}
+
+            {isVideoClip && (
+              <div className="p-2.5 rounded-lg bg-[#07090F]/80 border border-white/[0.08] space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-slate-200 flex items-center gap-1.5">
+                    <Wind className="w-3.5 h-3.5 text-cyan-400" />
+                    <span>Motion Blur</span>
+                  </span>
+                  <button
+                    type="button"
+                    aria-pressed={isMotionBlurOn}
+                    onClick={() =>
+                      onUpdateClip(
+                        selectedClip.id,
+                        isMotionBlurOn
+                          ? {
+                              motionBlur: 0,
+                              ...(activeFxPreset === 'motion-blur'
+                                ? { fxPreset: 'none', fxIntensity: 0 }
+                                : {}),
+                            }
+                          : { motionBlur: 60 }
+                      )
+                    }
+                    className={`glow-btn px-2.5 py-0.5 rounded text-[11px] font-medium border transition-colors ${
+                      isMotionBlurOn
+                        ? 'bg-cyan-500/20 border-cyan-400/50 text-cyan-200'
+                        : 'bg-[#111622] border-white/[0.1] text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {isMotionBlurOn ? 'On' : 'Off'}
+                  </button>
+                </div>
+                <SliderRow
+                  label="Blur Intensity"
+                  value={activeMotionBlur}
+                  min={0}
+                  max={100}
+                  unit="%"
+                  onChange={(val) =>
+                    onUpdateClip(selectedClip.id, {
+                      motionBlur: val,
+                      ...(activeFxPreset === 'motion-blur' ? { fxIntensity: val } : {}),
+                    })
+                  }
+                />
+              </div>
+            )}
+
+            {isVideoClip && (
+              <div className="p-2.5 rounded-lg bg-[#07090F]/80 border border-white/[0.08] space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-slate-200 flex items-center gap-1.5">
+                    <Crosshair className="w-3.5 h-3.5 text-emerald-400" />
+                    <span>Video Stabilization</span>
+                  </span>
+                  <button
+                    type="button"
+                    aria-pressed={isStabilizationOn}
+                    onClick={() =>
+                      onUpdateClip(selectedClip.id, {
+                        stabilization: isStabilizationOn ? 0 : 65,
+                      })
+                    }
+                    className={`glow-btn px-2.5 py-0.5 rounded text-[11px] font-medium border transition-colors ${
+                      isStabilizationOn
+                        ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
+                        : 'bg-[#111622] border-white/[0.1] text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {isStabilizationOn ? 'On' : 'Off'}
+                  </button>
+                </div>
+                <SliderRow
+                  label="Stabilization Strength"
+                  value={activeStabilization}
+                  min={0}
+                  max={100}
+                  unit="%"
+                  onChange={(val) =>
+                    onUpdateClip(selectedClip.id, {
+                      stabilization: val,
+                    })
+                  }
+                />
+                {isStabilizationOn && (
+                  <p className="text-[10.5px] text-slate-500">
+                    Adaptive frame-shift smoothing with +{Math.round(activeStabilization * 0.09)}% crop margin.
+                  </p>
+                )}
+              </div>
+            )}
           </div>
-        )}
+          );
+        })()}
+
+        {/* Chroma Key & Background Cutout (Visual / Video Clips) */}
+        {isVisual && showSection('chroma key cutout green screen background removal spill tolerance model feather') && (() => {
+          const isChromaOn = Boolean(selectedClip.chromaKeyEnabled);
+          const isCutoutOn = Boolean(selectedClip.bgRemovalCutout);
+          const chromaColor = selectedClip.chromaKeyColor ?? '#00b140';
+          const chromaTol = selectedClip.chromaKeyTolerance ?? 35;
+          const chromaSpill = selectedClip.chromaKeySpill ?? 20;
+          const activeCutoutModel: CutoutModelMode = selectedClip.cutoutModel ?? 'auto';
+          const edgeFeather = selectedClip.cutoutEdgeFeather ?? 1.2;
+          const edgeShrink = selectedClip.cutoutEdgeShrink ?? 0;
+
+          return (
+            <div className="pt-4 border-t border-white/[0.08] space-y-3.5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-medium text-slate-200 flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>Chroma Key & BG Cutout</span>
+                </span>
+                {(isChromaOn || isCutoutOn) && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateClip(selectedClip.id, {
+                        chromaKeyEnabled: false,
+                        bgRemovalCutout: false,
+                      })
+                    }
+                    className="glow-btn px-2 py-0.5 rounded text-[11px] text-slate-400 hover:text-white border border-transparent"
+                  >
+                    Reset
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateClip(selectedClip.id, {
+                      chromaKeyEnabled: !isChromaOn,
+                      bgRemovalCutout: false,
+                    })
+                  }
+                  className={`px-3 py-2 rounded-lg text-xs font-medium border transition-colors flex items-center justify-center gap-1.5 ${
+                    isChromaOn
+                      ? 'bg-emerald-500/20 text-emerald-200 border-emerald-400/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]'
+                      : 'bg-[#07090F] text-slate-400 hover:text-white border-white/[0.09]'
+                  }`}
+                >
+                  <span>Chroma Key</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextCutout = !isCutoutOn;
+                    if (nextCutout && selectedAsset?.type === 'video') {
+                      void ensureMediaPipeVideoSegmenter();
+                    }
+                    onUpdateClip(selectedClip.id, {
+                      bgRemovalCutout: nextCutout,
+                      chromaKeyEnabled: false,
+                      cutoutModel: selectedClip.cutoutModel ?? 'auto',
+                      cutoutEdgeFeather: selectedClip.cutoutEdgeFeather ?? 1.2,
+                      cutoutEdgeShrink: selectedClip.cutoutEdgeShrink ?? 0,
+                    });
+                  }}
+                  className={`px-3 py-2 rounded-lg text-xs font-medium border transition-colors flex items-center justify-center gap-1.5 ${
+                    isCutoutOn
+                      ? 'bg-sky-500/20 text-sky-200 border-sky-400/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]'
+                      : 'bg-[#07090F] text-slate-400 hover:text-white border-white/[0.09]'
+                  }`}
+                >
+                  <span>BG Cutout AI</span>
+                </button>
+              </div>
+
+              {isChromaOn && (
+                <div className="p-3 rounded-lg bg-[#07090F]/90 border border-emerald-500/30 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs text-slate-300">Key Screen Color</span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => onUpdateClip(selectedClip.id, { chromaKeyColor: '#00b140' })}
+                        className={`w-5 h-5 rounded-full border ${chromaColor === '#00b140' ? 'border-white scale-110' : 'border-white/20'}`}
+                        style={{ backgroundColor: '#00b140' }}
+                        title="Green Screen"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => onUpdateClip(selectedClip.id, { chromaKeyColor: '#0055ff' })}
+                        className={`w-5 h-5 rounded-full border ${chromaColor === '#0055ff' ? 'border-white scale-110' : 'border-white/20'}`}
+                        style={{ backgroundColor: '#0055ff' }}
+                        title="Blue Screen"
+                      />
+                      <input
+                        type="color"
+                        value={chromaColor}
+                        onChange={(e) => onUpdateClip(selectedClip.id, { chromaKeyColor: e.target.value })}
+                        className="w-6 h-6 rounded bg-transparent cursor-pointer border-0 p-0"
+                      />
+                    </div>
+                  </div>
+                  <SliderRow
+                    label="Color Tolerance"
+                    value={chromaTol}
+                    min={5}
+                    max={85}
+                    unit="%"
+                    onChange={(val) => onUpdateClip(selectedClip.id, { chromaKeyTolerance: val })}
+                  />
+                  <SliderRow
+                    label="Spill Reduction"
+                    value={chromaSpill}
+                    min={0}
+                    max={100}
+                    unit="%"
+                    onChange={(val) => onUpdateClip(selectedClip.id, { chromaKeySpill: val })}
+                  />
+                </div>
+              )}
+
+              {isCutoutOn && (
+                <div className="p-3 rounded-lg bg-[#07090F]/90 border border-sky-500/30 space-y-3">
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <span className="text-sky-300 font-medium truncate">
+                      {cutoutStatus.engineLabel}
+                      {cutoutStatus.state === 'loading' && typeof cutoutStatus.progress === 'number'
+                        ? ` · ${cutoutStatus.progress}%`
+                        : ''}
+                    </span>
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-mono ${
+                        cutoutStatus.state === 'error'
+                          ? 'bg-rose-500/20 text-rose-300'
+                          : cutoutStatus.state === 'loading' || cutoutStatus.state === 'processing'
+                          ? 'bg-amber-500/20 text-amber-200 animate-pulse'
+                          : 'bg-emerald-500/20 text-emerald-300'
+                      }`}
+                    >
+                      {cutoutStatus.state === 'error'
+                        ? 'Fallback'
+                        : cutoutStatus.state === 'loading' || cutoutStatus.state === 'processing'
+                        ? 'AI Running'
+                        : 'Active'}
+                    </span>
+                  </div>
+
+                  {cutoutStatus.state === 'error' && cutoutStatus.errorMessage && (
+                    <p className="text-[10.5px] text-rose-300/90 leading-snug">
+                      {cutoutStatus.errorMessage}
+                    </p>
+                  )}
+
+                  <div className="space-y-1">
+                    <label className="block text-[11px] text-slate-400">AI Cutout Model</label>
+                    <select
+                      value={activeCutoutModel}
+                      onChange={(e) =>
+                        onUpdateClip(selectedClip.id, {
+                          cutoutModel: e.target.value as CutoutModelMode,
+                        })
+                      }
+                      className="w-full px-2.5 py-1.5 text-xs text-slate-100 bg-[#0B0F17] border border-white/[0.1] rounded-lg focus:outline-none focus:border-sky-400"
+                    >
+                      <option value="auto">Auto Smart AI (RMBG-1.4 + Video GPU)</option>
+                      <option value="rmbg">Universal HD (RMBG-1.4 — Any Character/Object)</option>
+                      <option value="portrait">Portrait AI (MediaPipe Real-Time Video)</option>
+                    </select>
+                  </div>
+
+                  <SliderRow
+                    label="Edge Feather (Smooth)"
+                    value={edgeFeather}
+                    min={0}
+                    max={8}
+                    step={0.2}
+                    unit="px"
+                    onChange={(val) =>
+                      onUpdateClip(selectedClip.id, { cutoutEdgeFeather: val })
+                    }
+                  />
+
+                  <SliderRow
+                    label="Edge Refine (Halo Trim)"
+                    value={edgeShrink}
+                    min={-15}
+                    max={25}
+                    step={1}
+                    unit="%"
+                    onChange={(val) =>
+                      onUpdateClip(selectedClip.id, { cutoutEdgeShrink: val })
+                    }
+                  />
+
+                  <p className="text-[10.5px] text-slate-400 leading-relaxed">
+                    Neural matte extraction preserves dark hair, black outfits, and skin detail with zero character damage.
+                  </p>
+                </div>
+              )}
+            </div>
+          );
+        })()}
+
+        {/* Border & Outline Effect (Unified for Cutout Silhouette & Full Media Frame) */}
+        {isVisual && showSection('border effect outline stroke radius width color silhouette glow dashed double gradient shadow electro') && (() => {
+          const isBorderOn = Boolean(selectedClip.borderEnabled);
+          const borderStyle = selectedClip.borderStyle ?? 'auto';
+          const borderEffect: OutlineEffectPreset = selectedClip.borderEffect ?? 'solid';
+          const effectMeta =
+            OUTLINE_EFFECT_PRESETS.find((e) => e.id === borderEffect) ?? OUTLINE_EFFECT_PRESETS[0];
+          const borderColor = selectedClip.borderColor ?? effectMeta.defaultColor;
+          const borderSecondaryColor =
+            selectedClip.borderSecondaryColor ?? effectMeta.defaultSecondaryColor;
+          const borderWidth = selectedClip.borderWidth ?? 6;
+          const borderRounded = selectedClip.borderRounded ?? 12;
+          const borderOpacity = selectedClip.borderOpacity ?? 100;
+          const hasExplicitCutout = Boolean(
+            selectedClip.bgRemovalCutout || selectedClip.chromaKeyEnabled
+          );
+
+          return (
+            <div className="pt-4 border-t border-white/[0.08] space-y-3.5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-medium text-slate-200 flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5 text-sky-400" />
+                  <span>Outline & Border FX</span>
+                </span>
+                <button
+                  type="button"
+                  aria-pressed={isBorderOn}
+                  onClick={() =>
+                    onUpdateClip(selectedClip.id, {
+                      borderEnabled: !isBorderOn,
+                      borderWidth: isBorderOn ? selectedClip.borderWidth : 6,
+                      borderRounded: isBorderOn ? selectedClip.borderRounded : 12,
+                      borderEffect: selectedClip.borderEffect ?? 'solid',
+                      borderStyle: selectedClip.borderStyle ?? 'auto',
+                      ...(isBorderOn &&
+                      (selectedClip.fxPreset === 'border' || selectedClip.fxPreset === 'outline')
+                        ? { fxPreset: 'none', fxIntensity: 0 }
+                        : {}),
+                    })
+                  }
+                  className={`glow-btn px-2.5 py-0.5 rounded text-[11px] font-medium border transition-colors ${
+                    isBorderOn
+                      ? 'bg-sky-500/20 border-sky-400/50 text-sky-200'
+                      : 'bg-[#111622] border-white/[0.1] text-slate-400 hover:text-white'
+                  }`}
+                >
+                  {isBorderOn ? 'On' : 'Off'}
+                </button>
+              </div>
+
+              {isBorderOn && (
+                <div className="space-y-3 p-3 rounded-lg bg-[#07090F]/90 border border-white/[0.08]">
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="text-slate-400">Apply Target</span>
+                      <span className="text-sky-300/90 font-medium">
+                        {borderStyle === 'auto'
+                          ? hasExplicitCutout
+                            ? 'Auto -> Character'
+                            : 'Auto (Transparent / Border)'
+                          : borderStyle === 'silhouette'
+                          ? 'Character Outline'
+                          : 'Frame Border'}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-3 gap-1">
+                      <button
+                        type="button"
+                        onClick={() => onUpdateClip(selectedClip.id, { borderStyle: 'auto' })}
+                        className={`px-2 py-1 rounded text-[11px] font-medium border transition-colors ${
+                          borderStyle === 'auto'
+                            ? 'bg-sky-500/20 border-sky-400/50 text-sky-200'
+                            : 'bg-[#0B0F17] border-white/[0.08] text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        Auto
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onUpdateClip(selectedClip.id, { borderStyle: 'silhouette' })}
+                        className={`px-2 py-1 rounded text-[11px] font-medium border transition-colors ${
+                          borderStyle === 'silhouette'
+                            ? 'bg-sky-500/20 border-sky-400/50 text-sky-200'
+                            : 'bg-[#0B0F17] border-white/[0.08] text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        Outline
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onUpdateClip(selectedClip.id, { borderStyle: 'frame' })}
+                        className={`px-2 py-1 rounded text-[11px] font-medium border transition-colors ${
+                          borderStyle === 'frame'
+                            ? 'bg-sky-500/20 border-sky-400/50 text-sky-200'
+                            : 'bg-[#0B0F17] border-white/[0.08] text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        Border
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <span className="block text-[11px] text-slate-400">Outline Effect Style</span>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {OUTLINE_EFFECT_PRESETS.map((preset) => {
+                        const isActive = borderEffect === preset.id;
+                        return (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            title={preset.description}
+                            onClick={() =>
+                              onUpdateClip(selectedClip.id, {
+                                borderEffect: preset.id,
+                                borderColor: selectedClip.borderColor ?? preset.defaultColor,
+                                borderSecondaryColor: preset.defaultSecondaryColor,
+                              })
+                            }
+                            className={`px-2 py-1.5 rounded-md text-[11px] font-medium border transition-colors ${
+                              isActive
+                                ? 'bg-sky-500/25 border-sky-400/60 text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]'
+                                : 'bg-[#0B0F17] border-white/[0.08] text-slate-400 hover:text-white hover:border-white/20'
+                            }`}
+                          >
+                            {preset.shortLabel}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div className="flex items-center justify-between px-2 py-1.5 rounded bg-[#0B0F17] border border-white/[0.07]">
+                      <span className="text-[11px] text-slate-300">Color</span>
+                      <input
+                        type="color"
+                        value={borderColor}
+                        onChange={(e) => onUpdateClip(selectedClip.id, { borderColor: e.target.value })}
+                        className="w-6 h-5 rounded bg-transparent cursor-pointer border-0 p-0"
+                      />
+                    </div>
+                    {effectMeta.usesSecondaryColor && (
+                      <div className="flex items-center justify-between px-2 py-1.5 rounded bg-[#0B0F17] border border-white/[0.07]">
+                        <span className="text-[11px] text-slate-300">Accent</span>
+                        <input
+                          type="color"
+                          value={borderSecondaryColor}
+                          onChange={(e) =>
+                            onUpdateClip(selectedClip.id, { borderSecondaryColor: e.target.value })
+                          }
+                          className="w-6 h-5 rounded bg-transparent cursor-pointer border-0 p-0"
+                        />
+                      </div>
+                    )}
+                  </div>
+
+                  <SliderRow
+                    label="Thickness"
+                    value={borderWidth}
+                    min={1}
+                    max={36}
+                    unit="px"
+                    onChange={(val) => onUpdateClip(selectedClip.id, { borderWidth: val })}
+                  />
+                  {borderStyle !== 'silhouette' && (
+                    <SliderRow
+                      label="Corner Radius"
+                      value={borderRounded}
+                      min={0}
+                      max={64}
+                      unit="px"
+                      onChange={(val) => onUpdateClip(selectedClip.id, { borderRounded: val })}
+                    />
+                  )}
+                  <SliderRow
+                    label="Opacity"
+                    value={borderOpacity}
+                    min={10}
+                    max={100}
+                    unit="%"
+                    onChange={(val) => onUpdateClip(selectedClip.id, { borderOpacity: val })}
+                  />
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
         {/* Frame Overlay (Visual Clips) */}
         {isVisual && showSection('frame overlay border electro neon cinema thickness') && (
@@ -2313,7 +2927,7 @@ export function Inspector({
         })()}
 
         {/* Keyframe Animation (Visual, Title & Sticker Clips) */}
-        {isRenderable && showSection('keyframe animation interpolation smooth linear position scale rotation opacity') && (() => {
+        {isRenderable && showSection('keyframe animation interpolation easing bounce hold speed ramp preset smooth linear position scale rotation opacity') && (() => {
           const sortedKeyframes = [...(selectedClip.keyframes ?? [])].sort(
             (a, b) => a.time - b.time
           );
@@ -2351,16 +2965,34 @@ export function Inspector({
             });
           };
 
+          const handleApplyPreset = (presetId: FamousKeyframePresetId) => {
+            setSelectedKfPreset(presetId);
+            const patch = buildFamousKeyframePresetPatch(selectedClip, presetId);
+            onUpdateClip(selectedClip.id, patch);
+          };
+
           return (
             <div className="pt-4 border-t border-white/[0.08] space-y-3">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-medium text-slate-200 flex items-center gap-1.5">
                   <Diamond className="w-3.5 h-3.5 text-amber-400" />
                   <span>Keyframe Animation</span>
                 </span>
-                <span className="text-[11px] font-mono text-slate-400">
-                  @{formatShortTime(localPlayhead)}
-                </span>
+                <div className="flex items-center gap-2">
+                  {sortedKeyframes.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => onUpdateClip(selectedClip.id, { keyframes: [] })}
+                      className="glow-btn px-1.5 py-0.5 rounded text-[10px] text-slate-400 hover:text-rose-300 border border-transparent"
+                      title="Remove all keyframes"
+                    >
+                      Clear All
+                    </button>
+                  )}
+                  <span className="text-[11px] font-mono text-slate-400">
+                    @{formatShortTime(localPlayhead)}
+                  </span>
+                </div>
               </div>
 
               <div className="flex items-center gap-1.5">
@@ -2392,30 +3024,93 @@ export function Inspector({
                 </button>
               </div>
 
-              <div className="flex items-center justify-between gap-2 text-[11px]">
-                <span className="text-slate-400">Interpolation</span>
-                <div className="flex items-center gap-1 p-0.5 bg-[#07090F] rounded border border-white/[0.08]">
-                  {(['ease-in-out', 'linear'] as KeyframeEasing[]).map((mode) => (
+              {/* Famous Keyframe Presets */}
+              <div className="space-y-1.5 p-2 rounded-lg bg-[#07090F]/80 border border-white/[0.07]">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-medium text-slate-300">
+                    Famous Keyframe Presets
+                  </span>
+                  <span className="text-[10px] text-amber-300/80 font-mono">1-Click</span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <select
+                    value={selectedKfPreset}
+                    onChange={(e) => setSelectedKfPreset(e.target.value as FamousKeyframePresetId)}
+                    className="flex-1 min-w-0 px-2.5 py-1.5 text-[11px] text-slate-100 bg-[#0B0F17] border border-white/[0.1] rounded-md focus:outline-none focus:border-amber-400"
+                  >
+                    {FAMOUS_KEYFRAME_PRESETS.map((preset) => (
+                      <option key={preset.id} value={preset.id}>
+                        {preset.label}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => handleApplyPreset(selectedKfPreset)}
+                    className="glow-btn px-2.5 py-1.5 text-[11px] font-medium rounded-md bg-amber-500/20 border border-amber-400/40 text-amber-200 hover:text-white shrink-0"
+                  >
+                    Apply
+                  </button>
+                </div>
+                <div className="flex flex-wrap gap-1 pt-0.5">
+                  {(
+                    [
+                      { id: 'zoom-in-smooth', label: 'Zoom In' },
+                      { id: 'ken-burns-drift', label: 'Ken Burns' },
+                      { id: 'beat-pulse-loop', label: 'Beat Pulse' },
+                      { id: 'pop-bounce-in', label: 'Pop Bounce' },
+                      { id: 'impact-shake', label: 'Shake' },
+                      { id: 'spin-360', label: '360° Spin' },
+                    ] as Array<{ id: FamousKeyframePresetId; label: string }>
+                  ).map((chip) => (
                     <button
-                      key={mode}
+                      key={chip.id}
                       type="button"
-                      onClick={() => setKfEasing(mode)}
+                      onClick={() => handleApplyPreset(chip.id)}
+                      className="glow-btn px-2 py-0.5 text-[10px] rounded bg-[#111622] border border-white/[0.08] text-slate-300 hover:text-amber-200 hover:border-amber-400/40"
+                    >
+                      {chip.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Interpolation Curve (All 7 Easing Curves) */}
+              <div className="space-y-1.5 text-[11px]">
+                <span className="block text-slate-400">Interpolation Curve</span>
+                <div className="flex flex-wrap gap-1 p-1 bg-[#07090F] rounded border border-white/[0.08]">
+                  {KEYFRAME_EASING_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      title={opt.description}
+                      onClick={() => {
+                        setKfEasing(opt.id);
+                        if (matchingKf) {
+                          onUpdateClip(selectedClip.id, {
+                            keyframes: sortedKeyframes.map((k) =>
+                              k.id === matchingKf.id ? { ...k, easing: opt.id } : k
+                            ),
+                          });
+                        }
+                      }}
                       className={`glow-btn px-2 py-0.5 rounded text-[10px] border border-transparent ${
-                        kfEasing === mode
-                          ? 'bg-[#1A2130] text-sky-200'
+                        (matchingKf?.easing ?? kfEasing) === opt.id
+                          ? 'bg-[#1A2130] text-sky-200 border-sky-400/30'
                           : 'text-slate-400 hover:text-white'
                       }`}
                     >
-                      {mode === 'ease-in-out' ? 'Smooth' : 'Linear'}
+                      {opt.label}
                     </button>
                   ))}
                 </div>
               </div>
 
               {sortedKeyframes.length > 0 ? (
-                <div className="space-y-1 max-h-36 overflow-y-auto studio-scroll pr-0.5">
+                <div className="space-y-1 max-h-40 overflow-y-auto studio-scroll pr-0.5">
                   {sortedKeyframes.map((kf) => {
                     const isAtPlayhead = Math.abs(kf.time - localPlayhead) < 0.06;
+                    const easingMeta = KEYFRAME_EASING_OPTIONS.find((e) => e.id === kf.easing);
                     return (
                       <div
                         key={kf.id}
@@ -2433,6 +3128,9 @@ export function Inspector({
                         >
                           <Diamond className="w-2.5 h-2.5 text-amber-400 shrink-0" />
                           <span className="font-mono">{kf.time.toFixed(2)}s</span>
+                          <span className="text-[10px] text-sky-300/80 shrink-0">
+                            {easingMeta?.label ?? kf.easing}
+                          </span>
                           <span className="text-slate-500 truncate">
                             S:{Math.round(kf.scale)}% O:{Math.round(kf.opacity)}% R:{Math.round(kf.rotation)}°
                           </span>
@@ -2451,7 +3149,7 @@ export function Inspector({
                 </div>
               ) : (
                 <p className="text-[11px] text-slate-500">
-                  Move playhead & adjust Position, Scale, Rotation or Opacity, then add keyframes.
+                  Move playhead & adjust Position, Scale, Rotation or Opacity, then add keyframes or pick a preset above.
                 </p>
               )}
             </div>
@@ -2475,7 +3173,7 @@ export function Inspector({
                     ).toFixed(2)
                   )
                 )
-              : 3600;
+              : 86400;
             return (
               <SliderRow
                 label="Duration"
@@ -3058,21 +3756,22 @@ export function Inspector({
                 </div>
 
                 {/* Easing */}
-                <div className="flex items-center justify-between text-[11px]">
-                  <span className="text-slate-400">Motion Curve</span>
-                  <div className="flex items-center gap-1 p-0.5 bg-[#07090F] rounded border border-white/[0.08]">
-                    {(['ease-in-out', 'linear'] as KeyframeEasing[]).map((mode) => (
+                <div className="space-y-1.5 text-[11px]">
+                  <span className="block text-slate-400">Motion Curve</span>
+                  <div className="flex flex-wrap items-center gap-1 p-1 bg-[#07090F] rounded border border-white/[0.08]">
+                    {KEYFRAME_EASING_OPTIONS.map((opt) => (
                       <button
-                        key={mode}
+                        key={opt.id}
                         type="button"
-                        onClick={() => applyPanZoomPatch({ panZoomEasing: mode })}
+                        title={opt.description}
+                        onClick={() => applyPanZoomPatch({ panZoomEasing: opt.id })}
                         className={`glow-btn px-2 py-0.5 rounded text-[10px] border border-transparent ${
-                          pzEasing === mode
-                            ? 'bg-[#1A2130] text-sky-200'
+                          pzEasing === opt.id
+                            ? 'bg-[#1A2130] text-sky-200 border-sky-400/30'
                             : 'text-slate-400 hover:text-white'
                         }`}
                       >
-                        {mode === 'ease-in-out' ? 'Smooth' : 'Linear'}
+                        {opt.label}
                       </button>
                     ))}
                   </div>
@@ -3348,6 +4047,72 @@ export function Inspector({
               unit="%"
               onChange={(val) => onUpdateClip(selectedClip.id, { volume: val })}
             />
+
+            {/* Background Music & Auto-Ducking settings (available for audio clips) */}
+            {isAudio && (
+              <div className="mt-3 pt-3 border-t border-white/[0.06] space-y-3">
+                <div className="flex items-center justify-between">
+                  <div className="flex flex-col">
+                    <span className="text-xs font-medium text-slate-200">Background Music (BGM)</span>
+                    <span className="text-[10px] text-slate-400">Mark clip as background soundtrack</span>
+                  </div>
+                  <label className="relative inline-flex items-center cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(selectedClip.isBgm)}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        onUpdateClip(selectedClip.id, {
+                          isBgm: checked,
+                          duckingEnabled: checked ? (selectedClip.duckingEnabled ?? true) : false,
+                          duckingAmount: selectedClip.duckingAmount ?? 75,
+                        });
+                      }}
+                      className="sr-only peer"
+                    />
+                    <div className="w-8 h-4 bg-slate-800 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-3 after:w-3.5 after:transition-all peer-checked:bg-violet-600"></div>
+                  </label>
+                </div>
+
+                {selectedClip.isBgm && (
+                  <div className="p-2.5 rounded-lg bg-violet-950/20 border border-violet-500/25 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <div className="flex flex-col">
+                        <span className="text-xs font-medium text-violet-200">Auto-Ducking Under Speech</span>
+                        <span className="text-[10px] text-slate-400">Lowers volume when voice is detected</span>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={selectedClip.duckingEnabled !== false}
+                        onChange={(e) =>
+                          onUpdateClip(selectedClip.id, { duckingEnabled: e.target.checked })
+                        }
+                        className="accent-violet-500 rounded"
+                      />
+                    </div>
+
+                    {selectedClip.duckingEnabled !== false && (
+                      <>
+                        <SliderRow
+                          label="Ducking Reduction"
+                          value={selectedClip.duckingAmount ?? 75}
+                          min={20}
+                          max={95}
+                          step={5}
+                          unit="%"
+                          onChange={(val) =>
+                            onUpdateClip(selectedClip.id, { duckingAmount: val })
+                          }
+                        />
+                        <div className="text-[10px] text-violet-300/80 leading-normal">
+                          Music level automatically drops to {100 - (selectedClip.duckingAmount ?? 75)}% whenever dialogue, speech, or captions are active.
+                        </div>
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         )}
             </>

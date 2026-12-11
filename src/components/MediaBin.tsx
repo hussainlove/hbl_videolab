@@ -6,6 +6,7 @@ import {
   Download,
   Film,
   Frame,
+  Globe,
   Image as ImageIcon,
   Layers,
   LayoutGrid,
@@ -15,6 +16,7 @@ import {
   Play,
   Plus,
   Search,
+  ShieldCheck,
   Smile,
   Sparkles,
   Square,
@@ -42,6 +44,8 @@ import {
   MaskPresetInfo,
   MaskShape,
   MediaAsset,
+  MusicCategory,
+  MusicPresetInfo,
   StickerCategory,
   StickerPresetInfo,
   TextConfig,
@@ -61,6 +65,8 @@ import {
   SfxCategory,
   SfxPresetInfo,
   synthesizeSfxTrack,
+  FAMOUS_MUSIC_CATALOG,
+  synthesizeMusicTrack,
 } from '../utils/audioSynth';
 import { CaptionCue } from '../utils/captions';
 import {
@@ -73,6 +79,15 @@ import {
 import { downloadCustomMaskPng } from '../utils/maskStorage';
 import { TRANSITIONS_CATALOG } from '../utils/transitionsStorage';
 import { clamp, formatShortTime, uid } from '../utils/time';
+import {
+  downloadStockItemAsFile,
+  searchStockMedia,
+  STOCK_QUICK_CATEGORIES,
+  StockLicenseMode,
+  StockMediaFilterType,
+  StockMediaItem,
+  triggerBrowserStockDownload,
+} from '../utils/stockMedia';
 import type { TextPresetSeed } from './TextStudioModal';
 
 interface MediaBinProps {
@@ -85,6 +100,7 @@ interface MediaBinProps {
   hasSelectedVisualClip: boolean;
   hasRenderableClips?: boolean;
   onImportFiles: (files: FileList) => Promise<void>;
+  onImportStockFile?: (file: File, addToTimeline?: boolean) => Promise<MediaAsset | null>;
   onImportFonts: (files: FileList) => Promise<CustomFont | null>;
   onOpenAutoFonts: () => void;
   onOpenCustomMaskModal: () => void;
@@ -113,6 +129,7 @@ interface MediaBinProps {
   onAddTitleTemplate: (name: string, config: TextConfig, x?: number, y?: number, duration?: number) => void;
   onAddSticker: (preset: StickerPresetInfo) => void;
   onAddSfxToTimeline?: (presetId: string) => void;
+  onAddMusicToTimeline?: (presetId: string, duration?: number) => void;
   onDownloadAllTitleTemplates?: () => Promise<void>;
   customTitleTemplates?: TitleTemplateItem[];
   onSaveCustomTitleTemplate?: (tpl: TitleTemplateItem) => void;
@@ -142,6 +159,9 @@ interface MediaBinProps {
   autoCaptionStatus: {
     kind: 'info' | 'success' | 'error';
     message: string;
+    progressPercent?: number;
+    completedChunks?: number;
+    totalChunks?: number;
     detectedLanguage?: string;
     script?: string;
     direction?: 'ltr' | 'rtl';
@@ -171,7 +191,8 @@ function compareSerialWise(a: MediaAsset, b: MediaAsset): number {
   return a.name.localeCompare(b.name);
 }
 
-type BinTab = 'media' | 'titles' | 'stickers' | 'transitions' | 'sfx' | 'backdrops';
+type BinTab = 'media' | 'stock' | 'music' | 'titles' | 'stickers' | 'sfx' | 'transitions' | 'backdrops';
+type MusicCategoryFilter = 'All' | MusicCategory;
 type TitlesSubTab = 'titles' | 'captions';
 type TitleCategoryFilter = 'All' | TitleTemplateCategory;
 type SfxCategoryFilter = 'All' | SfxCategory;
@@ -224,6 +245,7 @@ export function MediaBin({
   hasSelectedVisualClip,
   hasRenderableClips = true,
   onImportFiles,
+  onImportStockFile,
   onImportFonts,
   onOpenAutoFonts,
   onOpenCustomMaskModal,
@@ -249,6 +271,7 @@ export function MediaBin({
   onAddTitleTemplate,
   onAddSticker,
   onAddSfxToTimeline,
+  onAddMusicToTimeline,
   onDownloadAllTitleTemplates,
   customTitleTemplates = [],
   onSaveCustomTitleTemplate,
@@ -291,6 +314,14 @@ export function MediaBin({
   const [playingSfxId, setPlayingSfxId] = useState<string | null>(null);
   const sfxAudioRef = useRef<HTMLAudioElement | null>(null);
   const sfxUrlCacheRef = useRef<Map<string, string>>(new Map());
+
+  // Background Music (BGM) state
+  const [musicCategory, setMusicCategory] = useState<MusicCategoryFilter>('All');
+  const [playingMusicId, setPlayingMusicId] = useState<string | null>(null);
+  const [musicDurations, setMusicDurations] = useState<Record<string, number>>({});
+  const musicAudioRef = useRef<HTMLAudioElement | null>(null);
+  const musicUrlCacheRef = useRef<Map<string, string>>(new Map());
+
   const [mediaViewMode, setMediaViewMode] = useState<MediaViewMode>(() => {
     try {
       const saved = window.localStorage.getItem('framecut.mediaViewMode');
@@ -309,6 +340,7 @@ export function MediaBin({
   const [titlesQuery, setTitlesQuery] = useState('');
   const [stickersQuery, setStickersQuery] = useState('');
   const [sfxQuery, setSfxQuery] = useState('');
+  const [musicQuery, setMusicQuery] = useState('');
   const [effectsQuery, setEffectsQuery] = useState('');
   const [framesQuery, setFramesQuery] = useState('');
   const [masksQuery, setMasksQuery] = useState('');
@@ -325,17 +357,140 @@ export function MediaBin({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const fontInputRef = useRef<HTMLInputElement>(null);
 
+  // Copyright-free Stock Videos & Images state
+  const [stockQueryInput, setStockQueryInput] = useState('nature');
+  const [stockActiveQuery, setStockActiveQuery] = useState('nature');
+  const [stockTypeFilter, setStockTypeFilter] = useState<StockMediaFilterType>('all');
+  const [stockLicenseMode, setStockLicenseMode] = useState<StockLicenseMode>('all');
+  const [stockItems, setStockItems] = useState<StockMediaItem[]>([]);
+  const [stockPage, setStockPage] = useState(1);
+  const [stockHasMore, setStockHasMore] = useState(false);
+  const [stockSources, setStockSources] = useState<string[]>([]);
+  const [isStockLoading, setIsStockLoading] = useState(false);
+  const [stockError, setStockError] = useState<string | null>(null);
+  const [busyStockIds, setBusyStockIds] = useState<Record<string, boolean>>({});
+  const [importedStockIds, setImportedStockIds] = useState<Record<string, boolean>>({});
+  const [previewStockItem, setPreviewStockItem] = useState<StockMediaItem | null>(null);
+  const stockBootstrappedRef = useRef(false);
+  const stockAbortRef = useRef<AbortController | null>(null);
+
+  const effectCatalog = VISUAL_EFFECT_PRESETS;
+  const frameCatalog = FRAME_PRESETS;
+  const maskCatalog = MASK_PRESETS;
+  const installedEffectSet = useMemo(() => new Set(downloadedEffectKeys), [downloadedEffectKeys]);
+  const pendingEffects = useMemo(() => effectCatalog.filter(e => !e.builtIn && !installedEffectSet.has(makeFxStorageKey(e.id))), [effectCatalog, installedEffectSet]);
+  const filteredEffects = useMemo(() => effectCatalog.filter(e => (fxCategory === 'All' || e.category === fxCategory) && (!effectsQuery || e.label.toLowerCase().includes(effectsQuery.toLowerCase()) || e.description.toLowerCase().includes(effectsQuery.toLowerCase()))), [effectCatalog, fxCategory, effectsQuery]);
+
+  const pendingFrames = useMemo(() => frameCatalog.filter(f => !f.builtIn && !installedEffectSet.has(makeFrameStorageKey(f.id))), [frameCatalog, installedEffectSet]);
+  const filteredFrames = useMemo(() => frameCatalog.filter(f => !framesQuery || f.label.toLowerCase().includes(framesQuery.toLowerCase()) || f.description.toLowerCase().includes(framesQuery.toLowerCase())), [frameCatalog, framesQuery]);
+
+  const pendingMasks = useMemo(() => maskCatalog.filter(m => !m.builtIn && !installedEffectSet.has(makeMaskStorageKey(m.id))), [maskCatalog, installedEffectSet]);
+  const filteredMasks = useMemo(() => maskCatalog.filter(m => !masksQuery || m.label.toLowerCase().includes(masksQuery.toLowerCase()) || m.description.toLowerCase().includes(masksQuery.toLowerCase())), [maskCatalog, masksQuery]);
+
+  const installedTransitions = useMemo(() => new Set(downloadedTransitionIds), [downloadedTransitionIds]);
+  const pendingTransitions = useMemo(() => TRANSITIONS_CATALOG.filter(t => !t.builtIn && !installedTransitions.has(t.id)), [installedTransitions]);
+  const filteredTransitions = useMemo(() => TRANSITIONS_CATALOG.filter(t => !transitionsQuery || t.label.toLowerCase().includes(transitionsQuery.toLowerCase()) || t.description.toLowerCase().includes(transitionsQuery.toLowerCase())), [transitionsQuery]);
+
+
+  const runStockSearch = async (opts?: {
+    query?: string;
+    type?: StockMediaFilterType;
+    license?: StockLicenseMode;
+    page?: number;
+    append?: boolean;
+  }) => {
+    const q = (opts?.query ?? stockQueryInput).trim() || 'nature';
+    const nextType = opts?.type ?? stockTypeFilter;
+    const nextLic = opts?.license ?? stockLicenseMode;
+    const nextPage = opts?.page ?? 1;
+    const append = Boolean(opts?.append);
+
+    stockAbortRef.current?.abort();
+    const ac = new AbortController();
+    stockAbortRef.current = ac;
+
+    setIsStockLoading(true);
+    setStockError(null);
+    setStockActiveQuery(q);
+
+    try {
+      const res = await searchStockMedia({
+        query: q,
+        type: nextType,
+        license: nextLic,
+        page: nextPage,
+        signal: ac.signal,
+      });
+      setStockPage(res.page);
+      setStockHasMore(res.hasMore);
+      setStockSources(res.sources);
+      setStockItems((prev) => {
+        if (!append) return res.items;
+        const seen = new Set(prev.map((x) => x.id));
+        const extra = res.items.filter((x) => !seen.has(x.id));
+        return [...prev, ...extra];
+      });
+    } catch (err) {
+      if ((err as { name?: string })?.name === 'AbortError') return;
+      setStockError(err instanceof Error ? err.message : 'Failed to load stock media.');
+    } finally {
+      if (stockAbortRef.current === ac) {
+        setIsStockLoading(false);
+      }
+    }
+  };
+
   useEffect(() => {
-    const cache = sfxUrlCacheRef.current;
+    if (tab === 'stock' && !stockBootstrappedRef.current) {
+      stockBootstrappedRef.current = true;
+      void runStockSearch({ query: stockQueryInput, page: 1 });
+    }
+  }, [tab]);
+
+  const handleUseStockItem = async (item: StockMediaItem, addToTimeline: boolean) => {
+    setBusyStockIds((prev) => ({ ...prev, [item.id]: true }));
+    setStockError(null);
+    try {
+      const file = await downloadStockItemAsFile(item);
+      if (onImportStockFile) {
+        await onImportStockFile(file, addToTimeline);
+      } else {
+        const dt = new DataTransfer();
+        dt.items.add(file);
+        await onImportFiles(dt.files);
+      }
+      setImportedStockIds((prev) => ({ ...prev, [item.id]: true }));
+    } catch (err) {
+      setStockError(err instanceof Error ? err.message : 'Could not download stock file.');
+    } finally {
+      setBusyStockIds((prev) => {
+        const next = { ...prev };
+        delete next[item.id];
+        return next;
+      });
+    }
+  };
+
+  useEffect(() => {
+    const sfxCache = sfxUrlCacheRef.current;
+    const musicCache = musicUrlCacheRef.current;
     return () => {
       if (sfxAudioRef.current) {
         sfxAudioRef.current.pause();
         sfxAudioRef.current = null;
       }
-      for (const url of cache.values()) {
+      if (musicAudioRef.current) {
+        musicAudioRef.current.pause();
+        musicAudioRef.current = null;
+      }
+      for (const url of sfxCache.values()) {
         URL.revokeObjectURL(url);
       }
-      cache.clear();
+      sfxCache.clear();
+      for (const url of musicCache.values()) {
+        URL.revokeObjectURL(url);
+      }
+      musicCache.clear();
     };
   }, []);
 
@@ -353,6 +508,7 @@ export function MediaBin({
       return;
     }
     stopSfxPreview();
+    stopMusicPreview();
     let previewUrl = sfxUrlCacheRef.current.get(sfx.id);
     if (!previewUrl) {
       const synth = synthesizeSfxTrack(sfx.id);
@@ -367,6 +523,35 @@ export function MediaBin({
     void audio.play().catch(() => setPlayingSfxId(null));
   };
 
+  const stopMusicPreview = () => {
+    if (musicAudioRef.current) {
+      musicAudioRef.current.pause();
+      musicAudioRef.current.currentTime = 0;
+    }
+    setPlayingMusicId(null);
+  };
+
+  const handleToggleMusicPreview = (music: MusicPresetInfo) => {
+    if (playingMusicId === music.id) {
+      stopMusicPreview();
+      return;
+    }
+    stopMusicPreview();
+    stopSfxPreview();
+    let previewUrl = musicUrlCacheRef.current.get(music.id);
+    if (!previewUrl) {
+      const synth = synthesizeMusicTrack(music.id, 45);
+      previewUrl = synth.url;
+      musicUrlCacheRef.current.set(music.id, previewUrl);
+    }
+    const audio = new Audio(previewUrl);
+    audio.volume = 0.8;
+    audio.onended = () => setPlayingMusicId((cur) => (cur === music.id ? null : cur));
+    musicAudioRef.current = audio;
+    setPlayingMusicId(music.id);
+    void audio.play().catch(() => setPlayingMusicId(null));
+  };
+
   const handleSetMediaViewMode = (mode: MediaViewMode) => {
     setMediaViewMode(mode);
     try {
@@ -376,167 +561,38 @@ export function MediaBin({
     }
   };
 
-  const installedTransitions = new Set<TransitionType>(downloadedTransitionIds);
-  const installedEffectSet = new Set<string>(downloadedEffectKeys);
-
-  const pendingTransitions = TRANSITIONS_CATALOG.filter(
-    (t) => !t.builtIn && !installedTransitions.has(t.id)
-  );
-  const transitionsNeedle = transitionsQuery.trim().toLowerCase();
-  const filteredTransitions = transitionsNeedle
-    ? TRANSITIONS_CATALOG.filter(
-        (t) =>
-          t.label.toLowerCase().includes(transitionsNeedle) ||
-          t.category.toLowerCase().includes(transitionsNeedle) ||
-          t.description.toLowerCase().includes(transitionsNeedle)
-      )
-    : TRANSITIONS_CATALOG;
-
-  const effectCatalog = VISUAL_EFFECT_PRESETS.filter((e) => e.id !== 'none');
-  const pendingEffects = effectCatalog.filter(
-    (e) => !e.builtIn && !installedEffectSet.has(makeFxStorageKey(e.id))
-  );
-  const effectsNeedle = effectsQuery.trim().toLowerCase();
-  const filteredEffects = effectCatalog.filter((e) => {
-    if (fxCategory !== 'All' && e.category !== fxCategory) return false;
-    if (!effectsNeedle) return true;
-    return (
-      e.label.toLowerCase().includes(effectsNeedle) ||
-      e.category.toLowerCase().includes(effectsNeedle) ||
-      e.description.toLowerCase().includes(effectsNeedle)
-    );
-  });
-
-  const frameCatalog = FRAME_PRESETS.filter((f) => f.id !== 'none');
-  const pendingFrames = frameCatalog.filter(
-    (f) => !f.builtIn && !installedEffectSet.has(makeFrameStorageKey(f.id))
-  );
-  const framesNeedle = framesQuery.trim().toLowerCase();
-  const filteredFrames = framesNeedle
-    ? frameCatalog.filter(
-        (f) =>
-          f.label.toLowerCase().includes(framesNeedle) ||
-          f.description.toLowerCase().includes(framesNeedle)
-      )
-    : frameCatalog;
-
-  const maskCatalog = MASK_PRESETS.filter((m) => m.id !== 'none');
-  const pendingMasks = maskCatalog.filter(
-    (m) => !m.builtIn && !installedEffectSet.has(makeMaskStorageKey(m.id))
-  );
-  const masksNeedle = masksQuery.trim().toLowerCase();
-  const filteredMasks = masksNeedle
-    ? maskCatalog.filter(
-        (m) =>
-          m.label.toLowerCase().includes(masksNeedle) ||
-          m.description.toLowerCase().includes(masksNeedle)
-      )
-    : maskCatalog;
-  const filteredCustomMasks = masksNeedle
-    ? customMasks.filter((m) => m.name.toLowerCase().includes(masksNeedle))
-    : customMasks;
-
-  const animationCatalog = ANIMATION_PRESETS;
-  const pendingAnimations = animationCatalog.filter(
-    (a) => !a.builtIn && !installedEffectSet.has(makeAnimationStorageKey(a.id))
-  );
-  const animationsNeedle = animationsQuery.trim().toLowerCase();
-  const filteredAnimations = animationCatalog.filter((a) => {
-    if (animCategory !== 'All' && a.category !== animCategory) return false;
-    if (!animationsNeedle) return true;
-    return (
-      a.label.toLowerCase().includes(animationsNeedle) ||
-      a.category.toLowerCase().includes(animationsNeedle) ||
-      a.description.toLowerCase().includes(animationsNeedle)
-    );
-  });
-
-  const mediaAssets = useMemo(
-    () => assets.filter((a) => a.type !== 'motion').sort(compareSerialWise),
+  const mediaAssets = useMemo(() => assets.filter((a) => a.type !== 'motion'), [assets]);
+  const motionAssets = useMemo(
+    () => [
+      ...BUILTIN_MOTION_ASSETS,
+      ...assets.filter((a) => a.type === 'motion' && !BUILTIN_MOTION_ASSETS.some((b) => b.id === a.id)),
+    ],
     [assets]
   );
+
   const mediaNeedle = mediaQuery.trim().toLowerCase();
-  const filteredMediaAssets = useMemo(
-    () =>
-      mediaNeedle
-        ? mediaAssets.filter(
-            (a) =>
-              a.name.toLowerCase().includes(mediaNeedle) ||
-              a.type.toLowerCase().includes(mediaNeedle)
-          )
-        : mediaAssets,
-    [mediaAssets, mediaNeedle]
-  );
-  const renderedMediaAssets = useMemo(
-    () => filteredMediaAssets.slice(0, visibleMediaLimit),
-    [filteredMediaAssets, visibleMediaLimit]
-  );
-
-  const allTitleTemplates = useMemo(
-    () => [...TITLE_AND_LOWER_THIRD_TEMPLATES, ...customTitleTemplates],
-    [customTitleTemplates]
-  );
-  const pendingTitleTemplates = allTitleTemplates.filter(
-    (t) =>
-      !t.builtIn &&
-      !t.isCustom &&
-      !installedEffectSet.has(makeTitleStorageKey(t.id))
-  );
-  const titlesNeedle = titlesQuery.trim().toLowerCase();
-  const filteredTitleTemplates = allTitleTemplates.filter((t) => {
-    if (titleCategory !== 'All' && t.category !== titleCategory) return false;
-    if (!titlesNeedle) return true;
-    return (
-      t.name.toLowerCase().includes(titlesNeedle) ||
-      t.subtitle.toLowerCase().includes(titlesNeedle) ||
-      t.category.toLowerCase().includes(titlesNeedle) ||
-      t.config.text.toLowerCase().includes(titlesNeedle)
+  const filteredMediaAssets = useMemo(() => {
+    const sorted = [...mediaAssets].sort(compareSerialWise);
+    if (!mediaNeedle) return sorted;
+    return sorted.filter(
+      (a) =>
+        a.name.toLowerCase().includes(mediaNeedle) ||
+        a.type.toLowerCase().includes(mediaNeedle)
     );
-  });
-  const filteredCustomFonts = titlesNeedle
-    ? customFonts.filter((f) => f.family.toLowerCase().includes(titlesNeedle))
-    : customFonts;
+  }, [mediaAssets, mediaNeedle]);
 
-  const sfxNeedle = sfxQuery.trim().toLowerCase();
-  const filteredSfxCatalog = FAMOUS_SFX_CATALOG.filter((s) => {
-    if (sfxCategory !== 'All' && s.category !== sfxCategory) return false;
-    if (!sfxNeedle) return true;
-    return (
-      s.label.toLowerCase().includes(sfxNeedle) ||
-      s.category.toLowerCase().includes(sfxNeedle) ||
-      s.description.toLowerCase().includes(sfxNeedle)
-    );
-  });
+  const renderedMediaAssets = useMemo(() => {
+    return filteredMediaAssets.slice(0, visibleMediaLimit);
+  }, [filteredMediaAssets, visibleMediaLimit]);
 
-  const motionNeedle = motionQuery.trim().toLowerCase();
-  const motionAssets = motionNeedle
-    ? BUILTIN_MOTION_ASSETS.filter((m) => m.name.toLowerCase().includes(motionNeedle))
-    : BUILTIN_MOTION_ASSETS;
-
-  const stickersNeedle = stickersQuery.trim().toLowerCase();
-  const filteredStickers = FAMOUS_STICKERS.filter((st) => {
-    if (stickerCategory !== 'All' && st.category !== stickerCategory) return false;
-    if (!stickersNeedle) return true;
-    return (
-      st.label.toLowerCase().includes(stickersNeedle) ||
-      st.category.toLowerCase().includes(stickersNeedle) ||
-      st.description.toLowerCase().includes(stickersNeedle) ||
-      (st.emoji && st.emoji.includes(stickersNeedle))
-    );
-  });
-
-  const mediaAssetIdSet = useMemo(
-    () => new Set(mediaAssets.map((a) => a.id)),
-    [mediaAssets]
-  );
+  const selectedAssetSet = useMemo(() => new Set(selectedAssetIds), [selectedAssetIds]);
   const validSelectedIds = useMemo(
-    () => selectedAssetIds.filter((id) => mediaAssetIdSet.has(id)),
-    [selectedAssetIds, mediaAssetIdSet]
+    () => selectedAssetIds.filter((id) => filteredMediaAssets.some((a) => a.id === id)),
+    [selectedAssetIds, filteredMediaAssets]
   );
-  const selectedAssetSet = useMemo(() => new Set(validSelectedIds), [validSelectedIds]);
   const selectedAssetsOrdered = useMemo(
-    () => mediaAssets.filter((a) => selectedAssetSet.has(a.id)),
-    [mediaAssets, selectedAssetSet]
+    () => filteredMediaAssets.filter((a) => selectedAssetSet.has(a.id)),
+    [filteredMediaAssets, selectedAssetSet]
   );
 
   const handleAssetClick = (e: React.MouseEvent, asset: MediaAsset) => {
@@ -572,12 +628,12 @@ export function MediaBin({
 
   return (
     <aside
-      style={{ width }}
-      className="@container shrink-0 min-w-0 studio-panel border-r border-white/[0.08] flex flex-col h-full select-none overflow-hidden"
+      style={{ '--panel-w': `${width}px` } as React.CSSProperties}
+      className="@container w-full lg:w-[var(--panel-w)] shrink-0 min-w-0 studio-panel lg:border-r border-white/[0.08] flex flex-col h-full select-none overflow-hidden"
     >
       {/* Segmented Library Tabs */}
       <div className="p-2 @[250px]:p-3 border-b border-white/[0.08] overflow-x-auto studio-scroll-thin">
-        <div className="grid grid-cols-6 gap-0.5 @[240px]:gap-1 p-1 bg-[#07090F] rounded-lg border border-white/[0.06]">
+        <div className="grid grid-cols-8 gap-0.5 p-1 bg-[#07090F] rounded-lg border border-white/[0.06] min-w-[270px]">
           <button
             type="button"
             onClick={() => setTab('media')}
@@ -588,6 +644,30 @@ export function MediaBin({
             }`}
           >
             Media
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('stock')}
+            className={`glow-btn py-1.5 px-0.5 text-[9px] @[260px]:text-[10px] font-medium rounded-md border whitespace-nowrap truncate ${
+              tab === 'stock'
+                ? 'bg-gradient-to-r from-emerald-600/30 via-teal-500/25 to-sky-500/20 text-emerald-200 border-emerald-400/40'
+                : 'text-slate-400 hover:text-white border-transparent'
+            }`}
+            title="Free & Copyright-Free Stock Videos & Images (Pexels / Pixabay / CC0)"
+          >
+            Stock
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('music')}
+            className={`glow-btn py-1.5 px-0.5 text-[9px] @[260px]:text-[10px] font-medium rounded-md border whitespace-nowrap truncate ${
+              tab === 'music'
+                ? 'bg-gradient-to-r from-violet-600/30 via-indigo-500/25 to-pink-500/20 text-indigo-200 border-indigo-400/35'
+                : 'text-slate-400 hover:text-white border-transparent'
+            }`}
+            title="Copyright-Free Background Music (Islamic, Horror, Dramatic, Vlog, Motivation, Psychology) with Auto-Ducking"
+          >
+            Music
           </button>
           <button
             type="button"
@@ -697,6 +777,15 @@ export function MediaBin({
                   <Upload className="w-3.5 h-3.5" />
                 )}
               </button>
+              <button
+                type="button"
+                onClick={() => setTab('stock')}
+                title="Browse & download copyright-free stock videos and images"
+                aria-label="Browse free stock media"
+                className="glow-btn w-8 h-8 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/35 text-emerald-300 hover:text-white flex items-center justify-center shrink-0"
+              >
+                <Globe className="w-3.5 h-3.5" />
+              </button>
               <div
                 role="group"
                 aria-label="Media view mode"
@@ -785,7 +874,7 @@ export function MediaBin({
                       <input
                         type="number"
                         min={0.1}
-                        max={3600}
+                        max={86400}
                         step={0.1}
                         value={isEditingImageDur ? imageDurDraft : String(defaultImageDuration)}
                         onFocus={(e) => {
@@ -798,13 +887,13 @@ export function MediaBin({
                           setImageDurDraft(raw);
                           const parsed = parseFloat(raw);
                           if (Number.isFinite(parsed) && parsed >= 0.1) {
-                            onChangeDefaultImageDuration(Number(clamp(parsed, 0.1, 3600).toFixed(2)));
+                            onChangeDefaultImageDuration(Number(clamp(parsed, 0.1, 86400).toFixed(2)));
                           }
                         }}
                         onBlur={() => {
                           const parsed = parseFloat(imageDurDraft);
                           if (Number.isFinite(parsed) && parsed >= 0.1) {
-                            onChangeDefaultImageDuration(Number(clamp(parsed, 0.1, 3600).toFixed(2)));
+                            onChangeDefaultImageDuration(Number(clamp(parsed, 0.1, 86400).toFixed(2)));
                           }
                           setIsEditingImageDur(false);
                         }}
@@ -880,15 +969,24 @@ export function MediaBin({
                         onOpenProperties({ kind: 'asset', assetId: asset.id });
                       }}
                       onDragStart={(e) => {
-                        const batchIds =
+                        const batchAssets =
                           isSelected && selectedAssetsOrdered.length > 1
-                            ? selectedAssetsOrdered.map((a) => a.id)
-                            : [asset.id];
+                            ? selectedAssetsOrdered
+                            : [asset];
+                        const batchIds = batchAssets.map((a) => a.id);
                         e.dataTransfer.setData(
                           'application/x-framecut-assets',
                           JSON.stringify(batchIds)
                         );
                         e.dataTransfer.setData('application/x-framecut-asset', asset.id);
+                        const allAudio = batchAssets.every((a) => a.type === 'audio');
+                        const hasVisual = batchAssets.some((a) => a.type !== 'audio');
+                        if (allAudio) {
+                          e.dataTransfer.setData('application/x-framecut-kind-a', '1');
+                        }
+                        if (hasVisual) {
+                          e.dataTransfer.setData('application/x-framecut-kind-v', '1');
+                        }
                         e.dataTransfer.effectAllowed = 'copy';
                       }}
                       title={`${asset.name} — Right-click for file properties & duration settings`}
@@ -962,25 +1060,34 @@ export function MediaBin({
                         onOpenProperties({ kind: 'asset', assetId: asset.id });
                       }}
                       onDragStart={(e) => {
-                        const batchIds =
+                        const batchAssets =
                           isSelected && selectedAssetsOrdered.length > 1
-                            ? selectedAssetsOrdered.map((a) => a.id)
-                            : [asset.id];
+                            ? selectedAssetsOrdered
+                            : [asset];
+                        const batchIds = batchAssets.map((a) => a.id);
                         e.dataTransfer.setData(
                           'application/x-framecut-assets',
                           JSON.stringify(batchIds)
                         );
                         e.dataTransfer.setData('application/x-framecut-asset', asset.id);
+                        const allAudio = batchAssets.every((a) => a.type === 'audio');
+                        const hasVisual = batchAssets.some((a) => a.type !== 'audio');
+                        if (allAudio) {
+                          e.dataTransfer.setData('application/x-framecut-kind-a', '1');
+                        }
+                        if (hasVisual) {
+                          e.dataTransfer.setData('application/x-framecut-kind-v', '1');
+                        }
                         e.dataTransfer.effectAllowed = 'copy';
                       }}
-                      title={`${asset.name} — Right-click for file properties & duration settings`}
-                      className={`glow-card group rounded-lg border overflow-hidden cursor-grab active:cursor-grabbing flex flex-col ${
+                      title={`${asset.name} — Right-click for properties`}
+                      className={`glow-card group relative rounded-lg border overflow-hidden cursor-grab active:cursor-grabbing flex flex-col ${
                         isSelected
                           ? 'bg-[#182338] border-sky-400/60 ring-1 ring-sky-400/30'
                           : 'bg-[#141822] hover:bg-[#1B212F] border-white/[0.06]'
                       }`}
                     >
-                      <div className="relative aspect-video w-full bg-[#07090F] overflow-hidden flex items-center justify-center border-b border-white/[0.06]">
+                      <div className="relative aspect-video bg-[#07090F] overflow-hidden flex items-center justify-center">
                         {asset.thumbnailUrl ? (
                           <img
                             src={asset.thumbnailUrl}
@@ -1059,6 +1166,370 @@ export function MediaBin({
         </div>
       )}
 
+      {tab === 'stock' && (
+        <div className="flex-1 flex flex-col min-h-0">
+          <div className="p-3 border-b border-white/[0.08] space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
+                <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                <span>Free Copyright-Free Stock</span>
+              </span>
+              {stockSources.length > 0 && (
+                <span className="text-[10px] font-mono text-emerald-300/90 truncate">
+                  {stockSources.join(' · ')}
+                </span>
+              )}
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void runStockSearch({ query: stockQueryInput, page: 1 });
+              }}
+              className="flex items-center gap-1.5"
+            >
+              <div className="flex-1 min-w-0">
+                <SectionSearchBar
+                  value={stockQueryInput}
+                  onChange={setStockQueryInput}
+                  placeholder="Search free stock videos & images..."
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={isStockLoading}
+                className="glow-btn-prism px-2.5 py-1.5 rounded-lg text-[11px] font-semibold text-white shrink-0 disabled:opacity-50"
+              >
+                {isStockLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : 'Find'}
+              </button>
+            </form>
+
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
+              <div className="flex items-center gap-1 bg-[#07090F] p-0.5 rounded-md border border-white/[0.08]">
+                {(['all', 'video', 'image'] as StockMediaFilterType[]).map((t) => (
+                  <button
+                    key={t}
+                    type="button"
+                    onClick={() => {
+                      setStockTypeFilter(t);
+                      void runStockSearch({ query: stockQueryInput, type: t, page: 1 });
+                    }}
+                    className={`px-2 py-0.5 text-[10px] font-medium rounded transition-colors ${
+                      stockTypeFilter === t
+                        ? 'bg-sky-500/25 text-sky-100 border border-sky-400/40'
+                        : 'text-slate-400 hover:text-white border border-transparent'
+                    }`}
+                  >
+                    {t === 'all' ? 'All' : t === 'video' ? 'Videos' : 'Images'}
+                  </button>
+                ))}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const nextLic: StockLicenseMode = stockLicenseMode === 'cc0' ? 'all' : 'cc0';
+                  setStockLicenseMode(nextLic);
+                  void runStockSearch({ query: stockQueryInput, license: nextLic, page: 1 });
+                }}
+                title="Toggle strict CC0 / Public Domain zero-attribution filter"
+                className={`px-2 py-1 text-[10px] font-medium rounded border transition-colors ${
+                  stockLicenseMode === 'cc0'
+                    ? 'bg-emerald-500/20 border-emerald-400/45 text-emerald-200'
+                    : 'bg-[#07090F] border-white/[0.08] text-slate-400 hover:text-white'
+                }`}
+              >
+                {stockLicenseMode === 'cc0' ? 'CC0 / PD Only' : 'All Free'}
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1 overflow-x-auto studio-scroll-thin pb-0.5">
+              {STOCK_QUICK_CATEGORIES.map((topic) => {
+                const isActive =
+                  stockActiveQuery.toLowerCase() === topic.toLowerCase() && stockItems.length > 0;
+                return (
+                  <button
+                    key={topic}
+                    type="button"
+                    onClick={() => {
+                      setStockQueryInput(topic);
+                      void runStockSearch({ query: topic, page: 1 });
+                    }}
+                    className={`glow-btn px-2 py-0.5 rounded text-[10px] font-medium border whitespace-nowrap shrink-0 ${
+                      isActive
+                        ? 'bg-emerald-500/20 border-emerald-400/45 text-emerald-200'
+                        : 'bg-[#07090F] border-white/[0.07] text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {topic}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="flex-1 overflow-y-auto studio-scroll p-3 space-y-2.5">
+            {stockError && (
+              <div className="p-2.5 rounded-lg bg-rose-500/10 border border-rose-400/30 text-[11px] text-rose-200 flex items-center justify-between gap-2">
+                <span className="leading-snug">{stockError}</span>
+                <button
+                  type="button"
+                  onClick={() => void runStockSearch({ query: stockQueryInput, page: 1 })}
+                  className="px-2 py-0.5 rounded bg-rose-500/20 hover:bg-rose-500/35 text-[10px] font-semibold shrink-0"
+                >
+                  Retry
+                </button>
+              </div>
+            )}
+
+            {isStockLoading && stockItems.length === 0 ? (
+              <div className="py-12 flex flex-col items-center justify-center gap-2 text-xs text-slate-400">
+                <Loader2 className="w-5 h-5 text-emerald-400 animate-spin" />
+                <span>Searching free stock videos & images...</span>
+              </div>
+            ) : stockItems.length === 0 ? (
+              <div className="py-10 px-3 text-center text-xs text-slate-500 space-y-1.5">
+                <div>No copyright-free results found for "{stockActiveQuery}".</div>
+                <div className="text-[11px] text-slate-600">
+                  Try broader English keywords like nature, city, ocean, sunset, or tech.
+                </div>
+              </div>
+            ) : (
+              <>
+                <div className="grid grid-cols-1 @[235px]:grid-cols-2 gap-2">
+                  {stockItems.map((item) => {
+                    const isBusy = Boolean(busyStockIds[item.id]);
+                    const isAdded = Boolean(importedStockIds[item.id]);
+
+                    return (
+                      <div
+                        key={item.id}
+                        className="glow-card group rounded-lg bg-[#141822] hover:bg-[#191F2C] border border-white/[0.07] overflow-hidden flex flex-col"
+                      >
+                        <div className="relative aspect-video bg-[#07090F] overflow-hidden">
+                          {item.thumbUrl ? (
+                            <img
+                              src={item.thumbUrl}
+                              alt={item.title}
+                              loading="lazy"
+                              decoding="async"
+                              className="w-full h-full object-cover"
+                            />
+                          ) : (
+                            <div className="w-full h-full flex items-center justify-center">
+                              {item.type === 'video' ? (
+                                <Film className="w-5 h-5 text-sky-400" />
+                              ) : (
+                                <ImageIcon className="w-5 h-5 text-amber-400" />
+                              )}
+                            </div>
+                          )}
+
+                          <div className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-black/85 via-black/35 to-transparent" />
+
+                          <span
+                            className={`pointer-events-none absolute top-1 left-1 px-1 py-0.5 rounded text-[9px] font-mono leading-none ${
+                              item.type === 'video'
+                                ? 'bg-sky-500/85 text-white'
+                                : 'bg-amber-500/85 text-black font-semibold'
+                            }`}
+                          >
+                            {item.type === 'video'
+                              ? item.duration
+                                ? `VID ${formatShortTime(item.duration)}`
+                                : 'VIDEO'
+                              : `${item.width}x${item.height}`}
+                          </span>
+
+                          <span
+                            className="pointer-events-none absolute bottom-1 left-1.5 px-1 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/35 text-[9px] font-medium text-emerald-200 leading-none"
+                            title={`${item.license} · ${item.source} · By ${item.author}`}
+                          >
+                            {item.license}
+                          </span>
+
+                          <button
+                            type="button"
+                            onClick={() => setPreviewStockItem(item)}
+                            title={item.type === 'video' ? 'Preview stock video' : 'Preview stock image'}
+                            className="glow-btn absolute top-1 right-1 w-6 h-6 rounded-md bg-black/70 hover:bg-black/90 text-white border border-white/[0.18] flex items-center justify-center"
+                          >
+                            <Play className="w-3 h-3" />
+                          </button>
+                        </div>
+
+                        <div className="p-2 space-y-1.5 flex-1 flex flex-col justify-between">
+                          <div>
+                            <div
+                              className="text-[11px] font-medium text-slate-200 truncate"
+                              title={`${item.title} (${item.source})`}
+                            >
+                              {item.title}
+                            </div>
+                            <div className="text-[10px] text-slate-500 truncate">
+                              {item.source} · {item.author}
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => void handleUseStockItem(item, true)}
+                              title="Download into project & add directly to timeline"
+                              className="glow-btn flex-1 py-1 px-1.5 rounded bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/40 text-[10px] font-semibold text-sky-100 flex items-center justify-center gap-1 disabled:opacity-50"
+                            >
+                              {isBusy ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : isAdded ? (
+                                <Check className="w-3 h-3 text-emerald-300" />
+                              ) : (
+                                <Plus className="w-3 h-3" />
+                              )}
+                              <span>{isAdded ? 'Added' : 'Use'}</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => void handleUseStockItem(item, false)}
+                              title="Save to Project Media library only"
+                              className="glow-btn py-1 px-1.5 rounded bg-[#07090F] hover:bg-white/[0.08] border border-white/[0.1] text-[10px] text-slate-300 hover:text-white flex items-center justify-center disabled:opacity-50"
+                            >
+                              <BookmarkPlus className="w-3 h-3" />
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => triggerBrowserStockDownload(item)}
+                              title="Download file to computer"
+                              className="glow-btn py-1 px-1.5 rounded bg-[#07090F] hover:bg-white/[0.08] border border-white/[0.1] text-[10px] text-emerald-300 hover:text-emerald-200 flex items-center justify-center"
+                            >
+                              <Download className="w-3 h-3" />
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {stockHasMore && (
+                  <div className="pt-1 flex justify-center">
+                    <button
+                      type="button"
+                      disabled={isStockLoading}
+                      onClick={() =>
+                        void runStockSearch({
+                          query: stockActiveQuery,
+                          page: stockPage + 1,
+                          append: true,
+                        })
+                      }
+                      className="glow-btn w-full py-1.5 px-3 rounded-lg bg-[#07090F] hover:bg-white/[0.06] border border-white/[0.1] text-[11px] font-medium text-sky-200 flex items-center justify-center gap-1.5 disabled:opacity-50"
+                    >
+                      {isStockLoading ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Plus className="w-3.5 h-3.5" />
+                      )}
+                      <span>Load More Free Stock</span>
+                    </button>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+
+          {previewStockItem && (
+            <div
+              className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+              onClick={() => setPreviewStockItem(null)}
+            >
+              <div
+                className="w-full max-w-2xl rounded-xl bg-[#0D111A] border border-white/[0.12] shadow-2xl overflow-hidden"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="px-4 py-3 border-b border-white/[0.08] flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-sm font-semibold text-white truncate">
+                      {previewStockItem.title}
+                    </div>
+                    <div className="text-[11px] text-slate-400 truncate mt-0.5">
+                      {previewStockItem.license} · {previewStockItem.source} · By {previewStockItem.author} · {previewStockItem.width}×{previewStockItem.height}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewStockItem(null)}
+                    className="glow-btn w-7 h-7 rounded-md bg-white/[0.06] hover:bg-white/[0.12] text-slate-300 hover:text-white flex items-center justify-center shrink-0"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="bg-black flex items-center justify-center max-h-[60vh] overflow-hidden">
+                  {previewStockItem.type === 'video' ? (
+                    <video
+                      src={previewStockItem.previewUrl}
+                      poster={previewStockItem.thumbUrl || undefined}
+                      controls
+                      autoPlay
+                      loop
+                      playsInline
+                      className="max-h-[60vh] w-full object-contain"
+                    />
+                  ) : (
+                    <img
+                      src={previewStockItem.previewUrl}
+                      alt={previewStockItem.title}
+                      className="max-h-[60vh] w-full object-contain"
+                    />
+                  )}
+                </div>
+
+                <div className="px-4 py-3 border-t border-white/[0.08] flex flex-wrap items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => triggerBrowserStockDownload(previewStockItem)}
+                    className="glow-btn px-3 py-1.5 rounded-lg bg-[#141822] hover:bg-[#1B212F] border border-white/[0.1] text-xs font-medium text-emerald-200 flex items-center gap-1.5"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Download File</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={Boolean(busyStockIds[previewStockItem.id])}
+                    onClick={() => {
+                      const target = previewStockItem;
+                      setPreviewStockItem(null);
+                      void handleUseStockItem(target, false);
+                    }}
+                    className="glow-btn px-3 py-1.5 rounded-lg bg-[#141822] hover:bg-[#1B212F] border border-white/[0.1] text-xs font-medium text-slate-200 flex items-center gap-1.5 disabled:opacity-50"
+                  >
+                    <BookmarkPlus className="w-3.5 h-3.5" />
+                    <span>Save to Media</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={Boolean(busyStockIds[previewStockItem.id])}
+                    onClick={() => {
+                      const target = previewStockItem;
+                      setPreviewStockItem(null);
+                      void handleUseStockItem(target, true);
+                    }}
+                    className="glow-btn-prism px-3.5 py-1.5 rounded-lg text-xs font-semibold text-white flex items-center gap-1.5 disabled:opacity-50"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Use in Timeline</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
       {tab === 'titles' && (
         <div className="flex-1 flex flex-col min-h-0">
           <div className="px-2 @[250px]:px-3 pt-2.5 pb-2 border-b border-white/[0.08] space-y-2">
@@ -1077,10 +1548,7 @@ export function MediaBin({
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  setTitlesSubTab('captions');
-                  onOpenCaptionStudio?.();
-                }}
+                onClick={() => setTitlesSubTab('captions')}
                 className={`glow-btn py-1 px-2 text-[11px] font-medium rounded border border-transparent whitespace-nowrap flex items-center justify-center gap-1.5 ${
                   titlesSubTab === 'captions'
                     ? 'bg-[#1A2130] text-sky-200'
@@ -1088,485 +1556,276 @@ export function MediaBin({
                 }`}
               >
                 <Captions className="w-3 h-3 shrink-0" />
-                <span>Captions</span>
+                <span>Captions ({captionCount})</span>
               </button>
             </div>
 
-            {titlesSubTab === 'titles' && (
-              <SectionSearchBar
-                value={titlesQuery}
-                onChange={setTitlesQuery}
-                placeholder="Search titles & fonts..."
-              />
-            )}
-          </div>
+            {titlesSubTab === 'titles' ? (
+              <div className="space-y-2">
+                <SectionSearchBar
+                  value={titlesQuery}
+                  onChange={setTitlesQuery}
+                  placeholder="Search titles & lower thirds..."
+                />
 
-          {titlesSubTab === 'titles' ? (
-            <div className="flex-1 overflow-y-auto studio-scroll p-3 space-y-2.5">
-              <button
-                type="button"
-                onClick={() => onOpenTextStudio?.()}
-                className="glow-btn-prism w-full py-2 px-3 rounded-lg text-xs font-semibold text-white flex items-center justify-center gap-1.5"
-              >
-                <Type className="w-3.5 h-3.5 shrink-0" />
-                <span>Add Text (Advanced Settings)</span>
-              </button>
-
-              <div className="grid grid-cols-3 gap-1 p-1 bg-[#07090F] rounded-lg border border-white/[0.06]">
-                {(['All', 'Titles', 'Lower Thirds'] as TitleCategoryFilter[]).map((cat) => (
-                  <button
-                    key={cat}
-                    type="button"
-                    onClick={() => setTitleCategory(cat)}
-                    className={`glow-btn py-1 px-1 text-[10px] font-medium rounded border border-transparent whitespace-nowrap truncate ${
-                      titleCategory === cat
-                        ? 'bg-[#1A2130] text-sky-200'
-                        : 'text-slate-400 hover:text-white'
-                    }`}
-                  >
-                    {cat}
-                  </button>
-                ))}
-              </div>
-
-              <div className="flex items-center justify-between text-[11px] text-slate-400">
-                <span>Titles & Lower Thirds Library</span>
-                <span className="font-mono text-slate-500">
-                  {allTitleTemplates.length - pendingTitleTemplates.length}/{allTitleTemplates.length} saved
-                </span>
-              </div>
-
-              {pendingTitleTemplates.length > 0 && onDownloadAllTitleTemplates && (
-                <button
-                  type="button"
-                  onClick={() => void onDownloadAllTitleTemplates()}
-                  className="glow-btn w-full py-2 px-3 rounded-lg bg-gradient-to-r from-blue-600/20 via-purple-500/15 to-cyan-500/20 border border-sky-400/35 text-xs font-medium text-sky-100 flex items-center justify-center gap-2"
-                  title="Download & save all Title and Lower Third templates inside the app to reuse in every project"
-                >
-                  <Download className="w-3.5 h-3.5 text-sky-300" />
-                  <span>Download All Templates ({pendingTitleTemplates.length})</span>
-                </button>
-              )}
-
-              <p className="text-[11px] text-slate-400">
-                Once downloaded inside the app, use any Title or Lower Third unlimited times across every project.
-              </p>
-
-              {filteredTitleTemplates.length === 0 ? (
-                <div className="py-8 text-center text-xs text-slate-500">
-                  No matching templates found.
-                </div>
-              ) : (
-                filteredTitleTemplates.map((tpl) => {
-                  const storageKey = makeTitleStorageKey(tpl.id);
-                  const isReady = Boolean(
-                    tpl.builtIn || tpl.isCustom || installedEffectSet.has(storageKey)
-                  );
-
-                  return (
-                    <div
-                      key={tpl.id}
-                      role="button"
-                      tabIndex={0}
-                      onClick={() => {
-                        if (!isReady) return;
-                        if (onOpenTextStudio) {
-                          onOpenTextStudio({
-                            name: tpl.name,
-                            x: tpl.x,
-                            y: tpl.y,
-                            duration: tpl.duration,
-                            config: tpl.config,
-                          });
-                        } else {
-                          onAddTitleTemplate(tpl.name, tpl.config, tpl.x, tpl.y, tpl.duration);
-                        }
-                      }}
-                      onKeyDown={(e) => {
-                        if ((e.key === 'Enter' || e.key === ' ') && isReady) {
-                          e.preventDefault();
-                          if (onOpenTextStudio) {
-                            onOpenTextStudio({
-                              name: tpl.name,
-                              x: tpl.x,
-                              y: tpl.y,
-                              duration: tpl.duration,
-                              config: tpl.config,
-                            });
-                          } else {
-                            onAddTitleTemplate(tpl.name, tpl.config, tpl.x, tpl.y, tpl.duration);
-                          }
-                        }
-                      }}
-                      onContextMenu={(e) => {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        onOpenProperties({
-                          kind: 'title-template',
-                          id: tpl.id,
-                          name: tpl.name,
-                          subtitle: tpl.subtitle,
-                          x: tpl.x,
-                          y: tpl.y,
-                          config: tpl.config,
-                        });
-                      }}
-                      title={
-                        isReady
-                          ? 'Click to customize in Text Studio or + to insert anytime'
-                          : 'Click Download & Save to keep permanently in your app library'
-                      }
-                      className={`glow-card w-full text-left p-2.5 rounded-lg bg-[#141822] hover:bg-[#1B212F] border border-white/[0.06] space-y-2 ${
-                        isReady ? 'cursor-pointer' : ''
+                <div className="flex items-center gap-1 overflow-x-auto studio-scroll-thin pb-1">
+                  {(
+                    [
+                      'All',
+                      'Cinematic',
+                      'Minimal',
+                      'Neon',
+                      'Dynamic',
+                      'Social',
+                      'Neon Glow',
+                      'Retro',
+                    ] as TitleCategoryFilter[]
+                  ).map((cat) => (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => setTitleCategory(cat)}
+                      className={`glow-btn px-2 py-1 text-[10px] font-medium rounded-md border whitespace-nowrap shrink-0 ${
+                        titleCategory === cat
+                          ? 'bg-sky-500/20 border-sky-400/50 text-sky-200'
+                          : 'bg-[#07090F] border-white/[0.07] text-slate-400 hover:text-white'
                       }`}
                     >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-200">
-                            <Type
-                              className={`w-3.5 h-3.5 shrink-0 ${
-                                tpl.category === 'Lower Thirds' ? 'text-amber-300' : 'text-sky-400'
-                              }`}
-                            />
-                            <span className="truncate">{tpl.name}</span>
-                            {!tpl.builtIn && !tpl.isCustom && isReady && (
-                              <Check className="w-3 h-3 text-emerald-400 shrink-0" />
-                            )}
-                            {tpl.isCustom && (
-                              <span className="px-1 py-0.5 rounded bg-purple-500/20 text-[9px] text-purple-200 shrink-0">
-                                Saved
-                              </span>
-                            )}
-                          </div>
-                          <div className="text-[11px] text-slate-500 mt-0.5 truncate">
-                            {tpl.category} · {tpl.subtitle}
-                          </div>
-                        </div>
-
-                        {isReady && (
-                          <div className="flex items-center gap-1 shrink-0">
-                            {onSaveCustomTitleTemplate && !tpl.isCustom && (
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  onSaveCustomTitleTemplate({
-                                    ...tpl,
-                                    id: uid('custom_tpl'),
-                                    builtIn: true,
-                                    isCustom: true,
-                                  });
-                                }}
-                                title="Save duplicate copy in Library"
-                                className="glow-btn w-6 h-6 rounded bg-white/[0.05] hover:bg-purple-500/20 text-purple-300 border border-transparent flex items-center justify-center"
-                              >
-                                <BookmarkPlus className="w-3 h-3" />
-                              </button>
-                            )}
-                            {tpl.isCustom && onDeleteCustomTitleTemplate && (
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  onDeleteCustomTitleTemplate(tpl.id);
-                                }}
-                                title="Remove saved template"
-                                className="glow-btn w-6 h-6 rounded bg-white/[0.04] hover:bg-rose-500/25 text-slate-400 hover:text-rose-200 border border-transparent flex items-center justify-center"
-                              >
-                                <Trash2 className="w-3 h-3" />
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onAddTitleTemplate(tpl.name, tpl.config, tpl.x, tpl.y, tpl.duration);
-                              }}
-                              title="Use template at playhead"
-                              className="glow-btn w-6 h-6 rounded bg-sky-500/20 hover:bg-sky-500/35 text-sky-200 hover:text-white border border-sky-400/35 flex items-center justify-center"
-                            >
-                              <Plus className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        )}
-                      </div>
-
-                      {!isReady && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void onDownloadEffectItem(storageKey, tpl.name);
-                          }}
-                          className="glow-btn w-full py-1.5 px-2.5 text-[11px] font-medium rounded bg-[#07090F] text-slate-200 hover:text-white border border-white/[0.1] flex items-center justify-center gap-1.5"
-                        >
-                          <Download className="w-3 h-3 text-sky-300" />
-                          <span>Download & Save (Use Anytime)</span>
-                        </button>
-                      )}
-                    </div>
-                  );
-                })
-              )}
-
-              <div className="pt-3 border-t border-white/[0.08] space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-medium text-slate-300">Saved & Auto Fonts</span>
-                  {customFonts.length > 0 && (
-                    <span className="text-[11px] font-mono text-slate-500">{customFonts.length}</span>
+                      {cat}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] text-slate-400">Auto Captions & Subtitles</span>
+                  {captionCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={onClearCaptions}
+                      className="glow-btn px-2 py-0.5 rounded text-[11px] text-rose-300 hover:text-rose-200 border border-transparent"
+                      title="Clear all captions"
+                    >
+                      Clear All
+                    </button>
                   )}
                 </div>
 
-                <button
-                  type="button"
-                  onClick={onOpenAutoFonts}
-                  onContextMenu={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    onOpenProperties({
-                      kind: 'tool',
-                      toolId: 'font-library',
-                      title: 'Famous Auto Fonts Library',
-                      description:
-                        'Browse and permanently save famous display, serif, script, mono, and Urdu/Arabic fonts.',
-                    });
-                  }}
-                  className="glow-btn w-full py-2 px-3 rounded-lg bg-gradient-to-r from-blue-600/20 via-purple-500/15 to-cyan-500/20 border border-sky-400/30 text-xs font-medium text-sky-100 flex items-center justify-center gap-2"
-                >
-                  <Sparkles className="w-3.5 h-3.5 text-sky-300" />
-                  <span>Download Famous Fonts</span>
-                </button>
+                <div className="space-y-1.5">
+                  <button
+                    type="button"
+                    disabled={isAutoCaptionLoading}
+                    onClick={() => void onAutoDetectAudioCaptions('auto', 6)}
+                    className="glow-btn-prism w-full py-2 px-2.5 rounded-lg text-xs font-semibold text-white flex items-center justify-center gap-1.5 disabled:opacity-50"
+                  >
+                    {isAutoCaptionLoading ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Captions className="w-3.5 h-3.5 text-sky-300" />
+                    )}
+                    <span>
+                      {isAutoCaptionLoading
+                        ? `Transcribing${
+                            typeof autoCaptionStatus?.progressPercent === 'number'
+                              ? ` (${autoCaptionStatus.progressPercent}%)`
+                              : '...'
+                          }`
+                        : 'Auto Captions (HD Voice Sync)'}
+                    </span>
+                  </button>
 
-                <input
-                  ref={fontInputRef}
-                  type="file"
-                  multiple
-                  accept=".ttf,.otf,.woff,.woff2"
-                  className="hidden"
-                  onChange={(e) => {
-                    if (e.target.files && e.target.files.length > 0) {
-                      void onImportFonts(e.target.files);
-                      e.target.value = '';
-                    }
-                  }}
-                />
-                <button
-                  type="button"
-                  onClick={() => fontInputRef.current?.click()}
-                  className="glow-btn w-full py-2 px-3 rounded-lg border border-dashed border-white/[0.14] bg-[#07090F]/70 hover:bg-[#141822] text-xs font-medium text-slate-300 hover:text-white flex items-center justify-center gap-2"
-                >
-                  <Upload className="w-3.5 h-3.5 text-slate-400" />
-                  <span>Upload Font (.ttf, .otf, .woff2)</span>
-                </button>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => onOpenCaptionStudio?.()}
+                      className="glow-btn py-1.5 px-2 rounded-lg bg-[#141822] hover:bg-[#1B212F] border border-white/[0.1] text-[11px] font-medium text-sky-200 hover:text-white flex items-center justify-center gap-1.5"
+                    >
+                      <Captions className="w-3 h-3 text-sky-400" />
+                      <span>Caption Studio</span>
+                    </button>
 
-                {filteredCustomFonts.length > 0 && (
-                  <div className="space-y-1.5 pt-1">
-                    {filteredCustomFonts.map((font) => (
-                      <button
-                        key={font.id}
-                        type="button"
-                        onClick={() =>
-                          onAddTitleTemplate(font.family, {
-                            text: font.family,
-                            fontFamily: font.family,
-                            fontSize: 66,
-                            fontWeight: 600,
-                            color: '#FFFFFF',
-                            align: 'center',
-                            hasScrim: false,
-                            scrimOpacity: 60,
-                            animation: 'slide-up',
-                          })
-                        }
-                        className="glow-card w-full text-left px-2.5 py-2 rounded-md bg-[#141822] hover:bg-[#1B212F] border border-white/[0.06] flex items-center justify-between gap-2"
-                        title={`Insert title with ${font.family}`}
-                      >
-                        <span
-                          className="text-xs text-slate-100 truncate"
-                          style={{ fontFamily: `"${font.family}", sans-serif` }}
-                        >
-                          {font.family}
+                    <button
+                      type="button"
+                      onClick={() => onOpenTextStudio?.()}
+                      className="glow-btn py-1.5 px-2 rounded-lg bg-[#141822] hover:bg-[#1B212F] border border-white/[0.1] text-[11px] font-medium text-slate-200 hover:text-white flex items-center justify-center gap-1.5"
+                    >
+                      <Type className="w-3 h-3 text-violet-400" />
+                      <span>Text Studio</span>
+                    </button>
+                  </div>
+                </div>
+
+                {(isAutoCaptionLoading || autoCaptionStatus) && (
+                  <div className={`p-2.5 rounded-lg border text-xs flex items-start gap-2 ${
+                    autoCaptionStatus?.kind === 'error'
+                      ? 'bg-rose-500/10 border-rose-400/40 text-rose-200'
+                      : autoCaptionStatus?.kind === 'success'
+                      ? 'bg-emerald-500/10 border-emerald-400/40 text-emerald-200'
+                      : 'bg-sky-500/10 border-sky-400/40 text-sky-200'
+                  }`}>
+                    {isAutoCaptionLoading ? (
+                      <Loader2 className="w-4 h-4 animate-spin shrink-0 mt-0.5 text-sky-300" />
+                    ) : (
+                      <Check className="w-4 h-4 shrink-0 mt-0.5 text-emerald-400" />
+                    )}
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-medium break-words">
+                          {isAutoCaptionLoading
+                            ? autoCaptionStatus?.message || 'Transcribing & syncing audio captions...'
+                            : autoCaptionStatus?.message}
                         </span>
-                        <Plus className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                        {isAutoCaptionLoading && typeof autoCaptionStatus?.progressPercent === 'number' && (
+                          <span className="text-[10px] font-mono tabular-nums text-sky-200 shrink-0">
+                            {autoCaptionStatus.progressPercent}%
+                          </span>
+                        )}
+                      </div>
+                      {isAutoCaptionLoading && (
+                        <div className="w-full h-1.5 rounded-full bg-white/[0.08] overflow-hidden">
+                          <div
+                            className={`h-full bg-gradient-to-r from-cyan-400 via-sky-400 to-indigo-400 transition-all duration-300 ${
+                              typeof autoCaptionStatus?.progressPercent === 'number' ? '' : 'animate-pulse'
+                            }`}
+                            style={{
+                              width: `${
+                                typeof autoCaptionStatus?.progressPercent === 'number'
+                                  ? Math.max(4, Math.min(100, autoCaptionStatus.progressPercent))
+                                  : 45
+                              }%`,
+                            }}
+                          />
+                        </div>
+                      )}
+                      {autoCaptionStatus?.detectedLanguage && !isAutoCaptionLoading && (
+                        <div className="text-[10px] opacity-80">
+                          Detected: {autoCaptionStatus.detectedLanguage}
+                        </div>
+                      )}
+                    </div>
+                    {autoCaptionStatus && !isAutoCaptionLoading && (
+                      <button
+                        type="button"
+                        onClick={onDismissAutoCaptionStatus}
+                        className="p-0.5 rounded hover:bg-white/10 shrink-0 text-slate-400 hover:text-white"
+                      >
+                        <X className="w-3 h-3" />
                       </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className="flex-1 overflow-y-auto studio-scroll p-3 space-y-2.5">
+            {titlesSubTab === 'titles' ? (
+              <div className="space-y-2">
+                {TITLE_AND_LOWER_THIRD_TEMPLATES.filter(
+                  (tpl) =>
+                    (titleCategory === 'All' || tpl.category === titleCategory) &&
+                    (!titlesQuery ||
+                      tpl.name.toLowerCase().includes(titlesQuery.toLowerCase()) ||
+                      tpl.category.toLowerCase().includes(titlesQuery.toLowerCase()))
+                ).map((tpl) => (
+                  <div
+                    key={tpl.id}
+                    className="glow-card p-3 rounded-lg bg-[#141822] border border-white/[0.06] space-y-2.5"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="text-xs font-semibold text-slate-200">{tpl.name}</div>
+                        <div className="text-[11px] text-slate-500 mt-0.5">
+                          {tpl.category} · {tpl.config.text}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onAddTitleTemplate(tpl.name, tpl.config)}
+                        className="glow-btn px-2.5 py-1 rounded-md bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/45 text-[11px] font-semibold text-sky-100 flex items-center gap-1 shrink-0"
+                      >
+                        <Plus className="w-3 h-3" />
+                        <span>Add</span>
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {captionClips.length === 0 ? (
+                  <div className="py-12 text-center text-xs text-slate-500">
+                    No active caption cues on timeline yet.<br />
+                    Click "Auto Transcribe" above.
+                  </div>
+                ) : (
+                  <div className="space-y-1.5">
+                    {captionClips.map((c, idx) => (
+                      <div
+                        key={c.id}
+                        className="glow-card p-2 rounded-lg bg-[#141822] border border-white/[0.06] flex items-center gap-2"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => onSeek?.(c.startTime)}
+                          className="px-1.5 py-0.5 rounded bg-white/[0.05] text-[10px] font-mono text-sky-300 shrink-0 hover:bg-white/[0.1]"
+                          title="Seek to cue timestamp"
+                        >
+                          #{idx + 1} {formatShortTime(c.startTime)}
+                        </button>
+                        <input
+                          type="text"
+                          value={c.textConfig?.text ?? ''}
+                          onChange={(e) => onUpdateCaptionText?.(c.id, e.target.value)}
+                          className="flex-1 min-w-0 bg-transparent text-xs text-slate-200 focus:outline-none px-1"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => onDeleteCaptionCue?.(c.id)}
+                          className="glow-btn p-1 text-slate-400 hover:text-rose-400 shrink-0"
+                          title="Delete caption cue"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      </div>
                     ))}
                   </div>
                 )}
               </div>
-            </div>
-          ) : (
-            <div className="flex-1 overflow-y-auto studio-scroll p-3 space-y-3">
-              <button
-                type="button"
-                onClick={() => onOpenCaptionStudio?.()}
-                className="glow-btn-prism w-full py-2.5 px-3 rounded-lg text-xs font-semibold text-white flex items-center justify-center gap-1.5"
-              >
-                <Captions className="w-3.5 h-3.5 shrink-0" />
-                <span>Open Captions Advanced Popup</span>
-              </button>
-
-              <p className="text-[11px] text-slate-400 leading-relaxed">
-                All caption settings, auto-detect speech, active word formats, presets, and exports are inside the Captions popup. Generated captions appear directly below the video preview to rewrite anytime.
-              </p>
-
-              <div className="p-2.5 rounded-lg bg-[#141822] border border-white/[0.06] flex items-center justify-between gap-2 text-xs">
-                <span className="text-slate-300">Active Captions</span>
-                <span className="font-mono tabular-nums text-sky-300 font-semibold">
-                  {captionCount} cues
-                </span>
-              </div>
-
-              {captionCount > 0 && (
-                <button
-                  type="button"
-                  onClick={onClearCaptions}
-                  className="glow-btn w-full py-1.5 px-3 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/25 text-[11px] font-medium text-rose-200 flex items-center justify-center gap-1.5"
-                >
-                  <Trash2 className="w-3.5 h-3.5 shrink-0" />
-                  <span>Clear All Captions ({captionCount})</span>
-                </button>
-              )}
-            </div>
-          )}
+            )}
+          </div>
         </div>
       )}
 
       {tab === 'stickers' && (
         <div className="flex-1 flex flex-col min-h-0">
-          <div className="p-3 border-b border-white/[0.08] space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-medium text-slate-200 flex items-center gap-1.5">
-                <Smile className="w-3.5 h-3.5 text-fuchsia-300" />
-                <span>Famous Stickers</span>
-              </span>
-              <span className="text-[11px] font-mono text-slate-400">
-                {filteredStickers.length} packs
-              </span>
-            </div>
-
+          <div className="p-3 border-b border-white/[0.08] space-y-2">
             <SectionSearchBar
               value={stickersQuery}
               onChange={setStickersQuery}
-              placeholder="Search stickers (subscribe, fire, arrow)..."
+              placeholder="Search stickers & widgets..."
             />
-
-            <div className="grid grid-cols-5 gap-1 p-1 bg-[#07090F] rounded-lg border border-white/[0.06]">
-              {(['All', 'Social', 'Reactions', 'Badges', 'Arrows'] as StickerCategoryFilter[]).map(
-                (cat) => (
-                  <button
-                    key={cat}
-                    type="button"
-                    onClick={() => setStickerCategory(cat)}
-                    className={`glow-btn py-1 px-0.5 text-[9.5px] font-medium rounded border border-transparent whitespace-nowrap truncate ${
-                      stickerCategory === cat
-                        ? 'bg-[#1A2130] text-fuchsia-200'
-                        : 'text-slate-400 hover:text-white'
-                    }`}
-                  >
-                    {cat === 'Reactions' ? 'Emoji' : cat}
-                  </button>
-                )
-              )}
-            </div>
-          </div>
-
-          <div className="flex-1 overflow-y-auto studio-scroll p-3">
-            {filteredStickers.length === 0 ? (
-              <div className="py-10 text-center text-xs text-slate-500">
-                No matching stickers found.
-              </div>
-            ) : (
-              <div className="grid grid-cols-2 gap-2">
-                {filteredStickers.map((preset) => (
-                  <div
-                    key={preset.id}
-                    draggable
-                    onDragStart={(e) => {
-                      e.dataTransfer.setData('application/x-framecut-sticker', preset.id);
-                      e.dataTransfer.effectAllowed = 'copy';
-                    }}
-                    onClick={() => onAddSticker(preset)}
-                    title={`${preset.description} — Click to add or drag to timeline`}
-                    className="glow-card fc-card-lift group p-2.5 rounded-lg bg-[#141822] hover:bg-[#1B212F] border border-white/[0.06] hover:border-fuchsia-400/40 cursor-grab active:cursor-grabbing flex flex-col justify-between gap-2 select-none"
-                  >
-                    <div
-                      className="h-12 rounded-md border border-white/[0.08] flex items-center justify-center px-2 overflow-hidden relative"
-                      style={{
-                        background: `radial-gradient(circle at 50% 35%, ${preset.primaryColor}33, #090C14 85%)`,
-                      }}
-                    >
-                      {preset.kind === 'emoji-badge' ? (
-                        <span className="text-2xl leading-none drop-shadow">
-                          {preset.emoji || '✨'}
-                        </span>
-                      ) : (
-                        <span
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold tracking-wide truncate max-w-full shadow-sm"
-                          style={{
-                            backgroundColor: preset.showBadgeBg
-                              ? preset.primaryColor
-                              : 'transparent',
-                            color: preset.textColor,
-                            border: `1px solid ${preset.accentColor}88`,
-                          }}
-                        >
-                          {preset.emoji && <span>{preset.emoji}</span>}
-                          <span className="truncate">{preset.label}</span>
-                        </span>
-                      )}
-                    </div>
-
-                    <div className="flex items-center justify-between gap-1">
-                      <div className="min-w-0">
-                        <div className="text-[11px] font-semibold text-slate-200 truncate">
-                          {preset.label}
-                        </div>
-                        <div className="text-[10px] text-slate-500 truncate">
-                          {preset.category}
-                        </div>
-                      </div>
-                      <span className="w-5 h-5 rounded bg-white/[0.06] group-hover:bg-fuchsia-500/25 text-slate-300 group-hover:text-white flex items-center justify-center shrink-0">
-                        <Plus className="w-3 h-3" />
-                      </span>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-
-      {tab === 'sfx' && (
-        <div className="flex-1 flex flex-col min-h-0">
-          <div className="p-3 border-b border-white/[0.08] space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-medium text-slate-200 flex items-center gap-1.5">
-                <Volume2 className="w-3.5 h-3.5 text-emerald-300" />
-                <span>Sound VFX Library</span>
-              </span>
-              <span className="text-[11px] font-mono text-slate-400">
-                {filteredSfxCatalog.length} sounds
-              </span>
-            </div>
-
-            <SectionSearchBar
-              value={sfxQuery}
-              onChange={setSfxQuery}
-              placeholder="Search SFX (click, drop, typing, whoosh)..."
-            />
-
-            <div className="flex items-center gap-1 overflow-x-auto studio-scroll-thin pb-0.5">
+            <div className="flex items-center gap-1 overflow-x-auto studio-scroll-thin pb-1">
               {(
-                ['All', 'UI & Typing', 'Drops & Whoosh', 'Social & Creator', 'Cinematic'] as SfxCategoryFilter[]
+                [
+                  'All',
+                  'Audio Wave',
+                  'Badges',
+                  'Social',
+                  'Reactions',
+                  'Arrows',
+                  'Neon Shapes',
+                  'Gradients',
+                ] as StickerCategoryFilter[]
               ).map((cat) => (
                 <button
                   key={cat}
                   type="button"
-                  onClick={() => setSfxCategory(cat)}
+                  onClick={() => setStickerCategory(cat)}
                   className={`glow-btn px-2 py-1 text-[10px] font-medium rounded-md border whitespace-nowrap shrink-0 ${
-                    sfxCategory === cat
-                      ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
+                    stickerCategory === cat
+                      ? 'bg-fuchsia-500/20 border-fuchsia-400/50 text-fuchsia-200'
                       : 'bg-[#07090F] border-white/[0.07] text-slate-400 hover:text-white'
                   }`}
                 >
@@ -1577,172 +1836,340 @@ export function MediaBin({
           </div>
 
           <div className="flex-1 overflow-y-auto studio-scroll p-3 space-y-2">
-            {filteredSfxCatalog.length === 0 ? (
-              <div className="py-10 text-center text-xs text-slate-500">
-                No matching Sound VFX found.
-              </div>
-            ) : (
-              filteredSfxCatalog.map((sfx) => {
-                const isPlaying = playingSfxId === sfx.id;
-                return (
+            {FAMOUS_STICKERS.filter(
+              (s) =>
+                (stickerCategory === 'All' || s.category === stickerCategory) &&
+                (!stickersQuery ||
+                  s.label.toLowerCase().includes(stickersQuery.toLowerCase()) ||
+                  s.category.toLowerCase().includes(stickersQuery.toLowerCase()))
+            ).map((stk) => (
+              <div
+                key={stk.id}
+                className="glow-card group flex items-center justify-between p-2.5 rounded-lg bg-[#141822] hover:bg-[#1B212F] border border-white/[0.06]"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
                   <div
-                    key={sfx.id}
-                    draggable
-                    onDragStart={(e) => {
-                      e.dataTransfer.setData('application/x-framecut-sfx', sfx.id);
-                      e.dataTransfer.effectAllowed = 'copy';
+                    className="w-8 h-8 rounded-md shrink-0 flex items-center justify-center text-base border border-white/[0.1]"
+                    style={{
+                      background: `radial-gradient(circle at 30% 30%, ${stk.accentColor}44, #090C14)`,
                     }}
-                    title={`${sfx.description} — Drag onto audio track or click + Add`}
-                    className="glow-card p-2.5 rounded-lg bg-[#141822] hover:bg-[#1B212F] border border-white/[0.06] hover:border-emerald-400/40 flex items-center gap-2.5 cursor-grab active:cursor-grabbing"
                   >
+                    {stk.emoji}
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-slate-200 truncate">{stk.label}</div>
+                    <div className="text-[11px] text-slate-500 truncate mt-0.5">{stk.category}</div>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => onAddSticker(stk)}
+                  className="glow-btn px-2.5 py-1 rounded bg-fuchsia-500/20 hover:bg-fuchsia-500/35 border border-fuchsia-400/40 text-[11px] font-semibold text-fuchsia-100 flex items-center gap-1 shrink-0"
+                >
+                  <Plus className="w-3 h-3" />
+                  <span>Add</span>
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {tab === 'sfx' && (
+        <div className="flex-1 flex flex-col min-h-0">
+          <div className="p-3 border-b border-white/[0.08] space-y-2">
+            <SectionSearchBar
+              value={sfxQuery}
+              onChange={setSfxQuery}
+              placeholder="Search sound effects..."
+            />
+            <div className="flex items-center gap-1 overflow-x-auto studio-scroll-thin pb-1">
+              {(['All', 'UI Clicks', 'Whooshes', 'Impacts', 'Transitions', 'Bells', 'Glitches'] as SfxCategoryFilter[]).map(
+                (cat) => (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => setSfxCategory(cat)}
+                    className={`glow-btn px-2 py-1 text-[10px] font-medium rounded-md border whitespace-nowrap shrink-0 ${
+                      sfxCategory === cat
+                        ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
+                        : 'bg-[#07090F] border-white/[0.07] text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {cat}
+                  </button>
+                )
+              )}
+            </div>
+          </div>
+
+          <div className="flex-1 overflow-y-auto studio-scroll p-3 space-y-2">
+            {FAMOUS_SFX_CATALOG.filter(
+              (sfx) =>
+                (sfxCategory === 'All' || sfx.category === sfxCategory) &&
+                (!sfxQuery ||
+                  sfx.label.toLowerCase().includes(sfxQuery.toLowerCase()) ||
+                  sfx.category.toLowerCase().includes(sfxQuery.toLowerCase()))
+            ).map((sfx) => {
+              const isPlaying = playingSfxId === sfx.id;
+              return (
+                <div
+                  key={sfx.id}
+                  className="glow-card group flex items-center justify-between p-2.5 rounded-lg bg-[#141822] hover:bg-[#1B212F] border border-white/[0.06]"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
                     <button
                       type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleToggleSfxPreview(sfx);
-                      }}
-                      title={isPlaying ? 'Stop preview' : 'Preview sound'}
-                      className={`glow-btn w-7 h-7 rounded-md border flex items-center justify-center shrink-0 ${
+                      onClick={() => handleToggleSfxPreview(sfx)}
+                      className={`w-7 h-7 rounded-md shrink-0 flex items-center justify-center border transition-colors ${
                         isPlaying
-                          ? 'bg-emerald-500/25 border-emerald-400/50 text-emerald-200'
-                          : 'bg-[#07090F] border-white/[0.1] text-slate-300 hover:text-white'
+                          ? 'bg-emerald-500 text-black border-emerald-400'
+                          : 'bg-[#07090F] text-emerald-400 border-white/[0.1] hover:border-emerald-400/50'
                       }`}
+                      title={isPlaying ? 'Stop preview' : 'Preview audio effect'}
                     >
-                      {isPlaying ? <Square className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+                      {isPlaying ? <Square className="w-3 h-3 fill-current" /> : <Play className="w-3 h-3 ml-0.5 fill-current" />}
                     </button>
-
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center justify-between gap-1">
-                        <span className="text-xs font-semibold text-slate-200 truncate">
-                          {sfx.label}
-                        </span>
-                        <span className="text-[10px] font-mono text-emerald-300 shrink-0">
-                          {sfx.duration.toFixed(1)}s
-                        </span>
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-slate-200 truncate">{sfx.label}</div>
+                      <div className="text-[11px] text-slate-500 truncate mt-0.5">
+                        {sfx.category} · {formatShortTime(sfx.duration)}
                       </div>
-                      <div className="text-[10.5px] text-slate-500 truncate mt-0.5">
-                        {sfx.category} · {sfx.description}
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (onAddSfxToTimeline) {
+                        onAddSfxToTimeline(sfx.id);
+                      }
+                    }}
+                    disabled={!hasRenderableClips}
+                    className="glow-btn px-2.5 py-1 rounded bg-emerald-500/20 hover:bg-emerald-500/35 border border-emerald-400/40 text-[11px] font-semibold text-emerald-100 flex items-center gap-1 shrink-0 disabled:opacity-40"
+                    title="Add sound effect to audio track"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>Add</span>
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {tab === 'music' && (
+        <div className="flex-1 flex flex-col min-h-0">
+          <div className="p-3 border-b border-white/[0.08] space-y-2">
+            <SectionSearchBar
+              value={musicQuery}
+              onChange={setMusicQuery}
+              placeholder="Search copyright-free background music..."
+            />
+            {/* Emotion Category Filter Tabs */}
+            <div className="flex items-center gap-1 overflow-x-auto studio-scroll-thin pb-1">
+              {(
+                [
+                  'All',
+                  'Islamic',
+                  'Horror',
+                  'Dramatic',
+                  'Vlog & Travel',
+                  'Motivation',
+                  'Psychology',
+                ] as MusicCategoryFilter[]
+              ).map((cat) => (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => setMusicCategory(cat)}
+                  className={`glow-btn px-2 py-1 text-[10px] font-medium rounded-md border whitespace-nowrap shrink-0 transition-colors ${
+                    musicCategory === cat
+                      ? 'bg-violet-600/30 border-violet-400/60 text-violet-200'
+                      : 'bg-[#07090F] border-white/[0.07] text-slate-400 hover:text-white'
+                  }`}
+                >
+                  {cat}
+                </button>
+              ))}
+            </div>
+
+            {/* Smart Feature Info Badge */}
+            <div className="p-2 rounded-lg bg-violet-950/30 border border-violet-500/20 text-[10px] text-violet-300 flex items-center justify-between gap-1.5">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <Sparkles className="w-3.5 h-3.5 text-violet-400 shrink-0" />
+                <span className="truncate">Limitless Procedural Synth · 100% Royalty Free</span>
+              </div>
+              <span className="px-1.5 py-0.5 rounded bg-violet-500/20 text-violet-200 font-mono text-[9px] shrink-0 border border-violet-400/30">
+                Auto-Ducking
+              </span>
+            </div>
+          </div>
+
+          <div className="flex-1 overflow-y-auto studio-scroll p-3 space-y-2.5">
+            {FAMOUS_MUSIC_CATALOG.filter(
+              (track) =>
+                (musicCategory === 'All' || track.category === musicCategory) &&
+                (!musicQuery ||
+                  track.label.toLowerCase().includes(musicQuery.toLowerCase()) ||
+                  track.category.toLowerCase().includes(musicQuery.toLowerCase()) ||
+                  track.description.toLowerCase().includes(musicQuery.toLowerCase()) ||
+                  track.tags?.some((t) => t.toLowerCase().includes(musicQuery.toLowerCase())))
+            ).map((track) => {
+              const isPlaying = playingMusicId === track.id;
+              const selectedDuration = musicDurations[track.id] ?? track.defaultDuration;
+              return (
+                <div
+                  key={track.id}
+                  className="glow-card group flex flex-col p-2.5 rounded-lg bg-[#141822] hover:bg-[#1B212F] border border-white/[0.07] transition-all"
+                  style={{
+                    borderLeftWidth: '3px',
+                    borderLeftColor: track.accent,
+                  }}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      <button
+                        type="button"
+                        onClick={() => handleToggleMusicPreview(track)}
+                        className={`w-7 h-7 rounded-md shrink-0 flex items-center justify-center border mt-0.5 transition-colors ${
+                          isPlaying
+                            ? 'bg-violet-500 text-white border-violet-400 shadow-md shadow-violet-500/30 animate-pulse'
+                            : 'bg-[#07090F] text-violet-400 border-white/[0.1] hover:border-violet-400/50'
+                        }`}
+                        title={isPlaying ? 'Stop music preview' : 'Preview track (45s)'}
+                      >
+                        {isPlaying ? (
+                          <Square className="w-3 h-3 fill-current" />
+                        ) : (
+                          <Play className="w-3 h-3 ml-0.5 fill-current" />
+                        )}
+                      </button>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-xs font-semibold text-slate-100">{track.label}</span>
+                          <span
+                            className="px-1.5 py-0.2 rounded text-[9px] font-medium border"
+                            style={{
+                              backgroundColor: `${track.accent}20`,
+                              borderColor: `${track.accent}40`,
+                              color: track.accent,
+                            }}
+                          >
+                            {track.category}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-400 leading-tight mt-1 line-clamp-2">
+                          {track.description}
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Duration Selector & Add BGM Button */}
+                  <div className="mt-2.5 pt-2 border-t border-white/[0.05] flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1">
+                      <span className="text-[10px] text-slate-400 shrink-0">Duration:</span>
+                      <div className="flex items-center gap-0.5">
+                        {[
+                          { label: '30s', val: 30 },
+                          { label: '60s', val: 60 },
+                          { label: '2m', val: 120 },
+                          { label: '5m', val: 300 },
+                          { label: 'Fit', val: 0 },
+                        ].map((d) => (
+                          <button
+                            key={d.label}
+                            type="button"
+                            onClick={() =>
+                              setMusicDurations((prev) => ({ ...prev, [track.id]: d.val }))
+                            }
+                            className={`px-1.5 py-0.5 rounded text-[9px] font-medium border transition-colors ${
+                              selectedDuration === d.val
+                                ? 'bg-violet-500/30 border-violet-400/60 text-violet-200'
+                                : 'bg-[#0B0E17] border-white/[0.06] text-slate-400 hover:text-white'
+                            }`}
+                            title={d.val === 0 ? 'Automatically match project/timeline duration' : `Generate ${d.label} loop`}
+                          >
+                            {d.label}
+                          </button>
+                        ))}
                       </div>
                     </div>
 
                     <button
                       type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onAddSfxToTimeline?.(sfx.id);
+                      onClick={() => {
+                        if (onAddMusicToTimeline) {
+                          onAddMusicToTimeline(
+                            track.id,
+                            selectedDuration === 0 ? undefined : selectedDuration
+                          );
+                        }
                       }}
-                      title="Add Sound VFX at playhead"
-                      className="glow-btn px-2 h-7 rounded-md bg-emerald-500/18 hover:bg-emerald-500/30 border border-emerald-400/40 text-[11px] font-semibold text-emerald-100 flex items-center gap-1 shrink-0"
+                      className="glow-btn px-2.5 py-1 rounded bg-gradient-to-r from-violet-600/30 to-indigo-600/30 hover:from-violet-600/50 hover:to-indigo-600/50 border border-violet-400/40 text-[11px] font-semibold text-violet-100 flex items-center gap-1 shrink-0"
+                      title="Add to Background Music track A2 with auto-ducking"
                     >
                       <Plus className="w-3 h-3" />
-                      <span>Add</span>
+                      <span>Add BGM</span>
                     </button>
                   </div>
-                );
-              })
-            )}
+                </div>
+              );
+            })}
           </div>
         </div>
       )}
 
       {tab === 'transitions' && (
         <div className="flex-1 flex flex-col min-h-0">
-          {/* Sub-navigation: FX | Frame | Mask | Anim | Trans */}
-          <div className="px-2 @[250px]:px-3 pt-2.5 pb-2 border-b border-white/[0.06] space-y-2">
-            <div className="grid grid-cols-5 gap-0.5 @[240px]:gap-1 p-1 bg-[#07090F] rounded-lg border border-white/[0.06]">
-              <button
-                type="button"
-                onClick={() => setFxSubTab('effects')}
-                className={`glow-btn py-1 px-0.5 text-[9.5px] @[250px]:text-[10px] font-medium rounded border border-transparent whitespace-nowrap truncate ${
-                  fxSubTab === 'effects'
-                    ? 'bg-[#1A2130] text-sky-200'
-                    : 'text-slate-400 hover:text-white'
-                }`}
-              >
-                FX
-              </button>
-              <button
-                type="button"
-                onClick={() => setFxSubTab('frames')}
-                className={`glow-btn py-1 px-0.5 text-[9.5px] @[250px]:text-[10px] font-medium rounded border border-transparent whitespace-nowrap truncate ${
-                  fxSubTab === 'frames'
-                    ? 'bg-[#1A2130] text-sky-200'
-                    : 'text-slate-400 hover:text-white'
-                }`}
-              >
-                Frame
-              </button>
-              <button
-                type="button"
-                onClick={() => setFxSubTab('masks')}
-                className={`glow-btn py-1 px-0.5 text-[9.5px] @[250px]:text-[10px] font-medium rounded border border-transparent whitespace-nowrap truncate ${
-                  fxSubTab === 'masks'
-                    ? 'bg-[#1A2130] text-sky-200'
-                    : 'text-slate-400 hover:text-white'
-                }`}
-              >
-                Mask
-              </button>
-              <button
-                type="button"
-                onClick={() => setFxSubTab('animations')}
-                className={`glow-btn py-1 px-0.5 text-[9.5px] @[250px]:text-[10px] font-medium rounded border border-transparent whitespace-nowrap truncate ${
-                  fxSubTab === 'animations'
-                    ? 'bg-[#1A2130] text-sky-200'
-                    : 'text-slate-400 hover:text-white'
-                }`}
-              >
-                Anim
-              </button>
-              <button
-                type="button"
-                onClick={() => setFxSubTab('transitions')}
-                className={`glow-btn py-1 px-0.5 text-[9.5px] @[250px]:text-[10px] font-medium rounded border border-transparent whitespace-nowrap truncate ${
-                  fxSubTab === 'transitions'
-                    ? 'bg-[#1A2130] text-sky-200'
-                    : 'text-slate-400 hover:text-white'
-                }`}
-              >
-                Trans
-              </button>
+          <div className="p-2 border-b border-white/[0.08] overflow-x-auto studio-scroll-thin">
+            <div className="flex items-center gap-1 p-0.5 bg-[#07090F] rounded-lg border border-white/[0.06] min-w-max">
+              {(['effects', 'frames', 'masks', 'animations', 'transitions'] as FxSubTab[]).map((sub) => (
+                <button
+                  key={sub}
+                  type="button"
+                  onClick={() => setFxSubTab(sub)}
+                  className={`glow-btn py-1 px-2.5 text-[10px] font-medium rounded-md border whitespace-nowrap capitalize ${
+                    fxSubTab === sub
+                      ? 'bg-sky-500/20 border-sky-400/50 text-sky-200'
+                      : 'border-transparent text-slate-400 hover:text-white'
+                  }`}
+                >
+                  {sub}
+                </button>
+              ))}
             </div>
+          </div>
 
-            {/* Section-Specific Search Bar */}
-            {fxSubTab === 'effects' && (
-              <SectionSearchBar
-                value={effectsQuery}
-                onChange={setEffectsQuery}
-                placeholder="Search effects (glow, blur, glitch)..."
-              />
-            )}
-            {fxSubTab === 'frames' && (
-              <SectionSearchBar
-                value={framesQuery}
-                onChange={setFramesQuery}
-                placeholder="Search frames (electro, neon, film)..."
-              />
-            )}
-            {fxSubTab === 'masks' && (
-              <SectionSearchBar
-                value={masksQuery}
-                onChange={setMasksQuery}
-                placeholder="Search masks & custom PNG..."
-              />
-            )}
-            {fxSubTab === 'animations' && (
-              <SectionSearchBar
-                value={animationsQuery}
-                onChange={setAnimationsQuery}
-                placeholder="Search animations (bounce, slide, pulse)..."
-              />
-            )}
-            {fxSubTab === 'transitions' && (
-              <SectionSearchBar
-                value={transitionsQuery}
-                onChange={setTransitionsQuery}
-                placeholder="Search transitions (dissolve, zoom)..."
-              />
-            )}
+          <div className="p-3 border-b border-white/[0.08]">
+            <SectionSearchBar
+              value={
+                fxSubTab === 'effects'
+                  ? effectsQuery
+                  : fxSubTab === 'frames'
+                  ? framesQuery
+                  : fxSubTab === 'masks'
+                  ? masksQuery
+                  : fxSubTab === 'animations'
+                  ? animationsQuery
+                  : transitionsQuery
+              }
+              onChange={
+                fxSubTab === 'effects'
+                  ? setEffectsQuery
+                  : fxSubTab === 'frames'
+                  ? setFramesQuery
+                  : fxSubTab === 'masks'
+                  ? setMasksQuery
+                  : fxSubTab === 'animations'
+                  ? setAnimationsQuery
+                  : setTransitionsQuery
+              }
+              placeholder={`Search ${fxSubTab}...`}
+            />
           </div>
 
           <div className="flex-1 overflow-y-auto studio-scroll p-3 space-y-2.5">
@@ -1909,11 +2336,9 @@ export function MediaBin({
 
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-[11px] text-slate-500">
-                      {hasSelectedVisualClip
-                        ? 'Apply or drag onto V1 clip'
-                        : 'Select a V1 clip or download'}
+                      {hasSelectedClip ? 'Apply frame overlay' : 'Select a video/image clip'}
                     </span>
-                    {hasSelectedVisualClip && (
+                    {hasSelectedClip && (
                       <button
                         type="button"
                         onClick={() => onApplyFramePreset('none')}
@@ -1931,49 +2356,47 @@ export function MediaBin({
                       No matching frames found.
                     </div>
                   ) : (
-                    filteredFrames.map((fr: FramePresetInfo) => {
-                      const storageKey = makeFrameStorageKey(fr.id);
-                      const isReady = Boolean(fr.builtIn || installedEffectSet.has(storageKey));
+                    filteredFrames.map((frame: FramePresetInfo) => {
+                      const storageKey = makeFrameStorageKey(frame.id);
+                      const isReady = Boolean(frame.builtIn || installedEffectSet.has(storageKey));
 
                       return (
                         <div
-                          key={fr.id}
+                          key={frame.id}
                           draggable={isReady}
                           onContextMenu={(e) => {
                             e.preventDefault();
                             e.stopPropagation();
-                            onOpenProperties({ kind: 'frame', frameId: fr.id });
+                            onOpenProperties({ kind: 'frame', frameId: frame.id });
                           }}
                           onDragStart={(e) => {
                             if (!isReady) return;
-                            e.dataTransfer.setData('application/x-framecut-frame', fr.id);
+                            e.dataTransfer.setData('application/x-framecut-frame', frame.id);
                             e.dataTransfer.effectAllowed = 'copy';
                           }}
-                          title="Right-click for frame color & size settings"
+                          title="Right-click for frame thickness & color settings"
                           className={`glow-card p-2.5 rounded-lg bg-[#141822] border border-white/[0.06] space-y-2 ${
                             isReady ? 'cursor-grab active:cursor-grabbing' : ''
                           }`}
                         >
                           <div className="flex items-start gap-2.5">
                             <div
-                              className="w-7 h-7 rounded-md shrink-0 flex items-center justify-center border"
+                              className="w-7 h-7 rounded-md shrink-0 flex items-center justify-center border border-white/[0.1]"
                               style={{
-                                borderColor: `${fr.accent}66`,
-                                backgroundColor: '#07090F',
-                                boxShadow: `0 0 10px ${fr.accent}26`,
+                                background: `radial-gradient(circle at 30% 30%, ${frame.accent}55, #090C14)`,
                               }}
                             >
-                              <Frame className="w-3.5 h-3.5" style={{ color: fr.accent }} />
+                              <Frame className="w-3.5 h-3.5" style={{ color: frame.accent }} />
                             </div>
                             <div className="min-w-0 flex-1">
                               <div className="text-xs font-semibold text-slate-200 truncate flex items-center gap-1.5">
-                                <span className="truncate">{fr.label}</span>
-                                {!fr.builtIn && isReady && (
+                                <span className="truncate">{frame.label}</span>
+                                {!frame.builtIn && isReady && (
                                   <Check className="w-3 h-3 text-emerald-400 shrink-0" />
                                 )}
                               </div>
                               <div className="text-[11px] text-slate-500 truncate mt-0.5">
-                                {fr.description}
+                                {frame.description}
                               </div>
                             </div>
                           </div>
@@ -1981,8 +2404,8 @@ export function MediaBin({
                           {isReady ? (
                             <button
                               type="button"
-                              disabled={!hasSelectedVisualClip}
-                              onClick={() => onApplyFramePreset(fr.id)}
+                              disabled={!hasSelectedClip}
+                              onClick={() => onApplyFramePreset(frame.id)}
                               className="glow-btn w-full py-1.5 px-2.5 text-[11px] font-medium rounded bg-[#07090F] text-slate-200 hover:text-white border border-white/[0.08] disabled:opacity-40 disabled:pointer-events-none"
                             >
                               Apply Frame
@@ -1990,7 +2413,7 @@ export function MediaBin({
                           ) : (
                             <button
                               type="button"
-                              onClick={() => void onDownloadEffectItem(storageKey, fr.label)}
+                              onClick={() => void onDownloadEffectItem(storageKey, frame.label)}
                               className="glow-btn w-full py-1.5 px-2.5 text-[11px] font-medium rounded bg-[#07090F] text-slate-200 hover:text-white border border-white/[0.1] flex items-center justify-center gap-1.5"
                             >
                               <Download className="w-3 h-3" />
@@ -2012,191 +2435,93 @@ export function MediaBin({
                     <span className="text-xs font-medium text-slate-200">
                       Video Masks & Custom PNG
                     </span>
-                    <span className="text-[11px] font-mono text-slate-500">
-                      {maskCatalog.length - pendingMasks.length}/{maskCatalog.length}
-                    </span>
+                    <button
+                      type="button"
+                      onClick={onOpenCustomMaskModal}
+                      className="glow-btn px-2.5 py-1 rounded-md text-[11px] font-medium text-sky-200 bg-sky-500/15 border border-sky-400/35 hover:bg-sky-500/25 flex items-center gap-1"
+                    >
+                      <Plus className="w-3 h-3" />
+                      <span>Custom PNG</span>
+                    </button>
                   </div>
-
-                  <button
-                    type="button"
-                    onClick={onOpenCustomMaskModal}
-                    onContextMenu={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      onOpenProperties({
-                        kind: 'tool',
-                        toolId: 'custom-mask-studio',
-                        title: 'Custom Mask Studio',
-                        description:
-                          'Draw custom alpha masks or upload PNG/SVG shapes, download PNGs, and apply to V1 clips.',
-                      });
-                    }}
-                    className="glow-btn-prism w-full py-2 px-3 rounded-lg text-xs font-semibold text-white flex items-center justify-center gap-2"
-                  >
-                    <Sparkles className="w-3.5 h-3.5" />
-                    <span>Design / Upload Custom Mask</span>
-                  </button>
 
                   {pendingMasks.length > 0 && (
                     <button
                       type="button"
                       onClick={() => void onDownloadAllMasks()}
-                      className="glow-btn w-full py-1.5 px-3 rounded-lg bg-[#141822] border border-sky-400/30 text-xs font-medium text-sky-200 flex items-center justify-center gap-2"
+                      className="glow-btn w-full py-2 px-3 rounded-lg bg-gradient-to-r from-blue-600/20 via-purple-500/15 to-cyan-500/20 border border-sky-400/35 text-xs font-medium text-sky-100 flex items-center justify-center gap-2"
                     >
                       <Download className="w-3.5 h-3.5 text-sky-300" />
                       <span>Download All Masks ({pendingMasks.length})</span>
                     </button>
                   )}
-
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] text-slate-500">
-                      {hasSelectedVisualClip ? 'Apply or drag onto V1 clip' : 'Select V1 clip or design mask'}
-                    </span>
-                    {hasSelectedVisualClip && (
-                      <button
-                        type="button"
-                        onClick={() => onApplyMaskPreset('none')}
-                        className="glow-btn px-2 py-0.5 rounded text-[11px] text-slate-400 hover:text-white border border-transparent"
-                      >
-                        Remove Mask
-                      </button>
-                    )}
-                  </div>
                 </div>
 
-                {filteredCustomMasks.length > 0 && (
-                  <div className="space-y-2 pt-1 border-t border-white/[0.08]">
-                    <div className="text-[11px] font-medium text-sky-300">
-                      My Custom Masks ({filteredCustomMasks.length})
-                    </div>
-                    {filteredCustomMasks.map((cm) => (
-                      <div
-                        key={cm.id}
-                        draggable
-                        onContextMenu={(e) => {
-                          e.preventDefault();
-                          e.stopPropagation();
-                          onOpenProperties({ kind: 'custom-mask', customMaskId: cm.id });
-                        }}
-                        onDragStart={(e) => {
-                          e.dataTransfer.setData('application/x-framecut-custom-mask', cm.id);
-                          e.dataTransfer.effectAllowed = 'copy';
-                        }}
-                        title="Right-click for mask scale, feather & download settings"
-                        className="glow-card p-2.5 rounded-lg bg-[#141822] border border-sky-400/25 space-y-2 cursor-grab active:cursor-grabbing"
-                      >
-                        <div className="flex items-center gap-2.5">
-                          <div className="w-9 h-7 rounded bg-[#07090F] border border-white/[0.12] flex items-center justify-center overflow-hidden shrink-0">
-                            <img
-                              src={cm.dataUrl}
-                              alt={cm.name}
-                              className="w-full h-full object-contain"
-                            />
-                          </div>
-                          <div className="min-w-0 flex-1">
-                            <div className="text-xs font-semibold text-slate-200 truncate">
-                              {cm.name}
+                <div className="space-y-2 pt-0.5">
+                  {customMasks.length > 0 && (
+                    <div className="space-y-1.5 pb-2 border-b border-white/[0.08]">
+                      <span className="text-[11px] font-medium text-sky-300">Your Custom PNG Masks</span>
+                      {customMasks.map((cm) => (
+                        <div
+                          key={cm.id}
+                          className="glow-card flex items-center justify-between p-2 rounded-lg bg-[#141822] border border-white/[0.06]"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <div className="w-6 h-6 rounded bg-[#07090F] border border-white/[0.1] overflow-hidden flex items-center justify-center shrink-0">
+                              <img src={cm.dataUrl} alt={cm.name} className="w-full h-full object-contain" />
                             </div>
-                            <div className="text-[10px] text-slate-500">Custom PNG Mask</div>
+                            <span className="text-xs text-slate-200 truncate">{cm.name}</span>
                           </div>
                           <button
                             type="button"
-                            onClick={() => downloadCustomMaskPng(cm)}
-                            className="glow-btn p-1.5 rounded bg-[#07090F] text-sky-300 hover:text-white border border-white/[0.08]"
-                            title="Download custom mask PNG"
+                            disabled={!hasSelectedClip}
+                            onClick={() => onApplyCustomMask(cm)}
+                            className="glow-btn px-2 py-1 rounded text-[11px] font-medium bg-sky-500/20 text-sky-100 border border-sky-400/40 disabled:opacity-40"
                           >
-                            <Download className="w-3 h-3" />
+                            Apply
                           </button>
                         </div>
-                        <button
-                          type="button"
-                          disabled={!hasSelectedVisualClip}
-                          onClick={() => onApplyCustomMask(cm)}
-                          className="glow-btn w-full py-1.5 px-2.5 text-[11px] font-medium rounded bg-[#07090F] text-slate-200 hover:text-white border border-white/[0.08] disabled:opacity-40 disabled:pointer-events-none"
-                        >
-                          Apply Custom Mask
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                <div className="space-y-2 pt-0.5">
-                  {filteredMasks.length === 0 && filteredCustomMasks.length === 0 ? (
-                    <div className="py-8 text-center text-xs text-slate-500">
-                      No matching masks found.
+                      ))}
                     </div>
-                  ) : (
-                    filteredMasks.map((mk: MaskPresetInfo) => {
-                      const storageKey = makeMaskStorageKey(mk.id);
-                      const isReady = Boolean(mk.builtIn || installedEffectSet.has(storageKey));
+                  )}
 
-                      return (
-                        <div
-                          key={mk.id}
-                          draggable={isReady}
-                          onContextMenu={(e) => {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            onOpenProperties({ kind: 'mask', maskShape: mk.id });
-                          }}
-                          onDragStart={(e) => {
-                            if (!isReady) return;
-                            e.dataTransfer.setData('application/x-framecut-mask', mk.id);
-                            e.dataTransfer.effectAllowed = 'copy';
-                          }}
-                          title="Right-click for mask size, feather & invert settings"
-                          className={`glow-card p-2.5 rounded-lg bg-[#141822] border border-white/[0.06] space-y-2 ${
-                            isReady ? 'cursor-grab active:cursor-grabbing' : ''
-                          }`}
-                        >
-                          <div className="flex items-start gap-2.5">
-                            <div
-                              className="w-7 h-7 rounded-md shrink-0 flex items-center justify-center border"
-                              style={{
-                                borderColor: `${mk.accent}66`,
-                                backgroundColor: '#07090F',
-                                boxShadow: `0 0 10px ${mk.accent}26`,
-                              }}
-                            >
-                              <Layers className="w-3.5 h-3.5" style={{ color: mk.accent }} />
-                            </div>
-                            <div className="min-w-0 flex-1">
-                              <div className="text-xs font-semibold text-slate-200 truncate flex items-center gap-1.5">
-                                <span className="truncate">{mk.label}</span>
-                                {!mk.builtIn && isReady && (
-                                  <Check className="w-3 h-3 text-emerald-400 shrink-0" />
-                                )}
-                              </div>
-                              <div className="text-[11px] text-slate-500 truncate mt-0.5">
-                                {mk.description}
-                              </div>
-                            </div>
+                  {filteredMasks.map((mask: MaskPresetInfo) => {
+                    const storageKey = makeMaskStorageKey(mask.id);
+                    const isReady = Boolean(mask.builtIn || installedEffectSet.has(storageKey));
+
+                    return (
+                      <div
+                        key={mask.id}
+                        className="glow-card p-2.5 rounded-lg bg-[#141822] border border-white/[0.06] space-y-2"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <div className="text-xs font-semibold text-slate-200">{mask.label}</div>
+                            <div className="text-[11px] text-slate-500 mt-0.5">{mask.description}</div>
                           </div>
-
                           {isReady ? (
                             <button
                               type="button"
-                              disabled={!hasSelectedVisualClip}
-                              onClick={() => onApplyMaskPreset(mk.id)}
-                              className="glow-btn w-full py-1.5 px-2.5 text-[11px] font-medium rounded bg-[#07090F] text-slate-200 hover:text-white border border-white/[0.08] disabled:opacity-40 disabled:pointer-events-none"
+                              disabled={!hasSelectedClip}
+                              onClick={() => onApplyMaskPreset(mask.id)}
+                              className="glow-btn px-2.5 py-1 rounded text-[11px] font-medium bg-purple-500/20 text-purple-200 border border-purple-400/40 disabled:opacity-40"
                             >
-                              Apply Mask
+                              Apply
                             </button>
                           ) : (
                             <button
                               type="button"
-                              onClick={() => void onDownloadEffectItem(storageKey, mk.label)}
-                              className="glow-btn w-full py-1.5 px-2.5 text-[11px] font-medium rounded bg-[#07090F] text-slate-200 hover:text-white border border-white/[0.1] flex items-center justify-center gap-1.5"
+                              onClick={() => void onDownloadEffectItem(storageKey, mask.label)}
+                              className="glow-btn px-2.5 py-1 rounded text-[11px] font-medium bg-[#07090F] text-slate-200 border border-white/[0.1] flex items-center gap-1"
                             >
                               <Download className="w-3 h-3" />
-                              <span>Download & Save</span>
+                              <span>Download</span>
                             </button>
                           )}
                         </div>
-                      );
-                    })
-                  )}
+                      </div>
+                    );
+                  })}
                 </div>
               </>
             )}
@@ -2206,21 +2531,20 @@ export function MediaBin({
                 <div className="space-y-2">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-medium text-slate-200">
-                      Motion Animations Pack
+                      Clip Intro & Outro Animations
                     </span>
                     <span className="text-[11px] font-mono text-slate-500">
-                      {animationCatalog.length - pendingAnimations.length}/{animationCatalog.length}
+                      {ANIMATION_PRESETS.length} presets
                     </span>
                   </div>
 
-                  {/* Category filter */}
-                  <div className="grid grid-cols-4 gap-1">
-                    {(['All', 'In', 'Out', 'Combo'] as AnimCategoryFilter[]).map((cat) => (
+                  <div className="flex items-center gap-1 overflow-x-auto studio-scroll-thin pb-1">
+                    {(['All', 'Fade', 'Zoom', 'Slide', 'Spin', 'Bounce'] as AnimCategoryFilter[]).map((cat) => (
                       <button
                         key={cat}
                         type="button"
                         onClick={() => setAnimCategory(cat)}
-                        className={`glow-btn py-1 text-[10px] font-medium rounded-md border whitespace-nowrap ${
+                        className={`glow-btn px-2 py-1 text-[10px] font-medium rounded-md border whitespace-nowrap shrink-0 ${
                           animCategory === cat
                             ? 'bg-sky-500/20 border-sky-400/50 text-sky-200'
                             : 'bg-[#07090F] border-white/[0.07] text-slate-400 hover:text-white'
@@ -2230,147 +2554,36 @@ export function MediaBin({
                       </button>
                     ))}
                   </div>
-
-                  {pendingAnimations.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => void onDownloadAllAnimations()}
-                      className="glow-btn w-full py-2 px-3 rounded-lg bg-gradient-to-r from-blue-600/20 via-purple-500/15 to-cyan-500/20 border border-sky-400/35 text-xs font-medium text-sky-100 flex items-center justify-center gap-2"
-                    >
-                      <Download className="w-3.5 h-3.5 text-sky-300" />
-                      <span>Download All Animations ({pendingAnimations.length})</span>
-                    </button>
-                  )}
-
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] text-slate-500">
-                      {hasSelectedClip ? 'Apply or drag onto V1 / T1 clip' : 'Select clip or download'}
-                    </span>
-                    {hasSelectedClip && (
-                      <button
-                        type="button"
-                        onClick={() => onApplyAnimationPreset('none')}
-                        className="glow-btn px-2 py-0.5 rounded text-[11px] text-slate-400 hover:text-white border border-transparent"
-                      >
-                        Clear Anim
-                      </button>
-                    )}
-                  </div>
                 </div>
 
                 <div className="space-y-2 pt-0.5">
-                  {filteredAnimations.length === 0 ? (
-                    <div className="py-8 text-center text-xs text-slate-500">
-                      No matching animations found.
-                    </div>
-                  ) : (
-                    filteredAnimations.map((anim: AnimationPresetInfo) => {
-                      const storageKey = makeAnimationStorageKey(anim.id);
-                      const isReady = Boolean(anim.builtIn || installedEffectSet.has(storageKey));
-
-                      const downloadPresetFile = () => {
-                        const blob = new Blob(
-                          [
-                            JSON.stringify(
-                              {
-                                framecutAnimation: 1,
-                                id: anim.id,
-                                label: anim.label,
-                                category: anim.category,
-                                defaultDuration: anim.defaultDuration,
-                                description: anim.description,
-                              },
-                              null,
-                              2
-                            ),
-                          ],
-                          { type: 'application/json' }
-                        );
-                        const url = URL.createObjectURL(blob);
-                        const link = document.createElement('a');
-                        link.href = url;
-                        link.download = `${anim.id}.framecut-anim.json`;
-                        document.body.appendChild(link);
-                        link.click();
-                        document.body.removeChild(link);
-                        window.setTimeout(() => URL.revokeObjectURL(url), 2500);
-                      };
-
-                      return (
-                        <div
-                          key={anim.id}
-                          draggable={isReady}
-                          onContextMenu={(e) => {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            onOpenProperties({ kind: 'animation', animationId: anim.id });
-                          }}
-                          onDragStart={(e) => {
-                            if (!isReady) return;
-                            e.dataTransfer.setData('application/x-framecut-animation', anim.id);
-                            e.dataTransfer.effectAllowed = 'copy';
-                          }}
-                          title="Right-click for animation speed, duration & download settings"
-                          className={`glow-card p-2.5 rounded-lg bg-[#141822] border border-white/[0.06] space-y-2 ${
-                            isReady ? 'cursor-grab active:cursor-grabbing' : ''
-                          }`}
-                        >
-                          <div className="flex items-start gap-2.5">
-                            <div
-                              className="w-7 h-7 rounded-md shrink-0 flex items-center justify-center border border-white/[0.1]"
-                              style={{
-                                background: `radial-gradient(circle at 30% 30%, ${anim.accent}55, #090C14)`,
-                                boxShadow: `0 0 12px ${anim.accent}33`,
-                              }}
-                            >
-                              <Zap className="w-3.5 h-3.5" style={{ color: anim.accent }} />
-                            </div>
-                            <div className="min-w-0 flex-1">
-                              <div className="text-xs font-semibold text-slate-200 truncate flex items-center gap-1.5">
-                                <span className="truncate">{anim.label}</span>
-                                {!anim.builtIn && isReady && (
-                                  <Check className="w-3 h-3 text-emerald-400 shrink-0" />
-                                )}
-                              </div>
-                              <div className="text-[11px] text-slate-500 truncate mt-0.5">
-                                {anim.category} · {anim.description}
-                              </div>
-                            </div>
-                            {isReady && (
-                              <button
-                                type="button"
-                                onClick={downloadPresetFile}
-                                className="glow-btn p-1.5 rounded bg-[#07090F] text-sky-300 hover:text-white border border-white/[0.08] shrink-0"
-                                title="Download animation preset file (.json)"
-                              >
-                                <Download className="w-3 h-3" />
-                              </button>
-                            )}
-                          </div>
-
-                          {isReady ? (
-                            <button
-                              type="button"
-                              disabled={!hasSelectedClip}
-                              onClick={() => onApplyAnimationPreset(anim.id, anim.category)}
-                              className="glow-btn w-full py-1.5 px-2.5 text-[11px] font-medium rounded bg-[#07090F] text-slate-200 hover:text-white border border-white/[0.08] disabled:opacity-40 disabled:pointer-events-none"
-                            >
-                              Apply {anim.category} Animation
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => void onDownloadEffectItem(storageKey, anim.label)}
-                              className="glow-btn w-full py-1.5 px-2.5 text-[11px] font-medium rounded bg-[#07090F] text-slate-200 hover:text-white border border-white/[0.1] flex items-center justify-center gap-1.5"
-                            >
-                              <Download className="w-3 h-3" />
-                              <span>Download & Save</span>
-                            </button>
-                          )}
+                  {ANIMATION_PRESETS.filter(
+                    (anim) =>
+                      (animCategory === 'All' || anim.category === animCategory) &&
+                      (!animationsQuery ||
+                        anim.label.toLowerCase().includes(animationsQuery.toLowerCase()) ||
+                        anim.description.toLowerCase().includes(animationsQuery.toLowerCase()))
+                  ).map((anim: AnimationPresetInfo) => (
+                    <div
+                      key={anim.id}
+                      className="glow-card p-2.5 rounded-lg bg-[#141822] border border-white/[0.06] flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-slate-200">{anim.label}</div>
+                        <div className="text-[11px] text-slate-500 truncate mt-0.5">
+                          {anim.category} · {anim.description}
                         </div>
-                      );
-                    })
-                  )}
+                      </div>
+                      <button
+                        type="button"
+                        disabled={!hasSelectedClip}
+                        onClick={() => onApplyAnimationPreset(anim.id, anim.category)}
+                        className="glow-btn px-2.5 py-1 rounded text-[11px] font-medium bg-sky-500/20 text-sky-100 border border-sky-400/40 disabled:opacity-40 shrink-0"
+                      >
+                        Apply
+                      </button>
+                    </div>
+                  ))}
                 </div>
               </>
             )}
@@ -2380,17 +2593,13 @@ export function MediaBin({
                 <div className="space-y-2">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-medium text-slate-200">
-                      Transitions & Packs
+                      Pro Seam Transitions
                     </span>
                     <span className="text-[11px] font-mono text-slate-500">
-                      {TRANSITIONS_CATALOG.length - pendingTransitions.length}/
-                      {TRANSITIONS_CATALOG.length}
+                      {TRANSITIONS_CATALOG.length - pendingTransitions.length}/{TRANSITIONS_CATALOG.length}
                     </span>
                   </div>
-                  <p className="text-[11px] text-slate-400">
-                    Click <span className="text-sky-300 font-semibold">+ Add</span> to auto-add on timeline seam/clip,{' '}
-                    <span className="text-slate-200 font-medium">Apply All</span> for every clip, or drag onto timeline.
-                  </p>
+
                   {pendingTransitions.length > 0 && (
                     <button
                       type="button"
@@ -2546,6 +2755,7 @@ export function MediaBin({
                   }}
                   onDragStart={(e) => {
                     e.dataTransfer.setData('application/x-framecut-asset', asset.id);
+                    e.dataTransfer.setData('application/x-framecut-kind-v', '1');
                     e.dataTransfer.effectAllowed = 'copy';
                   }}
                   title="Right-click for motion backdrop duration & look settings"

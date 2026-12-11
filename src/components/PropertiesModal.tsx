@@ -5,6 +5,7 @@ import {
   AlignRight,
   Check,
   Copy,
+  Crosshair,
   Download,
   Film,
   Frame,
@@ -21,16 +22,21 @@ import {
   Sparkles,
   Trash2,
   Type,
+  Wind,
   Wrench,
   X,
   Zap,
 } from 'lucide-react';
 import { BUILTIN_MOTION_ASSETS } from '../data/sampleProject';
+import { BlendSplicePanel } from './BlendSplicePanel';
 import {
   ANIMATION_PRESETS,
   ASPECT_RATIO_DIMENSIONS,
   AspectRatio,
+  AUDIO_WAVE_STYLE_OPTIONS,
+  AudioWaveStyle,
   buildPanZoomClipPatch,
+  buildVisualEffectClipPatch,
   BUILTIN_FONT_FAMILIES,
   CAPTION_STYLE_PRESETS,
   CaptionPositionPreset,
@@ -45,8 +51,6 @@ import {
   FramePreset,
   GLOW_COLOR_SWATCHES,
   isAudioTrack,
-  isTitleTrack,
-  isVisualTrack,
   KenBurnsPreset,
   MASK_PRESETS,
   MaskShape,
@@ -428,7 +432,9 @@ export function PropertiesModal({
   if (!target) return null;
 
   const hasSelectedRenderable = selectedClips.some((c) => !isAudioTrack(c.track));
-  const hasSelectedVisual = selectedClips.some((c) => isVisualTrack(c.track));
+  const hasSelectedVisual = selectedClips.some(
+    (c) => !isAudioTrack(c.track) && !c.textConfig && !c.stickerConfig
+  );
   const installedEffectSet = new Set(downloadedEffectKeys);
   const installedTransSet = new Set(downloadedTransitionIds);
   const allAssetsPool = [...assets, ...BUILTIN_MOTION_ASSETS];
@@ -465,18 +471,15 @@ export function PropertiesModal({
     headerSubtitle = `${clipEntity.track} Clip Properties · ${formatShortTime(
       clipEntity.startTime
     )} → ${formatShortTime(clipEntity.startTime + clipEntity.duration)}`;
-    headerIcon =
-      isTitleTrack(clipEntity.track) ? (
-        clipEntity.stickerConfig ? (
-          <Smile className="w-4 h-4 text-fuchsia-300" />
-        ) : (
-          <Type className="w-4 h-4 text-violet-300" />
-        )
-      ) : isAudioTrack(clipEntity.track) ? (
-        <Music className="w-4 h-4 text-emerald-400" />
-      ) : (
-        <Film className="w-4 h-4 text-sky-400" />
-      );
+    headerIcon = clipEntity.stickerConfig ? (
+      <Smile className="w-4 h-4 text-fuchsia-300" />
+    ) : clipEntity.textConfig ? (
+      <Type className="w-4 h-4 text-violet-300" />
+    ) : isAudioTrack(clipEntity.track) ? (
+      <Music className="w-4 h-4 text-emerald-400" />
+    ) : (
+      <Film className="w-4 h-4 text-sky-400" />
+    );
   } else if (target.kind === 'fx') {
     const info = VISUAL_EFFECT_PRESETS.find((x) => x.id === target.fxId);
     headerTitle = info?.label ?? target.fxId;
@@ -544,14 +547,14 @@ export function PropertiesModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-2.5 sm:p-4"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-xl max-h-[88vh] studio-panel border border-white/[0.14] rounded-xl shadow-[0_24px_80px_rgba(0,0,0,0.9),0_0_40px_rgba(56,189,248,0.16)] flex flex-col overflow-hidden">
+      <div className="w-full max-w-xl max-h-[92dvh] studio-panel border border-white/[0.14] rounded-xl shadow-[0_24px_80px_rgba(0,0,0,0.9),0_0_40px_rgba(56,189,248,0.16)] flex flex-col overflow-hidden">
         {/* Header */}
-        <div className="px-5 py-3.5 border-b border-white/[0.08] flex items-center justify-between gap-3 shrink-0 bg-[#0D111A]">
+        <div className="px-4 sm:px-5 py-3 sm:py-3.5 border-b border-white/[0.08] flex items-center justify-between gap-3 shrink-0 bg-[#0D111A]">
           <div className="flex items-center gap-3 min-w-0">
             <div className="w-9 h-9 rounded-lg bg-gradient-to-br from-cyan-500/20 via-purple-500/20 to-pink-500/20 border border-white/[0.14] flex items-center justify-center shrink-0">
               {headerIcon}
@@ -575,7 +578,7 @@ export function PropertiesModal({
         </div>
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto studio-scroll p-5 space-y-4">
+        <div className="flex-1 min-h-0 overflow-y-auto studio-scroll p-4 sm:p-5 space-y-4">
           {/* 1. MEDIA FILE / ASSET PROPERTIES */}
           {target.kind === 'asset' && assetEntity && (() => {
             const matchingClipCount = clips.filter((c) => c.assetId === assetEntity.id).length;
@@ -645,7 +648,7 @@ export function PropertiesModal({
                     value={assetEntity.duration}
                     min={0.1}
                     max={60}
-                    inputMax={3600}
+                    inputMax={86400}
                     step={0.1}
                     unit="s"
                     allowInput
@@ -985,10 +988,10 @@ export function PropertiesModal({
 
           {/* 2. TIMELINE CLIP PROPERTIES */}
           {target.kind === 'clip' && clipEntity && (() => {
-            const isTitle = isTitleTrack(clipEntity.track) && Boolean(clipEntity.textConfig);
-            const isSticker = isTitleTrack(clipEntity.track) && Boolean(clipEntity.stickerConfig);
-            const isVisual = isVisualTrack(clipEntity.track);
             const isAudio = isAudioTrack(clipEntity.track);
+            const isTitle = !isAudio && Boolean(clipEntity.textConfig);
+            const isSticker = !isAudio && Boolean(clipEntity.stickerConfig);
+            const isVisual = !isAudio && !isTitle && !isSticker;
             const clipAsset = allAssetsPool.find((a) => a.id === clipEntity.assetId);
             const canSplitHere =
               currentTime > clipEntity.startTime + 0.1 &&
@@ -1070,6 +1073,8 @@ export function PropertiesModal({
                           y: 0,
                           rotation: 0,
                           opacity: 100,
+                          blendMode: 'normal',
+                          blendIntensity: 100,
                           brightness: 100,
                           contrast: 100,
                           saturation: 100,
@@ -1078,6 +1083,8 @@ export function PropertiesModal({
                           vignette: 0,
                           filterPreset: 'neutral',
                           glowIntensity: 0,
+                          motionBlur: 0,
+                          stabilization: 0,
                           fxPreset: 'none',
                           fxIntensity: 0,
                           framePreset: 'none',
@@ -1110,7 +1117,7 @@ export function PropertiesModal({
                 <ModalSearchInput
                   value={clipSearch}
                   onChange={setClipSearch}
-                  placeholder="Search clip settings (duration, font, caption, color, pan, mask)..."
+                  placeholder="Search clip settings (blend, splice, overlay, dark, light, duration, font, color, pan, mask)..."
                 />
 
                 {clipTab === 'timing' && (
@@ -1144,7 +1151,7 @@ export function PropertiesModal({
                         value={clipEntity.duration}
                         min={0.1}
                         max={60}
-                        inputMax={3600}
+                        inputMax={86400}
                         step={0.1}
                         unit="s"
                         allowInput
@@ -1289,8 +1296,59 @@ export function PropertiesModal({
 
                 {clipTab === 'look' && !isAudio && (
                   <div className="space-y-4">
-                    {isSticker && clipEntity.stickerConfig && showClipSection('sticker label emoji size primary accent text badge') && (
+                    {showClipSection('splice blending blend mode normal darken multiply color burn linear darker lighten screen dodge add lighter overlay soft hard vivid linear pin mix difference exclusion subtract divide hue saturation color luminosity dark light') && (
+                      <div className="p-3.5 rounded-lg bg-[#090C13] border border-white/[0.08]">
+                        <BlendSplicePanel
+                          compact
+                          blendMode={clipEntity.blendMode ?? 'normal'}
+                          blendIntensity={clipEntity.blendIntensity ?? 100}
+                          opacity={clipEntity.opacity}
+                          onChangeBlendMode={(mode) =>
+                            onUpdateClip(clipEntity.id, { blendMode: mode })
+                          }
+                          onChangeBlendIntensity={(val) =>
+                            onUpdateClip(clipEntity.id, { blendIntensity: val })
+                          }
+                          onChangeOpacity={(val) =>
+                            onUpdateClip(clipEntity.id, { opacity: val })
+                          }
+                          onReset={() =>
+                            onUpdateClip(clipEntity.id, {
+                              blendMode: 'normal',
+                              blendIntensity: 100,
+                            })
+                          }
+                        />
+                      </div>
+                    )}
+
+                    {isSticker && clipEntity.stickerConfig && showClipSection('sticker label emoji size primary accent text badge audio wave equalizer mp3 player') && (
                       <div className="p-3.5 rounded-lg bg-[#090C13] border border-white/[0.08] space-y-3">
+                        {clipEntity.stickerConfig.kind === 'audio-wave' && (
+                          <div className="space-y-1">
+                            <label className="block text-[11px] text-slate-400">
+                              Audio Wave Style
+                            </label>
+                            <select
+                              value={clipEntity.stickerConfig.waveStyle ?? 'classic-bars'}
+                              onChange={(e) =>
+                                onUpdateClip(clipEntity.id, {
+                                  stickerConfig: {
+                                    ...clipEntity.stickerConfig!,
+                                    waveStyle: e.target.value as AudioWaveStyle,
+                                  },
+                                })
+                              }
+                              className="w-full px-3 py-1.5 text-xs text-slate-100 bg-[#07090F] border border-white/[0.1] rounded-lg focus:outline-none focus:border-fuchsia-400"
+                            >
+                              {AUDIO_WAVE_STYLE_OPTIONS.map((opt) => (
+                                <option key={opt.id} value={opt.id}>
+                                  {opt.label}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        )}
                         <div className="grid grid-cols-[1fr_80px] gap-2.5">
                           <input
                             type="text"
@@ -1722,7 +1780,19 @@ export function PropertiesModal({
                     )}
 
                     {/* Glow & Visual FX */}
-                    {showClipSection('glow visual fx effect blur glitch neon intensity') && (
+                    {showClipSection('glow visual fx effect blur motion stabilization shake glitch neon intensity') && (() => {
+                      const isVideoClip = isVisual && clipAsset?.type === 'video';
+                      const activeFxPreset = clipEntity.fxPreset ?? 'none';
+                      const activeFxIntensity = clipEntity.fxIntensity ?? 75;
+                      const activeMotionBlur =
+                        clipEntity.motionBlur ??
+                        (activeFxPreset === 'motion-blur' ? activeFxIntensity : 0);
+                      const isMotionBlurOn =
+                        activeMotionBlur > 0 || activeFxPreset === 'motion-blur';
+                      const activeStabilization = clipEntity.stabilization ?? 0;
+                      const isStabilizationOn = activeStabilization > 0;
+
+                      return (
                     <div className="p-3.5 rounded-lg bg-[#090C13] border border-white/[0.08] space-y-3">
                       <div className="text-xs font-semibold text-slate-200">Glow & Visual FX</div>
                       <div className="flex items-center gap-2">
@@ -1770,13 +1840,10 @@ export function PropertiesModal({
                         placeholder="Search visual effects..."
                       />
                       <select
-                        value={clipEntity.fxPreset ?? 'none'}
+                        value={activeFxPreset}
                         onChange={(e) => {
                           const fxId = e.target.value as VisualEffectPreset;
-                          onUpdateClip(clipEntity.id, {
-                            fxPreset: fxId,
-                            fxIntensity: fxId === 'none' ? 0 : clipEntity.fxIntensity || 75,
-                          });
+                          onUpdateClip(clipEntity.id, buildVisualEffectClipPatch(fxId, clipEntity));
                         }}
                         className="w-full px-3 py-1.5 text-xs text-slate-100 bg-[#07090F] border border-white/[0.1] rounded-lg"
                       >
@@ -1784,7 +1851,7 @@ export function PropertiesModal({
                           .filter(
                             (fx) =>
                               fx.id === 'none' ||
-                              fx.id === (clipEntity.fxPreset ?? 'none') ||
+                              fx.id === activeFxPreset ||
                               !fxNeedle ||
                               fx.label.toLowerCase().includes(fxNeedle) ||
                               fx.category.toLowerCase().includes(fxNeedle)
@@ -1795,18 +1862,104 @@ export function PropertiesModal({
                             </option>
                           ))}
                       </select>
-                      {(clipEntity.fxPreset ?? 'none') !== 'none' && (
+                      {activeFxPreset !== 'none' && (
                         <PropSlider
                           label="FX Strength"
-                          value={clipEntity.fxIntensity ?? 75}
+                          value={activeFxIntensity}
                           min={0}
                           max={100}
                           unit="%"
                           onChange={(val) => onUpdateClip(clipEntity.id, { fxIntensity: val })}
                         />
                       )}
+                      {isVideoClip && (
+                        <div className="p-2.5 rounded-lg bg-[#07090F]/80 border border-white/[0.08] space-y-2.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-medium text-slate-200 flex items-center gap-1.5">
+                              <Wind className="w-3.5 h-3.5 text-cyan-400" />
+                              <span>Motion Blur</span>
+                            </span>
+                            <button
+                              type="button"
+                              aria-pressed={isMotionBlurOn}
+                              onClick={() =>
+                                onUpdateClip(
+                                  clipEntity.id,
+                                  isMotionBlurOn
+                                    ? {
+                                        motionBlur: 0,
+                                        ...(activeFxPreset === 'motion-blur'
+                                          ? { fxPreset: 'none', fxIntensity: 0 }
+                                          : {}),
+                                      }
+                                    : { motionBlur: 60 }
+                                )
+                              }
+                              className={`glow-btn px-2.5 py-0.5 rounded text-[11px] font-medium border transition-colors ${
+                                isMotionBlurOn
+                                  ? 'bg-cyan-500/20 border-cyan-400/50 text-cyan-200'
+                                  : 'bg-[#111622] border-white/[0.1] text-slate-400 hover:text-white'
+                              }`}
+                            >
+                              {isMotionBlurOn ? 'On' : 'Off'}
+                            </button>
+                          </div>
+                          <PropSlider
+                            label="Blur Intensity"
+                            value={activeMotionBlur}
+                            min={0}
+                            max={100}
+                            unit="%"
+                            onChange={(val) =>
+                              onUpdateClip(clipEntity.id, {
+                                motionBlur: val,
+                                ...(activeFxPreset === 'motion-blur' ? { fxIntensity: val } : {}),
+                              })
+                            }
+                          />
+                        </div>
+                      )}
+                      {isVideoClip && (
+                        <div className="p-2.5 rounded-lg bg-[#07090F]/80 border border-white/[0.08] space-y-2.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-medium text-slate-200 flex items-center gap-1.5">
+                              <Crosshair className="w-3.5 h-3.5 text-emerald-400" />
+                              <span>Video Stabilization</span>
+                            </span>
+                            <button
+                              type="button"
+                              aria-pressed={isStabilizationOn}
+                              onClick={() =>
+                                onUpdateClip(clipEntity.id, {
+                                  stabilization: isStabilizationOn ? 0 : 65,
+                                })
+                              }
+                              className={`glow-btn px-2.5 py-0.5 rounded text-[11px] font-medium border transition-colors ${
+                                isStabilizationOn
+                                  ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
+                                  : 'bg-[#111622] border-white/[0.1] text-slate-400 hover:text-white'
+                              }`}
+                            >
+                              {isStabilizationOn ? 'On' : 'Off'}
+                            </button>
+                          </div>
+                          <PropSlider
+                            label="Stabilization Strength"
+                            value={activeStabilization}
+                            min={0}
+                            max={100}
+                            unit="%"
+                            onChange={(val) =>
+                              onUpdateClip(clipEntity.id, {
+                                stabilization: val,
+                              })
+                            }
+                          />
+                        </div>
+                      )}
                     </div>
-                    )}
+                      );
+                    })()}
 
                     {/* Color Grade */}
                     {isVisual && showClipSection('color grade brightness contrast saturation blur filter preset') && (
@@ -2743,7 +2896,7 @@ export function PropertiesModal({
                   value={tplDuration}
                   min={0.2}
                   max={60}
-                  inputMax={3600}
+                  inputMax={86400}
                   step={0.1}
                   unit="s"
                   allowInput
@@ -2945,8 +3098,8 @@ export function PropertiesModal({
                     <PropSlider
                       label="Timeline Zoom Scale"
                       value={timelineZoom}
-                      min={24}
-                      max={160}
+                      min={2}
+                      max={200}
                       unit=" px/s"
                       onChange={onChangeTimelineZoom}
                     />
@@ -3017,7 +3170,7 @@ export function PropertiesModal({
                       onChange={setCaptionPresetSearch}
                       placeholder="Search caption presets..."
                     />
-                    <div className="grid grid-cols-2 gap-2">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                       <select
                         value={defaultCaptionConfig.captionStyle ?? 'classic-sub'}
                         onChange={(e) =>

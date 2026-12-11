@@ -1,4 +1,4 @@
-import { CaptionCue, splitScriptIntoCaptionCues } from './captions';
+import { CaptionCue, closeCaptionGaps, splitScriptIntoCaptionCues } from './captions';
 import {
   detectTextLanguage,
   SUPPORTED_CAPTION_LANGUAGES,
@@ -92,6 +92,13 @@ function normalizeWhisperChunksToCues(
 ): CaptionCue[] {
   const safeMaxWords = clamp(Math.round(maxWordsPerCue || 7), 2, 16);
   const safeDur = Math.max(0.5, audioDuration);
+  const isNonSpeechToken = (t: string): boolean =>
+    !t ||
+    /^(?:\[[^\]]+\]|\([^)]+\))$/.test(t) ||
+    /^[\s[\]()*"'`.,!?]*(?:blank[_\s-]?audio|no[_\s-]?speech|music|silence|applause|laughter|noise)[\s[\]()*"'`.,!?]*$/i.test(
+      t
+    );
+
   const cleanedChunks = chunks
     .map((c) => ({
       text: c.text.replace(/\s+/g, ' ').trim(),
@@ -100,14 +107,12 @@ function normalizeWhisperChunksToCues(
         ? Math.max(0, Number(c.timestamp[1]))
         : null,
     }))
-    .filter((c) => c.text.length > 0 && !/^\[(?:blank_audio|music|silence|applause|laughter)\]$/i.test(c.text));
+    .filter((c) => !isNonSpeechToken(c.text) && c.start < safeDur - 0.1)
+    .sort((a, b) => a.start - b.start);
 
   if (cleanedChunks.length === 0) {
     const trimmedFull = fullText.replace(/\s+/g, ' ').trim();
-    if (
-      !trimmedFull ||
-      /^\[(?:blank_audio|music|silence|applause|laughter)\]$/i.test(trimmedFull)
-    ) {
+    if (isNonSpeechToken(trimmedFull)) {
       return [];
     }
     const estCueDur = clamp(safeDur / Math.max(1, Math.ceil(trimmedFull.split(/\s+/).length / safeMaxWords)), 0.8, 3.5);
@@ -121,9 +126,14 @@ function normalizeWhisperChunksToCues(
   for (let i = 0; i < cleanedChunks.length; i++) {
     const cur = cleanedChunks[i];
     const nextStart = cleanedChunks[i + 1]?.start;
-    const rawEnd = cur.end ?? (nextStart && nextStart > cur.start ? nextStart : Math.min(safeDur, cur.start + 3.2));
+    const boundedEnd =
+      cur.end !== null && cur.end > cur.start && cur.end - cur.start <= 20
+        ? cur.end
+        : nextStart && nextStart > cur.start
+        ? Math.min(nextStart, cur.start + 12)
+        : Math.min(safeDur, cur.start + 3.2);
     const segStart = clamp(cur.start, 0, Math.max(0, safeDur - 0.3));
-    const segEnd = clamp(Math.max(segStart + 0.35, rawEnd), segStart + 0.35, safeDur);
+    const segEnd = clamp(Math.max(segStart + 0.35, boundedEnd), segStart + 0.35, safeDur);
 
     const words = cur.text.split(/\s+/).filter(Boolean);
     if (words.length <= safeMaxWords) {
@@ -164,7 +174,7 @@ function normalizeWhisperChunksToCues(
     cursor = end;
   }
 
-  return nonOverlapping;
+  return closeCaptionGaps(nonOverlapping);
 }
 
 export interface OfflineTranscriptionResult {
@@ -180,23 +190,32 @@ export async function isOfflineWhisperCached(): Promise<boolean> {
   try {
     const cache = await caches.open('transformers-cache');
     const keys = await cache.keys();
-    return keys.some((req) => req.url.includes('whisper-tiny') && req.url.includes('.onnx'));
+    return keys.some((req) => req.url.includes('whisper-base') && req.url.includes('.onnx'));
   } catch {
     return false;
   }
 }
 
-export function transcribeAudioOfflineWhisper(
-  pcm16k: Float32Array,
-  audioDuration: number,
-  targetLanguage = 'auto',
-  maxWordsPerCue = 7,
+function formatClockSeconds(sec: number): string {
+  const safe = Math.max(0, Math.floor(sec));
+  const hrs = Math.floor(safe / 3600);
+  const mins = Math.floor((safe % 3600) / 60);
+  const secs = safe % 60;
+  if (hrs > 0) {
+    return `${hrs}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  }
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+function runWorkerWhisperWindow(
+  pcmSlice: Float32Array,
+  language: string | undefined,
+  task: 'transcribe' | 'translate',
   onProgress?: (label: string) => void
-): Promise<OfflineTranscriptionResult> {
+): Promise<{ text: string; chunks: WhisperChunk[]; detectedLanguageCode?: string }> {
   return new Promise((resolve, reject) => {
     const worker = getWhisperWorker();
     const id = `whisper-${++requestCounter}`;
-    const { language, task } = resolveWhisperLanguageOption(targetLanguage);
 
     const handleMessage = (event: MessageEvent<WhisperWorkerResponse>) => {
       const data = event.data;
@@ -205,13 +224,9 @@ export function transcribeAudioOfflineWhisper(
       if (data.type === 'progress') {
         if (data.status === 'detecting-language') {
           onProgress?.('Auto-detecting spoken language from audio...');
-        } else if (data.status === 'transcribing') {
-          onProgress?.('Transcribing audio in detected spoken language...');
-        } else if (typeof data.progress === 'number') {
+        } else if (typeof data.progress === 'number' && data.status !== 'transcribing') {
           const pct = Math.max(1, Math.min(99, Math.round(data.progress)));
           onProgress?.(`Loading offline Whisper speech model (${pct}%)...`);
-        } else {
-          onProgress?.('Preparing offline Whisper speech engine...');
         }
         return;
       }
@@ -224,36 +239,10 @@ export function transcribeAudioOfflineWhisper(
 
       if (data.type === 'result') {
         cleanup();
-        const cues = normalizeWhisperChunksToCues(
-          data.chunks,
-          data.text,
-          audioDuration,
-          maxWordsPerCue
-        );
-        const joined = cues.map((c) => c.text).join(' ') || data.text.trim();
-        const langInfo = detectTextLanguage(joined);
-        const codeMatch = data.detectedLanguageCode
-          ? SUPPORTED_CAPTION_LANGUAGES.find(
-              (l) => l.code.toLowerCase() === data.detectedLanguageCode?.toLowerCase()
-            )
-          : undefined;
-        const resolvedDirection =
-          langInfo.direction === 'rtl'
-            ? 'rtl'
-            : codeMatch?.direction === 'rtl'
-            ? 'rtl'
-            : langInfo.direction;
         resolve({
-          cues,
-          text: joined,
-          detectedLanguage:
-            cues.length === 0
-              ? 'No Speech Detected'
-              : task === 'translate'
-              ? 'English (Whisper)'
-              : codeMatch?.name ?? langInfo.languageName,
-          script: cues.length === 0 ? 'None' : langInfo.script,
-          direction: resolvedDirection,
+          text: data.text,
+          chunks: data.chunks,
+          detectedLanguageCode: data.detectedLanguageCode,
         });
       }
     };
@@ -271,8 +260,7 @@ export function transcribeAudioOfflineWhisper(
     worker.addEventListener('message', handleMessage);
     worker.addEventListener('error', handleError);
 
-    // Clone buffer so caller retains original if needed
-    const copy = new Float32Array(pcm16k);
+    const copy = new Float32Array(pcmSlice);
     const req: WhisperWorkerRequest = {
       id,
       type: 'transcribe',
@@ -282,6 +270,267 @@ export function transcribeAudioOfflineWhisper(
     };
     worker.postMessage(req, [copy.buffer]);
   });
+}
+
+function detectLanguageViaWorker(
+  pcmSlice: Float32Array,
+  onProgress?: (label: string) => void
+): Promise<string | undefined> {
+  return new Promise((resolve, reject) => {
+    const worker = getWhisperWorker();
+    const id = `whisper-lang-${++requestCounter}`;
+
+    const handleMessage = (event: MessageEvent<WhisperWorkerResponse>) => {
+      const data = event.data;
+      if (!data || data.id !== id) return;
+
+      if (data.type === 'progress') {
+        if (data.status === 'detecting-language') {
+          onProgress?.('Auto-detecting spoken language from audio...');
+        } else if (typeof data.progress === 'number') {
+          const pct = Math.max(1, Math.min(99, Math.round(data.progress)));
+          onProgress?.(`Loading offline Whisper speech model (${pct}%)...`);
+        }
+        return;
+      }
+
+      if (data.type === 'error') {
+        cleanup();
+        reject(new Error(data.message));
+        return;
+      }
+
+      if (data.type === 'language') {
+        cleanup();
+        resolve(data.detectedLanguageCode);
+      }
+    };
+
+    const handleError = (err: ErrorEvent) => {
+      cleanup();
+      reject(new Error(err.message || 'Offline Whisper worker encountered an error.'));
+    };
+
+    const cleanup = () => {
+      worker.removeEventListener('message', handleMessage);
+      worker.removeEventListener('error', handleError);
+    };
+
+    worker.addEventListener('message', handleMessage);
+    worker.addEventListener('error', handleError);
+
+    const copy = new Float32Array(pcmSlice);
+    const req: WhisperWorkerRequest = {
+      id,
+      type: 'detect-language',
+      audio: copy,
+    };
+    worker.postMessage(req, [copy.buffer]);
+  });
+}
+
+function pickRepresentativeSpeechSample(pcm16k: Float32Array, sampleRate = 16000): Float32Array {
+  const winLen = sampleRate * 30;
+  if (pcm16k.length <= winLen) return pcm16k;
+  let bestStart = 0;
+  let bestEnergy = -1;
+  const hop = Math.max(sampleRate * 4, Math.floor((pcm16k.length - winLen) / 24));
+  for (let start = 0; start + winLen <= pcm16k.length; start += hop) {
+    let energy = 0;
+    for (let i = start; i < start + winLen; i += 64) {
+      const s = pcm16k[i];
+      energy += s * s;
+    }
+    if (energy > bestEnergy) {
+      bestEnergy = energy;
+      bestStart = start;
+    }
+  }
+  return pcm16k.subarray(bestStart, bestStart + winLen);
+}
+
+const OFFLINE_WHISPER_WINDOW_SEC = 25;
+
+export interface OfflineWhisperProgressUpdate {
+  message: string;
+  progressPercent?: number;
+  completedChunks?: number;
+  totalChunks?: number;
+}
+
+export async function transcribeAudioOfflineWhisper(
+  pcm16k: Float32Array,
+  audioDuration: number,
+  targetLanguage = 'auto',
+  maxWordsPerCue = 7,
+  onProgress?: (update: OfflineWhisperProgressUpdate) => void
+): Promise<OfflineTranscriptionResult> {
+  const sampleRate = 16000;
+  const { language, task } = resolveWhisperLanguageOption(targetLanguage);
+  const safeTotalDur = Math.max(0.5, audioDuration || pcm16k.length / sampleRate);
+
+  const windowSamples = OFFLINE_WHISPER_WINDOW_SEC * sampleRate;
+  const windows: Array<{ offsetSec: number; durationSec: number; slice: Float32Array }> = [];
+
+  for (let start = 0; start < pcm16k.length; start += windowSamples) {
+    const end = Math.min(pcm16k.length, start + windowSamples);
+    const slice = pcm16k.subarray(start, end);
+    if (slice.length < sampleRate * 0.25 && windows.length > 0) break;
+    const stride = slice.length > 16000 ? 4 : 1;
+    let peak = 0;
+    let sumSq = 0;
+    let count = 0;
+    for (let i = 0; i < slice.length; i += stride) {
+      const v = slice[i];
+      const a = v < 0 ? -v : v;
+      if (a > peak) peak = a;
+      sumSq += v * v;
+      count++;
+    }
+    const rms = count > 0 ? Math.sqrt(sumSq / count) : 0;
+    if (peak < 0.004 && rms < 0.0008) {
+      continue;
+    }
+    windows.push({
+      offsetSec: start / sampleRate,
+      durationSec: Math.max(0.5, slice.length / sampleRate),
+      slice,
+    });
+  }
+
+  if (windows.length === 0) {
+    return {
+      cues: [],
+      text: '',
+      detectedLanguage: 'No Speech Detected',
+      script: 'None',
+      direction: 'ltr',
+    };
+  }
+
+  const emitLabelProgress = (label: string) => {
+    const m = label.match(/\((\d+)%\)/);
+    onProgress?.({
+      message: label,
+      progressPercent: m ? clamp(Number(m[1]), 1, 99) : undefined,
+    });
+  };
+
+  let detectedCode = language;
+  if (!detectedCode) {
+    const probeSlice =
+      windows.length === 1
+        ? windows[0].slice
+        : pickRepresentativeSpeechSample(pcm16k, sampleRate);
+    detectedCode = await detectLanguageViaWorker(probeSlice, emitLabelProgress);
+  }
+
+  const stitchedCues: CaptionCue[] = [];
+  const rawTexts: string[] = [];
+  let lastWorkerErr: unknown = null;
+
+  for (let wIdx = 0; wIdx < windows.length; wIdx++) {
+    const win = windows[wIdx];
+    const pct = Math.round(((wIdx + 1) / windows.length) * 100);
+    onProgress?.({
+      message:
+        windows.length > 1
+          ? `Offline Whisper Base: Chunk ${wIdx + 1}/${windows.length} (${pct}% · ${formatClockSeconds(win.offsetSec)} / ${formatClockSeconds(safeTotalDur)})...`
+          : `Offline Whisper Base: Transcribing audio (${pct}%)...`,
+      progressPercent: Math.max(5, Math.round((wIdx / windows.length) * 100)),
+      completedChunks: wIdx,
+      totalChunks: windows.length,
+    });
+
+    try {
+      const res = await runWorkerWhisperWindow(
+        win.slice,
+        detectedCode,
+        task,
+        windows.length === 1 ? emitLabelProgress : undefined
+      );
+      onProgress?.({
+        message:
+          windows.length > 1
+            ? `Offline Whisper Base: Completed ${wIdx + 1}/${windows.length} chunks (${pct}%)`
+            : `Offline Whisper Base: Completed (${pct}%)`,
+        progressPercent: pct,
+        completedChunks: wIdx + 1,
+        totalChunks: windows.length,
+      });
+      if (!detectedCode && res.detectedLanguageCode) {
+        detectedCode = res.detectedLanguageCode;
+      }
+      if (res.text.trim()) {
+        rawTexts.push(res.text.trim());
+      }
+      const winCues = normalizeWhisperChunksToCues(
+        res.chunks,
+        res.text,
+        win.durationSec,
+        maxWordsPerCue
+      );
+      for (const cue of winCues) {
+        const startTime = Number((win.offsetSec + cue.startTime).toFixed(2));
+        const endTime = Number(
+          Math.min(
+            safeTotalDur,
+            Math.max(startTime + 0.35, win.offsetSec + cue.endTime)
+          ).toFixed(2)
+        );
+        if (endTime > startTime) {
+          stitchedCues.push({ startTime, endTime, text: cue.text });
+        }
+      }
+    } catch (winErr) {
+      lastWorkerErr = winErr;
+      // If the very first window fails fatally (e.g., CDN/model load failure), throw immediately
+      if (windows.length === 1 || (wIdx === 0 && stitchedCues.length === 0)) {
+        const msg = winErr instanceof Error ? winErr.message.toLowerCase() : '';
+        if (
+          msg.includes('unable to load') ||
+          msg.includes('tokenizer.json') ||
+          msg.includes('offline speech model') ||
+          msg.includes('failed to fetch')
+        ) {
+          throw winErr;
+        }
+      }
+      // Otherwise continue transcribing remaining windows across the full duration
+    }
+  }
+
+  if (stitchedCues.length === 0 && lastWorkerErr && rawTexts.length === 0) {
+    throw lastWorkerErr;
+  }
+
+  const gaplessCues = closeCaptionGaps(stitchedCues);
+  const joined = gaplessCues.map((c) => c.text).join(' ') || rawTexts.join(' ').trim();
+  const langInfo = detectTextLanguage(joined);
+  const codeMatch = detectedCode
+    ? SUPPORTED_CAPTION_LANGUAGES.find(
+        (l) => l.code.toLowerCase() === detectedCode?.toLowerCase()
+      )
+    : undefined;
+  const resolvedDirection =
+    langInfo.direction === 'rtl'
+      ? 'rtl'
+      : codeMatch?.direction === 'rtl'
+      ? 'rtl'
+      : langInfo.direction;
+
+  return {
+    cues: gaplessCues,
+    text: joined,
+    detectedLanguage:
+      gaplessCues.length === 0
+        ? 'No Speech Detected'
+        : task === 'translate'
+        ? 'English (Whisper)'
+        : codeMatch?.name ?? langInfo.languageName,
+    script: gaplessCues.length === 0 ? 'None' : langInfo.script,
+    direction: resolvedDirection,
+  };
 }
 
 export function preloadOfflineWhisper(

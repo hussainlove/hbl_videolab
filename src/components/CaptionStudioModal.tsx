@@ -42,6 +42,7 @@ import {
   ensureScriptFontLoaded,
   SUPPORTED_CAPTION_LANGUAGES,
 } from '../utils/languageSupport';
+import { safeParseJsonText } from '../utils/safeJson';
 import { clamp, formatShortTime } from '../utils/time';
 
 interface CaptionStudioModalProps {
@@ -53,6 +54,7 @@ interface CaptionStudioModalProps {
   onSeek?: (time: number) => void;
   onUpdateCaptionText?: (clipId: string, text: string) => void;
   onDeleteCaptionCue?: (clipId: string) => void;
+  onRemoveCaptionGaps?: () => void;
   customFonts: CustomFont[];
   downloadedEffectKeys?: string[];
   onDownloadEffectItem?: (key: string, label: string) => Promise<void>;
@@ -75,6 +77,9 @@ interface CaptionStudioModalProps {
   autoCaptionStatus: {
     kind: 'info' | 'success' | 'error';
     message: string;
+    progressPercent?: number;
+    completedChunks?: number;
+    totalChunks?: number;
     detectedLanguage?: string;
     script?: string;
     direction?: 'ltr' | 'rtl';
@@ -215,6 +220,7 @@ export function CaptionStudioModal({
   onSeek,
   onUpdateCaptionText,
   onDeleteCaptionCue,
+  onRemoveCaptionGaps,
   customFonts,
   downloadedEffectKeys = [],
   onDownloadEffectItem,
@@ -433,12 +439,12 @@ export function CaptionStudioModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5"
+      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-2.5 sm:p-5"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-4xl max-h-[90vh] bg-[#0F131C] border border-white/[0.12] rounded-xl shadow-[0_24px_80px_rgba(0,0,0,0.8)] flex flex-col overflow-hidden">
+      <div className="w-full max-w-4xl max-h-[92dvh] bg-[#0F131C] border border-white/[0.12] rounded-xl shadow-[0_24px_80px_rgba(0,0,0,0.8)] flex flex-col overflow-hidden">
         {/* Header */}
         <div className="px-4 sm:px-5 py-3.5 border-b border-white/[0.08] bg-[#0B0E16] flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-3 min-w-0">
@@ -450,7 +456,7 @@ export function CaptionStudioModal({
                 Advanced Captions Studio
               </h2>
               <p className="text-[11px] text-slate-400 truncate">
-                AI &amp; Offline Whisper speech detection, multi-language RTL/LTR, presets, typography &amp; SRT/VTT tools
+                Fast HD voice sync, Whisper Base offline mode, multi-language RTL/LTR, presets &amp; SRT/VTT tools
               </p>
             </div>
           </div>
@@ -616,12 +622,27 @@ export function CaptionStudioModal({
                   <Captions className="w-3.5 h-3.5 text-sky-400" />
                   <span>Generated Captions ({captionClips.length}) — Click &amp; Rewrite</span>
                 </span>
-                <div className="w-full sm:w-52">
-                  <CaptionSearchInput
-                    value={cueSearch}
-                    onChange={setCueSearch}
-                    placeholder="Search caption cues..."
-                  />
+                <div className="flex items-center gap-2 w-full sm:w-auto">
+                  {captionClips.length >= 2 && onRemoveCaptionGaps && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onRemoveCaptionGaps();
+                        setLocalNotice('Removed gaps between all captions.');
+                      }}
+                      title="Remove blank gaps between consecutive caption clips"
+                      className="glow-btn px-2.5 py-1 rounded-md bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/35 text-[11px] font-medium text-sky-200 whitespace-nowrap shrink-0"
+                    >
+                      Remove Gaps
+                    </button>
+                  )}
+                  <div className="flex-1 sm:w-52">
+                    <CaptionSearchInput
+                      value={cueSearch}
+                      onChange={setCueSearch}
+                      placeholder="Search caption cues..."
+                    />
+                  </div>
                 </div>
               </div>
               <div className="max-h-40 overflow-y-auto studio-scroll pr-1 space-y-1.5">
@@ -773,7 +794,15 @@ export function CaptionStudioModal({
                     ) : (
                       <Sparkles className="w-3.5 h-3.5 shrink-0" />
                     )}
-                    <span>{isAutoCaptionLoading ? 'Detecting...' : 'Auto-Detect Captions'}</span>
+                    <span>
+                      {isAutoCaptionLoading
+                        ? `Transcribing${
+                            typeof autoCaptionStatus?.progressPercent === 'number'
+                              ? ` (${autoCaptionStatus.progressPercent}%)`
+                              : '...'
+                          }`
+                        : 'Auto-Detect Captions (Fast AI)'}
+                    </span>
                   </button>
 
                   <button
@@ -783,23 +812,24 @@ export function CaptionStudioModal({
                     className="glow-btn py-2 px-3 rounded-lg bg-[#121722] hover:bg-[#1B2232] border border-sky-400/35 text-xs font-medium text-sky-200 flex items-center justify-center gap-1.5 disabled:opacity-45"
                   >
                     <Captions className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-                    <span>Offline Whisper AI</span>
+                    <span>Offline Whisper Base</span>
                   </button>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <button
                     type="button"
-                    disabled={isAutoCaptionLoading}
+                    disabled={isAutoCaptionLoading || !captionScript.trim()}
+                    title={
+                      captionScript.trim()
+                        ? 'Align pasted script lines with spoken voice pauses'
+                        : 'Paste dialogue in Script box below to sync with audio'
+                    }
                     onClick={() => void onOfflineSyncAudioCaptions(captionScript, wordsPerCue)}
-                    className="glow-btn py-1.5 px-3 rounded-lg bg-[#121722] hover:bg-[#1B2232] border border-emerald-400/30 text-[11px] font-medium text-emerald-200 flex items-center justify-center gap-1.5 disabled:opacity-45"
+                    className="glow-btn py-1.5 px-3 rounded-lg bg-[#121722] hover:bg-[#1B2232] border border-emerald-400/30 text-[11px] font-medium text-emerald-200 flex items-center justify-center gap-1.5 disabled:opacity-40"
                   >
                     <Captions className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                    <span>
-                      {captionScript.trim()
-                        ? 'Sync Script to Audio (Offline)'
-                        : 'Sync Audio Timing (Offline)'}
-                    </span>
+                    <span>Sync Script to Voice (Offline)</span>
                   </button>
 
                   {captionCount > 0 && (
@@ -807,7 +837,7 @@ export function CaptionStudioModal({
                       type="button"
                       disabled={isAutoCaptionLoading}
                       onClick={() => void onTranslateCaptions(effectiveLanguage)}
-                      className="glow-btn py-1.5 px-3 rounded-lg bg-[#121722] hover:bg-[#1B2232] border border-white/[0.1] text-[11px] font-medium text-slate-200 flex items-center justify-center gap-1.5 disabled:opacity-45"
+                      className="glow-btn py-1.5 px-3 rounded-lg bg-[#121722] hover:bg-[#1B212F] border border-white/[0.1] text-[11px] font-medium text-slate-200 flex items-center justify-center gap-1.5 disabled:opacity-45"
                     >
                       <Languages className="w-3.5 h-3.5 text-sky-400 shrink-0" />
                       <span>
@@ -829,8 +859,31 @@ export function CaptionStudioModal({
                         : 'bg-sky-500/10 border-sky-400/30 text-sky-200'
                     }`}
                   >
-                    <div className="min-w-0 space-y-0.5">
-                      <div className="font-medium break-words">{autoCaptionStatus.message}</div>
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="font-medium break-words">{autoCaptionStatus.message}</div>
+                        {isAutoCaptionLoading && typeof autoCaptionStatus.progressPercent === 'number' && (
+                          <span className="text-[10px] font-mono tabular-nums shrink-0 opacity-90">
+                            {autoCaptionStatus.progressPercent}%
+                          </span>
+                        )}
+                      </div>
+                      {isAutoCaptionLoading && (
+                        <div className="w-full h-1.5 rounded-full bg-white/[0.08] overflow-hidden">
+                          <div
+                            className={`h-full bg-gradient-to-r from-cyan-400 via-sky-400 to-indigo-400 transition-all duration-300 ${
+                              typeof autoCaptionStatus.progressPercent === 'number' ? '' : 'animate-pulse'
+                            }`}
+                            style={{
+                              width: `${
+                                typeof autoCaptionStatus.progressPercent === 'number'
+                                  ? Math.max(4, Math.min(100, autoCaptionStatus.progressPercent))
+                                  : 45
+                              }%`,
+                            }}
+                          />
+                        </div>
+                      )}
                       {autoCaptionStatus.detectedLanguage && (
                         <div className="text-[10px] font-mono opacity-85">
                           {autoCaptionStatus.detectedLanguage}
@@ -841,13 +894,15 @@ export function CaptionStudioModal({
                         </div>
                       )}
                     </div>
-                    <button
-                      type="button"
-                      onClick={onDismissAutoCaptionStatus}
-                      className="opacity-75 hover:opacity-100 shrink-0"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
+                    {!isAutoCaptionLoading && (
+                      <button
+                        type="button"
+                        onClick={onDismissAutoCaptionStatus}
+                        className="opacity-75 hover:opacity-100 shrink-0"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                   </div>
                 )}
 
@@ -972,12 +1027,12 @@ export function CaptionStudioModal({
                     <input
                       type="number"
                       min={0.2}
-                      max={3600}
+                      max={86400}
                       step={0.1}
                       value={singleCueDuration}
                       onChange={(e) => {
                         const n = parseFloat(e.target.value);
-                        if (Number.isFinite(n)) setSingleCueDuration(clamp(n, 0.2, 3600));
+                        if (Number.isFinite(n)) setSingleCueDuration(clamp(n, 0.2, 86400));
                       }}
                       title="Manual cue duration in seconds"
                       className="w-16 px-2 py-1.5 text-xs font-mono text-right text-slate-100 bg-[#07090F] border border-white/[0.1] rounded-lg"
@@ -1200,19 +1255,20 @@ export function CaptionStudioModal({
                       onChange={async (e) => {
                         const file = e.target.files?.[0];
                         if (!file) return;
-                        try {
-                          const parsed = JSON.parse(await file.text()) as {
-                            config?: Partial<TextConfig>;
-                          };
-                          if (parsed?.config && typeof parsed.config === 'object') {
-                            onChangeDefaultCaptionConfig({
-                              ...parsed.config,
-                              isCaption: true,
-                            });
-                            setLocalNotice(`Loaded preset from ${file.name}`);
-                          }
-                        } catch {
-                          setLocalNotice('Invalid caption preset JSON file.');
+                        const rawPresetText = await file.text();
+                        const parsedRes = safeParseJsonText<{
+                          config?: Partial<TextConfig>;
+                        }>(rawPresetText, { fallbackMessage: 'Invalid caption preset JSON file.' });
+                        if (parsedRes.ok && parsedRes.data?.config && typeof parsedRes.data.config === 'object') {
+                          onChangeDefaultCaptionConfig({
+                            ...parsedRes.data.config,
+                            isCaption: true,
+                          });
+                          setLocalNotice(`Loaded preset from ${file.name}`);
+                        } else {
+                          setLocalNotice(
+                            !parsedRes.ok ? parsedRes.error : 'Invalid caption preset JSON file.'
+                          );
                         }
                         e.target.value = '';
                       }}

@@ -7,6 +7,7 @@ import {
   TrackSettingsMap,
 } from '../types/editor';
 import { createSampleAmbientTrack } from './audioSynth';
+import { safeParseJsonText, safeReadResponseJson } from './safeJson';
 import { uid } from './time';
 
 export interface PersistedProjectState {
@@ -22,6 +23,7 @@ export interface PersistedProjectState {
   previewScale?: 'auto' | 'half';
   trackSettings?: TrackSettingsMap;
   extraTrackIds?: string[];
+  trackOrder?: string[];
 }
 
 export interface StoredProjectRecord extends PersistedProjectState {
@@ -120,6 +122,7 @@ interface LinkedFolderLocalSnapshot {
   assets: Array<Pick<MediaAsset, 'id' | 'name' | 'type' | 'duration' | 'width' | 'height'>>;
   trackSettings?: TrackSettingsMap;
   extraTrackIds?: string[];
+  trackOrder?: string[];
   updatedAt: number;
   lastAutoSavedAt?: number | null;
 }
@@ -128,6 +131,12 @@ const PROJECT_FOLDER_LINKS_LS_KEY = 'hbl.projectFolderLinks.v1';
 const FOLDER_PATH_INDEX_LS_KEY = 'hbl.folderPathIndex.v1';
 const LAST_LINKED_FOLDER_LS_KEY = 'hbl.lastLinkedFolderPath.v1';
 const LINKED_FOLDER_PROJECT_PREFIX = 'hbl.linkedFolderProject.v1::';
+const PROJECT_MIRROR_INDEX_LS_KEY = 'hbl.projectMirrorIndex.v1';
+const PROJECT_MIRROR_PREFIX = 'hbl.projectMirror.v1::';
+const EXPLICITLY_DELETED_IDS_LS_KEY = 'hbl.explicitlyDeletedProjectIds.v1';
+const OPFS_BACKUP_DIR_NAME = 'HBL-Projects-Backup';
+const OPFS_MEDIA_DIR_NAME = '_media';
+const OPFS_SNAPSHOTS_DIR_NAME = '_snapshots';
 
 export function normalizeFolderPath(
   rawPath: string | null | undefined,
@@ -160,6 +169,142 @@ function writeLocalStorageJson(key: string, value: unknown): boolean {
   } catch {
     return false;
   }
+}
+
+function getExplicitlyDeletedProjectIds(): Set<string> {
+  const raw = readLocalStorageJson<string[]>(EXPLICITLY_DELETED_IDS_LS_KEY, []);
+  return new Set(Array.isArray(raw) ? raw.filter((id) => typeof id === 'string' && id.trim()) : []);
+}
+
+function markProjectExplicitlyDeleted(projectId: string): void {
+  if (!projectId) return;
+  const set = getExplicitlyDeletedProjectIds();
+  set.add(projectId);
+  writeLocalStorageJson(EXPLICITLY_DELETED_IDS_LS_KEY, Array.from(set));
+}
+
+function unmarkProjectExplicitlyDeleted(projectId: string): void {
+  if (!projectId) return;
+  const set = getExplicitlyDeletedProjectIds();
+  if (set.delete(projectId)) {
+    writeLocalStorageJson(EXPLICITLY_DELETED_IDS_LS_KEY, Array.from(set));
+  }
+}
+
+function sanitizeMirrorProject(record: StoredProjectRecord, includeThumb = true): StoredProjectRecord {
+  return {
+    ...record,
+    thumbnailDataUrl: includeThumb ? record.thumbnailDataUrl : undefined,
+    assets: (record.assets ?? []).map((a) => ({
+      ...a,
+      // Keep non-blob static/data URLs; strip ephemeral blob: URLs to save space (blobs live in IndexedDB/OPFS/Server)
+      url: typeof a.url === 'string' && a.url.startsWith('blob:') ? `blob:stored-${a.id}` : a.url,
+      thumbnailUrl:
+        typeof a.thumbnailUrl === 'string' && a.thumbnailUrl.startsWith('blob:')
+          ? undefined
+          : includeThumb
+          ? a.thumbnailUrl
+          : undefined,
+    })),
+  };
+}
+
+export function mirrorProjectRecordToLocalStorage(record: StoredProjectRecord): void {
+  if (typeof localStorage === 'undefined' || !record?.id) return;
+  const index = readLocalStorageJson<string[]>(PROJECT_MIRROR_INDEX_LS_KEY, []);
+  const nextIndex = Array.isArray(index) ? [...index] : [];
+  if (!nextIndex.includes(record.id)) {
+    nextIndex.push(record.id);
+    writeLocalStorageJson(PROJECT_MIRROR_INDEX_LS_KEY, nextIndex);
+  }
+
+  const key = `${PROJECT_MIRROR_PREFIX}${record.id}`;
+  const fullMirror = sanitizeMirrorProject(record, true);
+  if (writeLocalStorageJson(key, fullMirror)) return;
+
+  // Compact mirror without embedded thumbnail dataUrl if approaching 5MB localStorage limit
+  const noThumbMirror = sanitizeMirrorProject(record, false);
+  writeLocalStorageJson(key, noThumbMirror);
+}
+
+function normalizeCandidateProjectRecord(raw: unknown): StoredProjectRecord | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Partial<StoredProjectRecord> & { id?: unknown; projectId?: unknown };
+  const resolvedId =
+    typeof r.id === 'string' && r.id.trim()
+      ? r.id.trim()
+      : typeof r.projectId === 'string' && r.projectId.trim()
+      ? r.projectId.trim()
+      : '';
+  if (!resolvedId) return null;
+  const now = Date.now();
+  return {
+    id: resolvedId,
+    projectName:
+      typeof r.projectName === 'string' && r.projectName.trim()
+        ? r.projectName.trim()
+        : 'Untitled Sequence',
+    aspectRatio:
+      r.aspectRatio === '9:16' || r.aspectRatio === '1:1' || r.aspectRatio === '4:5'
+        ? r.aspectRatio
+        : '16:9',
+    fps: r.fps === 24 || r.fps === 60 ? r.fps : 30,
+    currentTime: Number.isFinite(r.currentTime) ? Number(r.currentTime) : 0,
+    assets: Array.isArray(r.assets) ? (r.assets as MediaAsset[]) : [],
+    clips: Array.isArray(r.clips) ? (r.clips as TimelineClip[]) : [],
+    timelineZoom: typeof r.timelineZoom === 'number' ? r.timelineZoom : 68,
+    snapEnabled: typeof r.snapEnabled === 'boolean' ? r.snapEnabled : true,
+    selectedClipIds: Array.isArray(r.selectedClipIds) ? r.selectedClipIds : [],
+    previewScale: r.previewScale === 'half' ? 'half' : 'auto',
+    trackSettings: r.trackSettings,
+    extraTrackIds: Array.isArray(r.extraTrackIds) ? r.extraTrackIds : undefined,
+    trackOrder: Array.isArray(r.trackOrder) ? r.trackOrder : undefined,
+    thumbnailDataUrl: typeof r.thumbnailDataUrl === 'string' ? r.thumbnailDataUrl : undefined,
+    createdAt: Number.isFinite(r.createdAt) ? Number(r.createdAt) : now,
+    updatedAt: Number.isFinite(r.updatedAt) ? Number(r.updatedAt) : now,
+    hasSavedOnce: typeof r.hasSavedOnce === 'boolean' ? r.hasSavedOnce : undefined,
+    savedFileName: typeof r.savedFileName === 'string' ? r.savedFileName : r.savedFileName === null ? null : undefined,
+    savedFolderPath:
+      typeof r.savedFolderPath === 'string'
+        ? r.savedFolderPath
+        : r.savedFolderPath === null
+        ? null
+        : undefined,
+    lastAutoSavedAt: typeof r.lastAutoSavedAt === 'number' ? r.lastAutoSavedAt : null,
+  };
+}
+
+function readAllLocalStorageBackupProjects(): StoredProjectRecord[] {
+  if (typeof localStorage === 'undefined') return [];
+  const byId = new Map<string, StoredProjectRecord>();
+  const consider = (raw: unknown) => {
+    const normalized = normalizeCandidateProjectRecord(raw);
+    if (!normalized) return;
+    const prev = byId.get(normalized.id);
+    if (!prev || normalized.updatedAt > prev.updatedAt || normalized.clips.length > prev.clips.length) {
+      byId.set(normalized.id, normalized);
+    }
+  };
+
+  try {
+    const mirrorIndex = readLocalStorageJson<string[]>(PROJECT_MIRROR_INDEX_LS_KEY, []);
+    for (const id of mirrorIndex) {
+      if (typeof id !== 'string') continue;
+      consider(readLocalStorageJson<unknown>(`${PROJECT_MIRROR_PREFIX}${id}`, null));
+    }
+
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (!key) continue;
+      if (key.startsWith(PROJECT_MIRROR_PREFIX) || key.startsWith(LINKED_FOLDER_PROJECT_PREFIX)) {
+        consider(readLocalStorageJson<unknown>(key, null));
+      }
+    }
+  } catch {
+    // ignore localStorage enumeration errors
+  }
+
+  return Array.from(byId.values());
 }
 
 export function getAllProjectFolderLinksFromLocalStorage(): Record<string, ProjectFolderLinkEntry> {
@@ -214,6 +359,7 @@ function writeLinkedFolderSnapshotToLocalStorage(
     })),
     trackSettings: record.trackSettings,
     extraTrackIds: record.extraTrackIds,
+    trackOrder: record.trackOrder,
     updatedAt: record.updatedAt,
     lastAutoSavedAt: record.lastAutoSavedAt ?? null,
   };
@@ -296,6 +442,7 @@ export function linkProjectFolderInLocalStorage(
   }
 
   writeLinkedFolderSnapshotToLocalStorage(record, cleanFolder, cleanFile, storageKey);
+  mirrorProjectRecordToLocalStorage(record);
   return entry;
 }
 
@@ -306,7 +453,10 @@ export function syncLinkedFolderLocalStorage(
   if (!record?.id) return;
   const existing = getProjectFolderLinkFromLocalStorage(record.id);
   const folderPath = record.savedFolderPath || existing?.folderPath;
-  if (!folderPath) return;
+  if (!folderPath) {
+    mirrorProjectRecordToLocalStorage(record);
+    return;
+  }
 
   const fileName =
     record.savedFileName ||
@@ -347,12 +497,8 @@ export function unlinkProjectFolderFromLocalStorage(projectId: string): void {
   if (indexChanged) {
     writeLocalStorageJson(FOLDER_PATH_INDEX_LS_KEY, folderIndex);
   }
-
-  try {
-    localStorage.removeItem(`${LINKED_FOLDER_PROJECT_PREFIX}${projectId}`);
-  } catch {
-    // ignore
-  }
+  // Intentionally keep hbl.linkedFolderProject.v1::* and hbl.projectMirror.v1::* snapshots intact
+  // so projects never vanish permanently from backup storage.
 }
 
 export function exportProjectJsonDownload(jsonContent: string, fileName: string): void {
@@ -505,6 +651,17 @@ export async function getMediaBlobsByIds(assetIds: string[]): Promise<Map<string
   return result;
 }
 
+export async function recoverAssetBlobFromStorage(assetId: string): Promise<Blob | null> {
+  if (!assetId) return null;
+  const fromDb = (await getMediaBlobsByIds([assetId])).get(assetId);
+  if (fromDb && fromDb.size > 0) return fromDb;
+  const fromOpfs = await readMediaBlobFromOpfsBackup(assetId);
+  if (fromOpfs && fromOpfs.size > 0) return fromOpfs;
+  const fromServer = await fetchMediaBlobFromServerBackup(assetId);
+  if (fromServer && fromServer.size > 0) return fromServer;
+  return null;
+}
+
 function blobToDataUrl(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -523,7 +680,7 @@ async function dataUrlToBlob(dataUrl: string): Promise<Blob | null> {
   }
 }
 
-const MAX_EMBED_BLOB_BYTES = 18 * 1024 * 1024;
+const MAX_EMBED_BLOB_BYTES = 120 * 1024 * 1024;
 
 export async function serializeProjectFileJson(
   state: PersistedProjectState,
@@ -535,6 +692,17 @@ export async function serializeProjectFileJson(
 
   if (missingBlobAssetIds.length > 0) {
     const blobs = await getMediaBlobsByIds(missingBlobAssetIds);
+    // Also check OPFS & Server backup for any missing blobs so exported JSON stays portable
+    for (const id of missingBlobAssetIds) {
+      if (!blobs.has(id)) {
+        const recovered =
+          (await readMediaBlobFromOpfsBackup(id)) ??
+          (await fetchMediaBlobFromServerBackup(id));
+        if (recovered) {
+          blobs.set(id, recovered);
+        }
+      }
+    }
     for (const [id, blob] of blobs.entries()) {
       if (blob.size <= MAX_EMBED_BLOB_BYTES) {
         try {
@@ -570,21 +738,59 @@ export async function serializeProjectFileJson(
       aspectRatio: state.aspectRatio,
       fps: state.fps,
       currentTime: state.currentTime,
+      timelineZoom: state.timelineZoom ?? 68,
+      snapEnabled: state.snapEnabled ?? true,
       assets: serializableAssets,
       clips: state.clips,
       trackSettings: state.trackSettings ?? DEFAULT_TRACK_SETTINGS,
+      extraTrackIds: state.extraTrackIds,
+      trackOrder: state.trackOrder,
     },
     null,
     2
   );
 }
 
+export async function downloadProjectRecordAsJson(
+  record: StoredProjectRecord
+): Promise<string> {
+  const cache = new Map<string, string>();
+  const json = await serializeProjectFileJson(record, cache);
+  const rawName =
+    record.savedFileName?.trim() ||
+    `${(record.projectName || 'framecut-project')
+      .trim()
+      .replace(/[^a-zA-Z0-9._-]+/g, '-')
+      .replace(/^-+|-+$/g, '') || 'framecut-project'}.framecut.json`;
+  const finalName = rawName.toLowerCase().endsWith('.json')
+    ? rawName
+    : `${rawName}.framecut.json`;
+  exportProjectJsonDownload(json, finalName);
+  return finalName;
+}
+
 let activeFileWriteQueue: Promise<boolean> = Promise.resolve(true);
+
+function isValidSerializedProjectJson(jsonContent: string): boolean {
+  if (!jsonContent || typeof jsonContent !== 'string' || jsonContent.trim().length < 2) {
+    return false;
+  }
+  const parsed = safeParseJsonText<{ app?: string; clips?: unknown; project?: { clips?: unknown } }>(
+    jsonContent
+  );
+  if (!parsed.ok || !parsed.data || typeof parsed.data !== 'object') {
+    return false;
+  }
+  return Array.isArray(parsed.data.clips) || Array.isArray(parsed.data.project?.clips);
+}
 
 export function writeProjectToHandle(
   handle: SaveFileHandleLike,
   jsonContent: string
 ): Promise<boolean> {
+  if (!isValidSerializedProjectJson(jsonContent)) {
+    return Promise.resolve(false);
+  }
   activeFileWriteQueue = activeFileWriteQueue
     .catch(() => false)
     .then(async () => {
@@ -600,8 +806,399 @@ export function writeProjectToHandle(
   return activeFileWriteQueue;
 }
 
+export async function writeProjectBackupToDirectory(
+  dirHandle: SaveDirectoryHandleLike,
+  fileName: string,
+  jsonContent: string
+): Promise<void> {
+  if (!dirHandle || !isValidSerializedProjectJson(jsonContent) || !dirHandle.getDirectoryHandle) {
+    return;
+  }
+  try {
+    const backupsDir = await dirHandle.getDirectoryHandle('backups', { create: true });
+    const backupFileName = fileName.toLowerCase().endsWith('.json')
+      ? fileName
+      : `${fileName}.framecut.json`;
+    const backupHandle = await backupsDir.getFileHandle(backupFileName, { create: true });
+    await writeProjectToHandle(backupHandle, jsonContent);
+  } catch {
+    // Best-effort secondary backup inside linked folder
+  }
+}
+
+// ---- Browser OPFS (Origin Private File System) Non-Destructive Backup Folder ----
+async function getOpfsBackupDir(): Promise<FileSystemDirectoryHandle | null> {
+  try {
+    if (typeof navigator === 'undefined' || !navigator.storage?.getDirectory) return null;
+    const root = await navigator.storage.getDirectory();
+    return await root.getDirectoryHandle(OPFS_BACKUP_DIR_NAME, { create: true });
+  } catch {
+    return null;
+  }
+}
+
+async function writeProjectToOpfsBackup(record: StoredProjectRecord): Promise<void> {
+  try {
+    const backupDir = await getOpfsBackupDir();
+    if (!backupDir) return;
+
+    const clean = sanitizeMirrorProject(record, true);
+    const json = JSON.stringify(
+      {
+        app: 'Framecut',
+        version: 1,
+        backedUpAt: Date.now(),
+        savedAt: new Date().toISOString(),
+        id: clean.id,
+        projectName: clean.projectName,
+        aspectRatio: clean.aspectRatio,
+        fps: clean.fps,
+        currentTime: clean.currentTime,
+        timelineZoom: clean.timelineZoom,
+        snapEnabled: clean.snapEnabled,
+        assets: clean.assets,
+        clips: clean.clips,
+        trackSettings: clean.trackSettings,
+        extraTrackIds: clean.extraTrackIds,
+        trackOrder: clean.trackOrder,
+        project: clean,
+      },
+      null,
+      2
+    );
+    const safeId = clean.id.replace(/[^a-zA-Z0-9._-]+/g, '-');
+    const fileHandle = await backupDir.getFileHandle(`${safeId}.framecut.json`, { create: true });
+
+    // Preserve a non-empty snapshot in OPFS _snapshots if incoming timeline became empty
+    if (clean.clips.length === 0 && clean.assets.length === 0) {
+      try {
+        const existingFile = await fileHandle.getFile();
+        if (existingFile.size > 0) {
+          const prevText = await existingFile.text();
+          const prevParsed = safeParseJsonText<{ project?: StoredProjectRecord }>(prevText);
+          const prevProj = prevParsed.ok ? prevParsed.data?.project : null;
+          if (prevProj && (prevProj.clips?.length > 0 || prevProj.assets?.length > 0)) {
+            const snapDir = await backupDir.getDirectoryHandle(OPFS_SNAPSHOTS_DIR_NAME, { create: true });
+            const snapHandle = await snapDir.getFileHandle(
+              `${safeId}__pre-clear-${Date.now()}.framecut.json`,
+              { create: true }
+            );
+            const snapWritable = await snapHandle.createWritable();
+            await snapWritable.write(prevText);
+            await snapWritable.close();
+          }
+        }
+      } catch {
+        // ignore snapshot check failure
+      }
+    }
+
+    const writable = await fileHandle.createWritable();
+    await writable.write(json);
+    await writable.close();
+
+    // Also save under the clean human-readable filename inside OPFS Backup Folder
+    const rawNamed =
+      clean.savedFileName?.trim() ||
+      `${(clean.projectName || 'framecut-project').replace(/[^a-zA-Z0-9._-]+/g, '-') || 'framecut-project'}.framecut.json`;
+    const cleanFileName = rawNamed.toLowerCase().endsWith('.json') ? rawNamed : `${rawNamed}.framecut.json`;
+    if (cleanFileName !== `${safeId}.framecut.json`) {
+      try {
+        const namedHandle = await backupDir.getFileHandle(cleanFileName, { create: true });
+        const namedWritable = await namedHandle.createWritable();
+        await namedWritable.write(json);
+        await namedWritable.close();
+      } catch {
+        // optional clean-named mirror
+      }
+    }
+  } catch {
+    // OPFS unavailable in current context
+  }
+}
+
+async function readAllOpfsBackupProjects(): Promise<StoredProjectRecord[]> {
+  try {
+    const backupDir = await getOpfsBackupDir();
+    if (!backupDir) return [];
+    const iterable = backupDir as FileSystemDirectoryHandle & {
+      entries?: () => AsyncIterableIterator<[string, FileSystemHandle]>;
+    };
+    if (typeof iterable.entries !== 'function') return [];
+    const results: StoredProjectRecord[] = [];
+    for await (const [name, handle] of iterable.entries()) {
+      const lower = name.toLowerCase();
+      if (handle.kind !== 'file' || (!lower.endsWith('.framecut.json') && (!lower.endsWith('.json') || lower.endsWith('.meta.json')))) continue;
+      try {
+        const file = await (handle as FileSystemFileHandle).getFile();
+        const text = await file.text();
+        const parsed = safeParseJsonText<{ project?: unknown } | Record<string, unknown>>(text);
+        if (!parsed.ok || !parsed.data || typeof parsed.data !== 'object') continue;
+        const candidate =
+          'project' in parsed.data && parsed.data.project ? parsed.data.project : parsed.data;
+        const normalized = normalizeCandidateProjectRecord(candidate);
+        if (normalized) results.push(normalized);
+      } catch {
+        // skip unreadable OPFS file
+      }
+    }
+    return results;
+  } catch {
+    return [];
+  }
+}
+
+async function writeMediaBlobToOpfsBackup(assetId: string, blob: Blob, name: string): Promise<void> {
+  try {
+    const backupDir = await getOpfsBackupDir();
+    if (!backupDir) return;
+    const mediaDir = await backupDir.getDirectoryHandle(OPFS_MEDIA_DIR_NAME, { create: true });
+    const safeId = assetId.replace(/[^a-zA-Z0-9._-]+/g, '-');
+    // Skip re-writing if already stored
+    try {
+      const existing = await mediaDir.getFileHandle(`${safeId}.bin`);
+      const existingFile = await existing.getFile();
+      if (existingFile.size === blob.size) return;
+    } catch {
+      // does not exist yet
+    }
+    const fh = await mediaDir.getFileHandle(`${safeId}.bin`, { create: true });
+    const writable = await fh.createWritable();
+    await writable.write(blob);
+    await writable.close();
+
+    const metaFh = await mediaDir.getFileHandle(`${safeId}.meta.json`, { create: true });
+    const metaWritable = await metaFh.createWritable();
+    await metaWritable.write(JSON.stringify({ id: assetId, name, type: blob.type || 'application/octet-stream' }));
+    await metaWritable.close();
+  } catch {
+    // ignore OPFS media backup failure
+  }
+}
+
+async function readMediaBlobFromOpfsBackup(assetId: string): Promise<Blob | null> {
+  try {
+    const backupDir = await getOpfsBackupDir();
+    if (!backupDir) return null;
+    const mediaDir = await backupDir.getDirectoryHandle(OPFS_MEDIA_DIR_NAME, { create: false });
+    const safeId = assetId.replace(/[^a-zA-Z0-9._-]+/g, '-');
+    const fh = await mediaDir.getFileHandle(`${safeId}.bin`, { create: false });
+    const file = await fh.getFile();
+    let mimeType = file.type;
+    try {
+      const metaFh = await mediaDir.getFileHandle(`${safeId}.meta.json`, { create: false });
+      const metaFile = await metaFh.getFile();
+      const meta = JSON.parse(await metaFile.text()) as { type?: string };
+      if (meta.type) mimeType = meta.type;
+    } catch {
+      // ignore missing meta
+    }
+    return mimeType ? new Blob([file], { type: mimeType }) : file;
+  } catch {
+    return null;
+  }
+}
+
+const uploadedMediaBackupIds = new Set<string>();
+
+async function uploadMediaBlobToServerBackup(assetId: string, blob: Blob, name: string): Promise<void> {
+  if (typeof fetch !== 'function' || !assetId || blob.size <= 0) return;
+  if (uploadedMediaBackupIds.has(assetId)) return;
+  if (blob.size > 240 * 1024 * 1024) return;
+  uploadedMediaBackupIds.add(assetId);
+  const mimeType = blob.type || 'application/octet-stream';
+  const encodedName = encodeURIComponent(name || assetId);
+  const CHUNK_THRESHOLD = 8 * 1024 * 1024;
+  const CHUNK_SIZE = 4 * 1024 * 1024;
+
+  try {
+    if (blob.size <= CHUNK_THRESHOLD) {
+      const res = await fetch(`/api/projects/media/${encodeURIComponent(assetId)}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'x-asset-type': mimeType,
+          'x-asset-name': encodedName,
+        },
+        body: blob,
+      });
+      if (!res.ok || (res.headers.get('content-type') || '').toLowerCase().includes('text/html')) {
+        uploadedMediaBackupIds.delete(assetId);
+      }
+      return;
+    }
+
+    const totalChunks = Math.ceil(blob.size / CHUNK_SIZE);
+    for (let idx = 0; idx < totalChunks; idx++) {
+      const slice = blob.slice(idx * CHUNK_SIZE, Math.min(blob.size, (idx + 1) * CHUNK_SIZE));
+      const chunkRes = await fetch(
+        `/api/projects/media/${encodeURIComponent(assetId)}/chunk`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/octet-stream',
+            'x-chunk-index': String(idx),
+            'x-total-chunks': String(totalChunks),
+          },
+          body: slice,
+        }
+      );
+      if (
+        !chunkRes.ok ||
+        (chunkRes.headers.get('content-type') || '').toLowerCase().includes('text/html')
+      ) {
+        uploadedMediaBackupIds.delete(assetId);
+        return;
+      }
+    }
+
+    const finRes = await fetch(
+      `/api/projects/media/${encodeURIComponent(assetId)}/finalize`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: name || assetId,
+          type: mimeType,
+          totalSize: blob.size,
+        }),
+      }
+    );
+    if (!finRes.ok || (finRes.headers.get('content-type') || '').toLowerCase().includes('text/html')) {
+      uploadedMediaBackupIds.delete(assetId);
+    }
+  } catch {
+    uploadedMediaBackupIds.delete(assetId);
+  }
+}
+
+async function fetchMediaBlobFromServerBackup(assetId: string): Promise<Blob | null> {
+  if (typeof fetch !== 'function' || !assetId) return null;
+  try {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 3500);
+    try {
+      const res = await fetch(`/api/projects/media/${encodeURIComponent(assetId)}`, {
+        signal: controller.signal,
+      });
+      if (!res.ok) return null;
+      return await res.blob();
+    } finally {
+      window.clearTimeout(timer);
+    }
+  } catch {
+    return null;
+  }
+}
+
+const serverBackupTimerByProject = new Map<string, number>();
+
+async function postProjectToServerBackup(
+  record: StoredProjectRecord,
+  opts?: { allowEmptyOverwrite?: boolean; keepalive?: boolean }
+): Promise<void> {
+  if (typeof fetch !== 'function' || !record?.id) return;
+  const payload = JSON.stringify({
+    project: sanitizeMirrorProject(record, true),
+    folderPath: record.savedFolderPath || getLastLinkedFolderPathFromLocalStorage() || 'HBL-Projects',
+    fileName: record.savedFileName ?? undefined,
+    allowEmptyOverwrite: Boolean(opts?.allowEmptyOverwrite),
+  });
+  try {
+    await fetch('/api/projects/backup', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: payload,
+      keepalive: Boolean(opts?.keepalive),
+    });
+  } catch {
+    // Offline or server unavailable; localStorage + OPFS still keep backup safe
+  }
+}
+
+async function fetchServerBackupProjects(): Promise<StoredProjectRecord[]> {
+  if (typeof fetch !== 'function') return [];
+  try {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 2200);
+    try {
+      const res = await fetch('/api/projects/backups', { signal: controller.signal });
+      const parsed = await safeReadResponseJson<{ projects?: unknown[] }>(res, 'Server backup list');
+      if (!parsed.ok || !Array.isArray(parsed.data?.projects)) return [];
+      return parsed.data.projects
+        .map((item) => normalizeCandidateProjectRecord(item))
+        .filter((p): p is StoredProjectRecord => Boolean(p));
+    } finally {
+      window.clearTimeout(timer);
+    }
+  } catch {
+    return [];
+  }
+}
+
+export async function syncProjectBackupSafely(
+  record: StoredProjectRecord,
+  opts?: { immediateServerSync?: boolean; allowEmptyOverwrite?: boolean }
+): Promise<void> {
+  if (!record?.id) return;
+  mirrorProjectRecordToLocalStorage(record);
+  void writeProjectToOpfsBackup(record);
+
+  if (opts?.immediateServerSync) {
+    const prevTimer = serverBackupTimerByProject.get(record.id);
+    if (prevTimer !== undefined) {
+      window.clearTimeout(prevTimer);
+      serverBackupTimerByProject.delete(record.id);
+    }
+    await postProjectToServerBackup(record, { allowEmptyOverwrite: opts.allowEmptyOverwrite });
+    return;
+  }
+
+  const prevTimer = serverBackupTimerByProject.get(record.id);
+  if (prevTimer !== undefined) {
+    window.clearTimeout(prevTimer);
+  }
+  const timer = window.setTimeout(() => {
+    serverBackupTimerByProject.delete(record.id);
+    void postProjectToServerBackup(record, { allowEmptyOverwrite: opts?.allowEmptyOverwrite });
+  }, 450);
+  serverBackupTimerByProject.set(record.id, timer);
+}
+
+export function flushProjectBackupOnUnload(record: StoredProjectRecord): void {
+  if (!record?.id) return;
+  mirrorProjectRecordToLocalStorage(record);
+  if (record.savedFolderPath) {
+    syncLinkedFolderLocalStorage(record);
+  }
+  try {
+    const payload = JSON.stringify({
+      project: sanitizeMirrorProject(record, false),
+      folderPath: record.savedFolderPath || getLastLinkedFolderPathFromLocalStorage() || 'HBL-Projects',
+      fileName: record.savedFileName ?? undefined,
+    });
+    if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function' && payload.length < 60_000) {
+      const sent = navigator.sendBeacon(
+        '/api/projects/backup',
+        new Blob([payload], { type: 'application/json' })
+      );
+      if (sent) return;
+    }
+    if (typeof fetch === 'function') {
+      void fetch('/api/projects/backup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: payload,
+        keepalive: true,
+      }).catch(() => {});
+    }
+  } catch {
+    // ignore unload errors
+  }
+}
+
 export async function ensureHandleWritePermission(
-  handle: SaveFileHandleLike,
+  handle: SaveFileHandleLike | SaveDirectoryHandleLike,
   promptUserIfNeeded: boolean
 ): Promise<boolean> {
   try {
@@ -625,6 +1222,8 @@ export async function saveMediaBlobToDb(
   blob: Blob,
   name: string
 ): Promise<void> {
+  void writeMediaBlobToOpfsBackup(assetId, blob, name);
+  void uploadMediaBlobToServerBackup(assetId, blob, name);
   try {
     const db = await openProjectDb();
     await new Promise<void>((resolve, reject) => {
@@ -647,7 +1246,7 @@ export async function saveMediaBlobToDb(
       };
     });
   } catch {
-    // Graceful fallback if storage quota is exceeded
+    // Graceful fallback: OPFS and Server backup still retain the blob
   }
 }
 
@@ -655,6 +1254,10 @@ export async function saveMediaBlobsToDb(
   entries: Array<{ assetId: string; blob: Blob; name: string }>
 ): Promise<void> {
   if (entries.length === 0) return;
+  for (const item of entries) {
+    void writeMediaBlobToOpfsBackup(item.assetId, item.blob, item.name);
+    void uploadMediaBlobToServerBackup(item.assetId, item.blob, item.name);
+  }
   const CHUNK_SIZE = 100;
   try {
     const db = await openProjectDb();
@@ -683,13 +1286,15 @@ export async function saveMediaBlobsToDb(
 }
 
 /**
- * Only deletes media blobs that are NOT referenced by ANY saved project in IndexedDB.
- * Never removes assets still belonging to any other saved project.
+ * Only deletes media blobs that are NOT referenced by ANY saved project in IndexedDB
+ * OR any backup snapshot in localStorage/OPFS.
  */
 export async function pruneUnreferencedMediaBlobs(
   extraKeepAssetIds: Set<string> = new Set()
 ): Promise<void> {
   try {
+    const localMirrors = readAllLocalStorageBackupProjects();
+    const opfsMirrors = await readAllOpfsBackupProjects();
     const db = await openProjectDb();
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction([PROJECTS_STORE, MEDIA_STORE], 'readwrite');
@@ -709,9 +1314,8 @@ export async function pruneUnreferencedMediaBlobs(
       };
 
       tx.oncomplete = () => {
-        // Need a follow-up cleanup write if any unreferenced keys exist
         const keepIds = new Set<string>(extraKeepAssetIds);
-        for (const p of projectsRes) {
+        for (const p of [...projectsRes, ...localMirrors, ...opfsMirrors]) {
           for (const a of p.assets ?? []) {
             keepIds.add(a.id);
           }
@@ -783,11 +1387,17 @@ export function hydrateProjectAssetsFromBlobs(
 }
 
 /**
- * Saves or updates a project record in the multi-project IndexedDB store.
- * Strips ephemeral blob: URLs from serialized metadata (since real blobs live in MEDIA_STORE)
- * while keeping static URLs and non-blob thumbnails intact.
+ * Saves or updates a project record in the multi-project IndexedDB store AND backup layers.
  */
-export async function saveProjectRecordToDb(record: StoredProjectRecord): Promise<void> {
+export async function saveProjectRecordToDb(
+  record: StoredProjectRecord,
+  opts?: { immediateServerBackup?: boolean; allowEmptyOverwrite?: boolean }
+): Promise<void> {
+  unmarkProjectExplicitlyDeleted(record.id);
+  void syncProjectBackupSafely(record, {
+    immediateServerSync: opts?.immediateServerBackup,
+    allowEmptyOverwrite: opts?.allowEmptyOverwrite,
+  });
   try {
     const db = await openProjectDb();
     await new Promise<void>((resolve, reject) => {
@@ -804,7 +1414,7 @@ export async function saveProjectRecordToDb(record: StoredProjectRecord): Promis
       };
     });
   } catch {
-    // ignore storage errors
+    // Fallback mirrors in localStorage, OPFS, and server backup folder still preserve the project
   }
 }
 
@@ -842,184 +1452,303 @@ export async function setCurrentProjectIdInDb(projectId: string | null): Promise
   }
 }
 
+function mergeRecoveredProjects(
+  idbProjects: StoredProjectRecord[],
+  backupSources: StoredProjectRecord[][],
+  explicitlyDeleted: Set<string>
+): { merged: StoredProjectRecord[]; recoveredFromBackup: StoredProjectRecord[] } {
+  const folderLinks = getAllProjectFolderLinksFromLocalStorage();
+  const applyFolderLink = (p: StoredProjectRecord): StoredProjectRecord => {
+    const link = folderLinks[p.id];
+    if (!link) return p;
+    return {
+      ...p,
+      hasSavedOnce: p.hasSavedOnce ?? true,
+      savedFileName: p.savedFileName ?? link.fileName,
+      savedFolderPath: p.savedFolderPath ?? link.folderPath,
+    };
+  };
+
+  const idbIds = new Set(idbProjects.map((p) => p.id));
+  const byId = new Map<string, StoredProjectRecord>();
+  for (const p of idbProjects) {
+    byId.set(p.id, applyFolderLink(p));
+  }
+
+  const recovered: StoredProjectRecord[] = [];
+  for (const sourceList of backupSources) {
+    for (const raw of sourceList) {
+      if (!raw || !raw.id) continue;
+      // Never resurrect a project the user explicitly confirmed deleting (unless it's still in IDB)
+      if (explicitlyDeleted.has(raw.id) && !idbIds.has(raw.id)) {
+        continue;
+      }
+      const candidate = applyFolderLink(raw);
+      const existing = byId.get(candidate.id);
+      if (!existing) {
+        byId.set(candidate.id, candidate);
+        recovered.push(candidate);
+      } else {
+        const existingEmpty = existing.clips.length === 0 && existing.assets.length === 0;
+        const candidateRich = candidate.clips.length > 0 || candidate.assets.length > 0;
+        // Heal an IndexedDB record if backup has newer data OR if IDB lost content while backup still has it
+        if (candidate.updatedAt > existing.updatedAt || (existingEmpty && candidateRich)) {
+          byId.set(candidate.id, candidate);
+          recovered.push(candidate);
+        }
+      }
+    }
+  }
+
+  const merged = Array.from(byId.values()).sort((a, b) => b.updatedAt - a.updatedAt);
+  return { merged, recoveredFromBackup: recovered };
+}
+
 export async function bootstrapProjectsFromDb(): Promise<{
   projects: StoredProjectRecord[];
   currentProjectId: string | null;
 }> {
   await requestPersistentBrowserStorage();
 
-  try {
-    const db = await openProjectDb();
-    const result = await new Promise<{
-      projects: StoredProjectRecord[];
-      currentProjectId: string | null;
-    }>((resolve, reject) => {
-      const tx = db.transaction(
-        [PROJECTS_STORE, APP_META_STORE, STATE_STORE, FILE_HANDLE_STORE],
-        'readwrite'
-      );
-      const projectsStore = tx.objectStore(PROJECTS_STORE);
-      const metaStore = tx.objectStore(APP_META_STORE);
-      const legacyStateStore = tx.objectStore(STATE_STORE);
-      const handleStore = tx.objectStore(FILE_HANDLE_STORE);
+  const localMirrors = readAllLocalStorageBackupProjects();
+  const [opfsMirrors, serverMirrors] = await Promise.all([
+    readAllOpfsBackupProjects(),
+    fetchServerBackupProjects(),
+  ]);
+  const explicitlyDeleted = getExplicitlyDeletedProjectIds();
 
-      const projectsReq = projectsStore.getAll();
-      const metaReq = metaStore.get('workspace_meta');
-      const legacyReq = legacyStateStore.get('active_project');
-      const legacyHandleReq = handleStore.get('active_target');
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const db = await openProjectDb();
+      const result = await new Promise<{
+        projects: StoredProjectRecord[];
+        currentProjectId: string | null;
+      }>((resolve, reject) => {
+        const tx = db.transaction(
+          [PROJECTS_STORE, APP_META_STORE, STATE_STORE, FILE_HANDLE_STORE],
+          'readwrite'
+        );
+        const projectsStore = tx.objectStore(PROJECTS_STORE);
+        const metaStore = tx.objectStore(APP_META_STORE);
+        const legacyStateStore = tx.objectStore(STATE_STORE);
+        const handleStore = tx.objectStore(FILE_HANDLE_STORE);
 
-      let allProjects: StoredProjectRecord[] = [];
-      let meta: WorkspaceMetaRow | undefined;
-      let legacyState: LegacyProjectStateRow | undefined;
-      let legacyTarget: StoredSaveTarget | undefined;
+        const projectsReq = projectsStore.getAll();
+        const metaReq = metaStore.get('workspace_meta');
+        const legacyReq = legacyStateStore.get('active_project');
+        const legacyHandleReq = handleStore.get('active_target');
 
-      projectsReq.onsuccess = () => {
-        allProjects = (projectsReq.result as StoredProjectRecord[]) ?? [];
-      };
-      metaReq.onsuccess = () => {
-        meta = metaReq.result as WorkspaceMetaRow | undefined;
-      };
-      legacyReq.onsuccess = () => {
-        legacyState = legacyReq.result as LegacyProjectStateRow | undefined;
-      };
-      legacyHandleReq.onsuccess = () => {
-        legacyTarget = legacyHandleReq.result as StoredSaveTarget | undefined;
-      };
+        let allProjects: StoredProjectRecord[] = [];
+        let meta: WorkspaceMetaRow | undefined;
+        let legacyState: LegacyProjectStateRow | undefined;
+        let legacyTarget: StoredSaveTarget | undefined;
 
-      tx.oncomplete = () => {
-        const needsLegacyMigration = Boolean(legacyState && !meta?.legacyMigrated);
-        const folderLinks = getAllProjectFolderLinksFromLocalStorage();
-        const mergeFolderLink = (p: StoredProjectRecord): StoredProjectRecord => {
-          const link = folderLinks[p.id];
-          if (!link) return p;
-          return {
-            ...p,
-            hasSavedOnce: p.hasSavedOnce ?? true,
-            savedFileName: p.savedFileName ?? link.fileName,
-            savedFolderPath: p.savedFolderPath ?? link.folderPath,
-          };
+        projectsReq.onsuccess = () => {
+          allProjects = (projectsReq.result as StoredProjectRecord[]) ?? [];
+        };
+        metaReq.onsuccess = () => {
+          meta = metaReq.result as WorkspaceMetaRow | undefined;
+        };
+        legacyReq.onsuccess = () => {
+          legacyState = legacyReq.result as LegacyProjectStateRow | undefined;
+        };
+        legacyHandleReq.onsuccess = () => {
+          legacyTarget = legacyHandleReq.result as StoredSaveTarget | undefined;
         };
 
-        let finalProjects = allProjects.map(mergeFolderLink);
-        let currentId = meta?.currentProjectId ?? null;
-        let sampleSeeded = meta?.sampleSeeded ?? false;
-        let legacyMigrated = meta?.legacyMigrated ?? false;
-
-        if (needsLegacyMigration && legacyState) {
-          const migratedId = uid('proj');
-          const migratedRecord: StoredProjectRecord = {
-            id: migratedId,
-            projectName: legacyState.projectName || 'Untitled Sequence',
-            aspectRatio: legacyState.aspectRatio || '16:9',
-            fps: legacyState.fps === 24 || legacyState.fps === 60 ? legacyState.fps : 30,
-            currentTime: Number.isFinite(legacyState.currentTime) ? legacyState.currentTime : 0,
-            assets: Array.isArray(legacyState.assets) ? legacyState.assets : [],
-            clips: Array.isArray(legacyState.clips) ? legacyState.clips : [],
-            createdAt: legacyState.updatedAt || Date.now(),
-            updatedAt: legacyState.updatedAt || Date.now(),
-            hasSavedOnce: legacyTarget?.hasSavedOnce ?? false,
-            savedFileName: legacyTarget?.fileName ?? null,
-            savedFolderPath: legacyTarget?.folderPath ?? null,
-          };
-
-          const writeTx = db.transaction(
-            [PROJECTS_STORE, APP_META_STORE, FILE_HANDLE_STORE],
-            'readwrite'
+        tx.oncomplete = () => {
+          const needsLegacyMigration = Boolean(legacyState && !meta?.legacyMigrated);
+          const idbValidProjects = (allProjects ?? []).filter(
+            (p): p is StoredProjectRecord => Boolean(p && typeof p === 'object' && typeof p.id === 'string')
           );
-          writeTx.objectStore(PROJECTS_STORE).put(migratedRecord);
-          if (legacyTarget) {
-            writeTx.objectStore(FILE_HANDLE_STORE).put({
-              ...legacyTarget,
+
+          const { merged: mergedProjects, recoveredFromBackup } = mergeRecoveredProjects(
+            idbValidProjects,
+            [localMirrors, opfsMirrors, serverMirrors],
+            explicitlyDeleted
+          );
+
+          let finalProjects = mergedProjects;
+          let currentId = meta?.currentProjectId ?? null;
+          let sampleSeeded = meta?.sampleSeeded ?? false;
+          let legacyMigrated = meta?.legacyMigrated ?? false;
+
+          if (needsLegacyMigration && legacyState) {
+            const migratedId = uid('proj');
+            const migratedRecord: StoredProjectRecord = {
               id: migratedId,
+              projectName: legacyState.projectName || 'Untitled Sequence',
+              aspectRatio: legacyState.aspectRatio || '16:9',
+              fps: legacyState.fps === 24 || legacyState.fps === 60 ? legacyState.fps : 30,
+              currentTime: Number.isFinite(legacyState.currentTime) ? legacyState.currentTime : 0,
+              assets: Array.isArray(legacyState.assets) ? legacyState.assets : [],
+              clips: Array.isArray(legacyState.clips) ? legacyState.clips : [],
+              createdAt: legacyState.updatedAt || Date.now(),
+              updatedAt: legacyState.updatedAt || Date.now(),
+              hasSavedOnce: legacyTarget?.hasSavedOnce ?? false,
+              savedFileName: legacyTarget?.fileName ?? null,
+              savedFolderPath: legacyTarget?.folderPath ?? null,
+            };
+
+            const writeTx = db.transaction(
+              [PROJECTS_STORE, APP_META_STORE, FILE_HANDLE_STORE],
+              'readwrite'
+            );
+            writeTx.objectStore(PROJECTS_STORE).put(migratedRecord);
+            if (legacyTarget) {
+              writeTx.objectStore(FILE_HANDLE_STORE).put({
+                ...legacyTarget,
+                id: migratedId,
+              });
+            }
+            for (const rec of recoveredFromBackup) {
+              writeTx.objectStore(PROJECTS_STORE).put(rec);
+            }
+            finalProjects.push(migratedRecord);
+            currentId = migratedId;
+            legacyMigrated = true;
+            sampleSeeded = true;
+            writeTx.objectStore(APP_META_STORE).put({
+              id: 'workspace_meta',
+              currentProjectId: currentId,
+              sampleSeeded,
+              legacyMigrated,
             });
+            writeTx.oncomplete = () => {
+              db.close();
+              finalProjects.sort((a, b) => b.updatedAt - a.updatedAt);
+              resolve({ projects: finalProjects, currentProjectId: currentId });
+            };
+            writeTx.onerror = () => {
+              db.close();
+              finalProjects.sort((a, b) => b.updatedAt - a.updatedAt);
+              resolve({ projects: finalProjects, currentProjectId: currentId });
+            };
+            return;
           }
-          finalProjects.push(migratedRecord);
-          currentId = migratedId;
-          legacyMigrated = true;
-          sampleSeeded = true;
-          writeTx.objectStore(APP_META_STORE).put({
-            id: 'workspace_meta',
-            currentProjectId: currentId,
-            sampleSeeded,
-            legacyMigrated,
-          });
-          writeTx.oncomplete = () => {
-            db.close();
-            finalProjects.sort((a, b) => b.updatedAt - a.updatedAt);
-            resolve({ projects: finalProjects, currentProjectId: currentId });
-          };
-          writeTx.onerror = () => {
-            db.close();
-            finalProjects.sort((a, b) => b.updatedAt - a.updatedAt);
-            resolve({ projects: finalProjects, currentProjectId: currentId });
-          };
-          return;
-        }
 
-        // First-ever visit with zero projects: seed 1 sample project once so Home Page feels alive.
-        // Once seeded, if the user deletes it, it will NEVER auto-return!
-        if (finalProjects.length === 0 && !sampleSeeded) {
-          const sample = buildSampleProject();
-          const sampleId = 'proj_sample_horizon';
-          const now = Date.now();
-          const sampleRecord: StoredProjectRecord = {
-            id: sampleId,
-            projectName: 'Pacific Horizon Edit',
-            aspectRatio: '16:9',
-            fps: 30,
-            currentTime: 0,
-            assets: sample.assets.filter((a) => a.type !== 'motion'),
-            clips: sample.clips,
-            thumbnailDataUrl: sample.assets.find((a) => a.type === 'image')?.thumbnailUrl,
-            createdAt: now,
-            updatedAt: now,
-            hasSavedOnce: false,
-            savedFileName: null,
-          };
-          const seedTx = db.transaction([PROJECTS_STORE, APP_META_STORE], 'readwrite');
-          seedTx.objectStore(PROJECTS_STORE).put(sampleRecord);
-          seedTx.objectStore(APP_META_STORE).put({
-            id: 'workspace_meta',
-            currentProjectId: sampleId,
-            sampleSeeded: true,
-            legacyMigrated: true,
-          });
-          finalProjects = [sampleRecord];
-          currentId = sampleId;
-          seedTx.oncomplete = () => {
-            db.close();
-            resolve({ projects: finalProjects, currentProjectId: currentId });
-          };
-          seedTx.onerror = () => {
-            db.close();
-            resolve({ projects: finalProjects, currentProjectId: currentId });
-          };
-          return;
-        }
+          // Re-persist any recovered backup projects back into IndexedDB
+          if (recoveredFromBackup.length > 0) {
+            const healTx = db.transaction([PROJECTS_STORE, APP_META_STORE], 'readwrite');
+            const healProjectsStore = healTx.objectStore(PROJECTS_STORE);
+            for (const rec of recoveredFromBackup) {
+              healProjectsStore.put(rec);
+            }
+            healTx.objectStore(APP_META_STORE).put({
+              id: 'workspace_meta',
+              currentProjectId: currentId && finalProjects.some((p) => p.id === currentId) ? currentId : finalProjects[0]?.id ?? null,
+              sampleSeeded: true,
+              legacyMigrated: true,
+            });
+            healTx.oncomplete = () => {
+              db.close();
+              resolve({
+                projects: finalProjects,
+                currentProjectId:
+                  currentId && finalProjects.some((p) => p.id === currentId)
+                    ? currentId
+                    : finalProjects[0]?.id ?? null,
+              });
+            };
+            healTx.onerror = () => {
+              db.close();
+              resolve({ projects: finalProjects, currentProjectId: finalProjects[0]?.id ?? null });
+            };
+            return;
+          }
 
-        // Ensure currentId points to a valid existing project (or most recent) without altering saved projects
-        if (currentId && !finalProjects.some((p) => p.id === currentId)) {
-          currentId = finalProjects[0]?.id ?? null;
-        }
+          // First-ever visit with zero projects anywhere: seed 1 sample project once
+          const hasAnyBackupAnywhere =
+            localMirrors.length > 0 || opfsMirrors.length > 0 || serverMirrors.length > 0;
+          if (finalProjects.length === 0 && !sampleSeeded && !hasAnyBackupAnywhere) {
+            const sample = buildSampleProject();
+            const sampleId = 'proj_sample_horizon';
+            const now = Date.now();
+            const sampleRecord: StoredProjectRecord = {
+              id: sampleId,
+              projectName: 'Pacific Horizon Edit',
+              aspectRatio: '16:9',
+              fps: 30,
+              currentTime: 0,
+              assets: sample.assets.filter((a) => a.type !== 'motion'),
+              clips: sample.clips,
+              thumbnailDataUrl: sample.assets.find((a) => a.type === 'image')?.thumbnailUrl,
+              createdAt: now,
+              updatedAt: now,
+              hasSavedOnce: false,
+              savedFileName: null,
+            };
+            const seedTx = db.transaction([PROJECTS_STORE, APP_META_STORE], 'readwrite');
+            seedTx.objectStore(PROJECTS_STORE).put(sampleRecord);
+            seedTx.objectStore(APP_META_STORE).put({
+              id: 'workspace_meta',
+              currentProjectId: sampleId,
+              sampleSeeded: true,
+              legacyMigrated: true,
+            });
+            mirrorProjectRecordToLocalStorage(sampleRecord);
+            finalProjects = [sampleRecord];
+            currentId = sampleId;
+            seedTx.oncomplete = () => {
+              db.close();
+              resolve({ projects: finalProjects, currentProjectId: currentId });
+            };
+            seedTx.onerror = () => {
+              db.close();
+              resolve({ projects: finalProjects, currentProjectId: currentId });
+            };
+            return;
+          }
 
-        db.close();
-        finalProjects.sort((a, b) => b.updatedAt - a.updatedAt);
-        resolve({ projects: finalProjects, currentProjectId: currentId });
-      };
+          // Mirror existing IDB projects outward so backup layers always stay synchronized
+          for (const p of finalProjects) {
+            mirrorProjectRecordToLocalStorage(p);
+          }
 
-      tx.onerror = () => {
-        db.close();
-        reject(tx.error);
-      };
-    });
+          if (currentId && !finalProjects.some((p) => p.id === currentId)) {
+            currentId = finalProjects[0]?.id ?? null;
+          }
 
-    return result;
-  } catch {
-    return { projects: [], currentProjectId: null };
+          db.close();
+          finalProjects.sort((a, b) => b.updatedAt - a.updatedAt);
+          resolve({ projects: finalProjects, currentProjectId: currentId });
+        };
+
+        tx.onerror = () => {
+          db.close();
+          reject(tx.error);
+        };
+      });
+
+      return result;
+    } catch {
+      if (attempt === 0) {
+        await new Promise((r) => window.setTimeout(r, 120));
+        continue;
+      }
+    }
   }
+
+  // Even if IndexedDB completely fails, recover all projects from localStorage + OPFS + Server backup folder!
+  const { merged } = mergeRecoveredProjects(
+    [],
+    [localMirrors, opfsMirrors, serverMirrors],
+    explicitlyDeleted
+  );
+  return {
+    projects: merged,
+    currentProjectId: merged[0]?.id ?? null,
+  };
 }
 
 export async function listProjectsFromDb(): Promise<StoredProjectRecord[]> {
+  const localMirrors = readAllLocalStorageBackupProjects();
+  const [opfsMirrors, serverMirrors] = await Promise.all([
+    readAllOpfsBackupProjects(),
+    fetchServerBackupProjects(),
+  ]);
+  const explicitlyDeleted = getExplicitlyDeletedProjectIds();
+
   try {
     const db = await openProjectDb();
     const list = await new Promise<StoredProjectRecord[]>((resolve, reject) => {
@@ -1038,22 +1767,85 @@ export async function listProjectsFromDb(): Promise<StoredProjectRecord[]> {
         reject(tx.error);
       };
     });
-    const folderLinks = getAllProjectFolderLinksFromLocalStorage();
-    return list
-      .map((p) => {
-        const link = folderLinks[p.id];
-        if (!link) return p;
-        return {
-          ...p,
-          hasSavedOnce: p.hasSavedOnce ?? true,
-          savedFileName: p.savedFileName ?? link.fileName,
-          savedFolderPath: p.savedFolderPath ?? link.folderPath,
-        };
-      })
-      .sort((a, b) => b.updatedAt - a.updatedAt);
+    const valid = (list ?? []).filter(
+      (p): p is StoredProjectRecord => Boolean(p && typeof p === 'object' && typeof p.id === 'string')
+    );
+    const { merged, recoveredFromBackup } = mergeRecoveredProjects(
+      valid,
+      [localMirrors, opfsMirrors, serverMirrors],
+      explicitlyDeleted
+    );
+    for (const rec of recoveredFromBackup) {
+      void saveProjectRecordToDb(rec);
+    }
+    return merged;
   } catch {
-    return [];
+    const { merged } = mergeRecoveredProjects(
+      [],
+      [localMirrors, opfsMirrors, serverMirrors],
+      explicitlyDeleted
+    );
+    return merged;
   }
+}
+
+export async function listBackupFolderProjects(): Promise<
+  Array<StoredProjectRecord & { isArchivedFromHome: boolean }>
+> {
+  const localMirrors = readAllLocalStorageBackupProjects();
+  const [opfsMirrors, serverMirrors] = await Promise.all([
+    readAllOpfsBackupProjects(),
+    fetchServerBackupProjects(),
+  ]);
+  let idbList: StoredProjectRecord[] = [];
+  try {
+    const db = await openProjectDb();
+    idbList = await new Promise<StoredProjectRecord[]>((resolve) => {
+      const tx = db.transaction(PROJECTS_STORE, 'readonly');
+      const req = tx.objectStore(PROJECTS_STORE).getAll();
+      let res: StoredProjectRecord[] = [];
+      req.onsuccess = () => {
+        res = (req.result as StoredProjectRecord[]) ?? [];
+      };
+      tx.oncomplete = () => {
+        db.close();
+        resolve(res);
+      };
+      tx.onerror = () => {
+        db.close();
+        resolve([]);
+      };
+    });
+  } catch {
+    // ignore
+  }
+
+  const activeIds = new Set(idbList.map((p) => p.id));
+  const { merged } = mergeRecoveredProjects(
+    idbList,
+    [localMirrors, opfsMirrors, serverMirrors],
+    new Set() // Include everything sitting in backup folders!
+  );
+  return merged.map((p) => ({
+    ...p,
+    isArchivedFromHome: !activeIds.has(p.id),
+  }));
+}
+
+export async function restoreProjectFromBackup(
+  projectId: string
+): Promise<StoredProjectRecord | null> {
+  if (!projectId) return null;
+  unmarkProjectExplicitlyDeleted(projectId);
+  const all = await listBackupFolderProjects();
+  const target = all.find((p) => p.id === projectId);
+  if (!target) return null;
+  const cleanRecord: StoredProjectRecord = {
+    ...target,
+    updatedAt: Date.now(),
+  };
+  await saveProjectRecordToDb(cleanRecord, { immediateServerBackup: true });
+  return cleanRecord;
 }
 
 export async function openProjectRecordFromDb(
@@ -1087,30 +1879,82 @@ export async function openProjectRecordFromDb(
       };
     });
 
-    if (!project) return null;
+    let resolvedProject = project;
+    if (!resolvedProject) {
+      const backups = await listBackupFolderProjects();
+      resolvedProject = backups.find((p) => p.id === projectId);
+      if (resolvedProject) {
+        await saveProjectRecordToDb(resolvedProject);
+      }
+    }
+    if (!resolvedProject) return null;
 
-    const folderLink = getProjectFolderLinkFromLocalStorage(project.id);
     const blobMap = new Map(mediaRows.map((m) => [m.id, m.blob]));
-    const restoredAssets = hydrateProjectAssetsFromBlobs(project.assets ?? [], blobMap);
+
+    // Heal any missing media blobs from OPFS or Server backup folder
+    const missingMediaAssets = (resolvedProject.assets ?? []).filter(
+      (a) =>
+        a.id !== 'sample_ambient_audio' &&
+        a.type !== 'motion' &&
+        typeof a.url === 'string' &&
+        a.url.startsWith('blob:') &&
+        !blobMap.has(a.id)
+    );
+    if (missingMediaAssets.length > 0) {
+      await Promise.all(
+        missingMediaAssets.map(async (asset) => {
+          const restoredBlob =
+            (await readMediaBlobFromOpfsBackup(asset.id)) ??
+            (await fetchMediaBlobFromServerBackup(asset.id));
+          if (restoredBlob) {
+            blobMap.set(asset.id, restoredBlob);
+            await saveMediaBlobToDb(asset.id, restoredBlob, asset.name);
+          }
+        })
+      );
+    }
+
+    const folderLink = getProjectFolderLinkFromLocalStorage(resolvedProject.id);
+    const restoredAssets = hydrateProjectAssetsFromBlobs(resolvedProject.assets ?? [], blobMap);
 
     return {
-      ...project,
-      projectName: project.projectName || 'Untitled Sequence',
-      aspectRatio: project.aspectRatio || '16:9',
-      fps: project.fps === 24 || project.fps === 60 ? project.fps : 30,
-      currentTime: Number.isFinite(project.currentTime) ? project.currentTime : 0,
+      ...resolvedProject,
+      projectName: resolvedProject.projectName || 'Untitled Sequence',
+      aspectRatio: resolvedProject.aspectRatio || '16:9',
+      fps: resolvedProject.fps === 24 || resolvedProject.fps === 60 ? resolvedProject.fps : 30,
+      currentTime: Number.isFinite(resolvedProject.currentTime) ? resolvedProject.currentTime : 0,
       assets: restoredAssets,
-      clips: Array.isArray(project.clips) ? project.clips : [],
-      hasSavedOnce: project.hasSavedOnce ?? Boolean(folderLink),
-      savedFileName: project.savedFileName ?? folderLink?.fileName ?? null,
-      savedFolderPath: project.savedFolderPath ?? folderLink?.folderPath ?? null,
+      clips: Array.isArray(resolvedProject.clips) ? resolvedProject.clips : [],
+      hasSavedOnce: resolvedProject.hasSavedOnce ?? Boolean(folderLink),
+      savedFileName: resolvedProject.savedFileName ?? folderLink?.fileName ?? null,
+      savedFolderPath: resolvedProject.savedFolderPath ?? folderLink?.folderPath ?? null,
     };
   } catch {
-    return null;
+    // Last-resort fallback from backup mirrors if IndexedDB threw
+    const backups = await listBackupFolderProjects();
+    const target = backups.find((p) => p.id === projectId);
+    if (!target) return null;
+    const blobMap = new Map<string, Blob>();
+    for (const asset of target.assets ?? []) {
+      if (asset.id === 'sample_ambient_audio' || asset.type === 'motion') continue;
+      if (typeof asset.url === 'string' && asset.url.startsWith('blob:')) {
+        const blob =
+          (await readMediaBlobFromOpfsBackup(asset.id)) ??
+          (await fetchMediaBlobFromServerBackup(asset.id));
+        if (blob) blobMap.set(asset.id, blob);
+      }
+    }
+    return {
+      ...target,
+      assets: hydrateProjectAssetsFromBlobs(target.assets ?? [], blobMap),
+    };
   }
 }
 
 export async function deleteProjectFromDb(projectId: string): Promise<void> {
+  // Record explicit user delete so auto-recovery won't unexpectedly bring it back to Home,
+  // while NEVER deleting files from the Backup Folder (OPFS, Server disk, or OS linked folder)
+  markProjectExplicitlyDeleted(projectId);
   unlinkProjectFolderFromLocalStorage(projectId);
   try {
     const db = await openProjectDb();
@@ -1138,7 +1982,6 @@ export async function deleteProjectFromDb(projectId: string): Promise<void> {
         reject(tx.error);
       };
     });
-    await pruneUnreferencedMediaBlobs();
   } catch {
     // ignore
   }
@@ -1170,7 +2013,7 @@ export async function duplicateProjectInDb(
     savedFolderPath: null,
   };
 
-  await saveProjectRecordToDb(clone);
+  await saveProjectRecordToDb(clone, { immediateServerBackup: true });
   return clone;
 }
 
@@ -1188,7 +2031,7 @@ export async function renameProjectInDb(
     projectName: cleanName,
     updatedAt: Date.now(),
   };
-  await saveProjectRecordToDb(updated);
+  await saveProjectRecordToDb(updated, { immediateServerBackup: true });
   syncLinkedFolderLocalStorage(updated);
   return updated;
 }
@@ -1196,15 +2039,37 @@ export async function renameProjectInDb(
 export async function importProjectFileJsonToDb(
   jsonText: string
 ): Promise<StoredProjectRecord> {
-  const parsed = JSON.parse(jsonText) as Partial<PersistedProjectState> & {
+  type RawProjectJsonShape = Partial<PersistedProjectState> & {
     assets?: MediaAsset[];
     clips?: TimelineClip[];
+    project?: Partial<PersistedProjectState> & {
+      assets?: MediaAsset[];
+      clips?: TimelineClip[];
+    };
   };
+  const safeParsed = safeParseJsonText<RawProjectJsonShape>(jsonText, {
+    fallbackMessage: 'Invalid Framecut project JSON file.',
+  });
+  if (!safeParsed.ok) {
+    throw new Error(safeParsed.error);
+  }
+  const rawRoot = safeParsed.data;
+  const parsed =
+    rawRoot &&
+    typeof rawRoot === 'object' &&
+    !Array.isArray(rawRoot.clips) &&
+    rawRoot.project &&
+    typeof rawRoot.project === 'object'
+      ? rawRoot.project
+      : rawRoot;
+
   if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.clips)) {
     throw new Error('Invalid Framecut project file.');
   }
 
   const rawAssets = Array.isArray(parsed.assets) ? parsed.assets : [];
+  const referencedIds = rawAssets.map((a) => a.id).filter(Boolean);
+  const existingBlobMap = await getMediaBlobsByIds(referencedIds);
   const assetIdMap = new Map<string, string>();
   const importedAssets: MediaAsset[] = [];
 
@@ -1233,6 +2098,22 @@ export async function importProjectFileJsonToDb(
       }
     }
 
+    // If asset came from a backup JSON (`blob:stored-<id>`), heal its media binary from IDB/OPFS/Server backup
+    const recoveredBlob =
+      existingBlobMap.get(asset.id) ??
+      (await readMediaBlobFromOpfsBackup(asset.id)) ??
+      (await fetchMediaBlobFromServerBackup(asset.id));
+    if (recoveredBlob) {
+      await saveMediaBlobToDb(newAssetId, recoveredBlob, asset.name);
+      importedAssets.push({
+        ...asset,
+        id: newAssetId,
+        url: `blob:stored-${newAssetId}`,
+        thumbnailUrl: asset.type === 'image' ? undefined : asset.thumbnailUrl,
+      });
+      continue;
+    }
+
     importedAssets.push({
       ...asset,
       id: newAssetId,
@@ -1253,6 +2134,18 @@ export async function importProjectFileJsonToDb(
     rawAssets.find((a) => typeof a.thumbnailUrl === 'string' && !a.thumbnailUrl.startsWith('blob:'))
       ?.thumbnailUrl;
 
+  const restoredTrackSettings: TrackSettingsMap = { ...DEFAULT_TRACK_SETTINGS };
+  if (parsed.trackSettings && typeof parsed.trackSettings === 'object') {
+    for (const [trackId, cfg] of Object.entries(parsed.trackSettings)) {
+      if (cfg && typeof cfg === 'object') {
+        restoredTrackSettings[trackId] = {
+          locked: Boolean(cfg.locked),
+          hidden: Boolean(cfg.hidden),
+        };
+      }
+    }
+  }
+
   const now = Date.now();
   const record: StoredProjectRecord = {
     id: uid('proj'),
@@ -1265,28 +2158,13 @@ export async function importProjectFileJsonToDb(
         : '16:9',
     fps: parsed.fps === 24 || parsed.fps === 60 ? parsed.fps : 30,
     currentTime: Number.isFinite(parsed.currentTime) ? Number(parsed.currentTime) : 0,
+    timelineZoom: typeof parsed.timelineZoom === 'number' ? parsed.timelineZoom : 68,
+    snapEnabled: typeof parsed.snapEnabled === 'boolean' ? parsed.snapEnabled : true,
     assets: importedAssets,
     clips: importedClips,
-    trackSettings: parsed.trackSettings
-      ? {
-          T1: {
-            locked: Boolean(parsed.trackSettings.T1?.locked),
-            hidden: Boolean(parsed.trackSettings.T1?.hidden),
-          },
-          V1: {
-            locked: Boolean(parsed.trackSettings.V1?.locked),
-            hidden: Boolean(parsed.trackSettings.V1?.hidden),
-          },
-          A1: {
-            locked: Boolean(parsed.trackSettings.A1?.locked),
-            hidden: Boolean(parsed.trackSettings.A1?.hidden),
-          },
-        }
-      : {
-          T1: { locked: false, hidden: false },
-          V1: { locked: false, hidden: false },
-          A1: { locked: false, hidden: false },
-        },
+    trackSettings: restoredTrackSettings,
+    extraTrackIds: Array.isArray(parsed.extraTrackIds) ? parsed.extraTrackIds : undefined,
+    trackOrder: Array.isArray(parsed.trackOrder) ? parsed.trackOrder : undefined,
     thumbnailDataUrl: firstImgThumb,
     createdAt: now,
     updatedAt: now,
@@ -1294,7 +2172,7 @@ export async function importProjectFileJsonToDb(
     savedFileName: null,
   };
 
-  await saveProjectRecordToDb(record);
+  await saveProjectRecordToDb(record, { immediateServerBackup: true });
   await setCurrentProjectIdInDb(record.id);
   return record;
 }

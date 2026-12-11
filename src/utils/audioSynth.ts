@@ -745,3 +745,438 @@ export function synthesizeSfxTrack(presetId: string): {
   synthesizedSfxCache.set(presetId, entry);
   return entry;
 }
+
+export const FAMOUS_MUSIC_CATALOG: Array<{
+  id: string;
+  label: string;
+  category: 'Islamic' | 'Horror' | 'Dramatic' | 'Vlog & Travel' | 'Motivation' | 'Psychology';
+  description: string;
+  defaultDuration: number;
+  accent: string;
+  tags: string[];
+}> = [
+  // Islamic
+  {
+    id: 'music-islamic-spiritual',
+    label: 'Spiritual Hijaz Ambient',
+    category: 'Islamic',
+    description: 'Sacred oud & ney modal drone with deep serene reverbs, 100% royalty-free',
+    defaultDuration: 60,
+    accent: '#10B981',
+    tags: ['halal', 'spiritual', 'ney', 'oud', 'hijaz'],
+  },
+  {
+    id: 'music-islamic-nasheed',
+    label: 'Noor Al-Huda (Peaceful Hum)',
+    category: 'Islamic',
+    description: 'Warm meditative vocal hum harmony with subtle heartbeat frame drum',
+    defaultDuration: 60,
+    accent: '#34D399',
+    tags: ['nasheed', 'peace', 'meditative', 'daf'],
+  },
+  {
+    id: 'music-islamic-contemplation',
+    label: 'Dua & Quiet Reflection',
+    category: 'Islamic',
+    description: 'Subtle dawn ambient strings and gentle acoustic resonance for reflection',
+    defaultDuration: 60,
+    accent: '#059669',
+    tags: ['dua', 'reflection', 'dawn', 'ambient'],
+  },
+
+  // Horror & Suspense
+  {
+    id: 'music-horror-dark-suspense',
+    label: 'Abyss Deep Suspense',
+    category: 'Horror',
+    description: 'Sub-bass rumble (42Hz) with dissonant minor second cluster tension',
+    defaultDuration: 60,
+    accent: '#EF4444',
+    tags: ['horror', 'dark', 'creepy', 'tension'],
+  },
+  {
+    id: 'music-horror-paranormal',
+    label: 'Paranormal Bowed Metal',
+    category: 'Horror',
+    description: 'Eerie bowed waterphone textures, cold metallic scraping and dread',
+    defaultDuration: 60,
+    accent: '#DC2626',
+    tags: ['paranormal', 'haunted', 'eerie', 'spooky'],
+  },
+  {
+    id: 'music-horror-chase-tension',
+    label: 'Heartbeat Dread',
+    category: 'Horror',
+    description: 'Accelerating terror heartbeat pulse with sudden cinematic impact swells',
+    defaultDuration: 60,
+    accent: '#B91C1C',
+    tags: ['chase', 'heartbeat', 'terror', 'thriller'],
+  },
+
+  // Dramatic & Emotional
+  {
+    id: 'music-dramatic-piano-strings',
+    label: 'Unspoken Story',
+    category: 'Dramatic',
+    description: 'Poignant minor piano arpeggios layered with warm emotional cello pad swells',
+    defaultDuration: 60,
+    accent: '#38BDF8',
+    tags: ['piano', 'emotional', 'cello', 'storytelling'],
+  },
+  {
+    id: 'music-dramatic-cinematic-tears',
+    label: 'Last Farewell Orchestra',
+    category: 'Dramatic',
+    description: 'Deep symphonic progression with resonant high strings and cinematic depth',
+    defaultDuration: 60,
+    accent: '#60A5FA',
+    tags: ['orchestral', 'sad', 'farewell', 'tears'],
+  },
+  {
+    id: 'music-dramatic-hope-after-loss',
+    label: 'Dawn of Rebirth',
+    category: 'Dramatic',
+    description: 'Tender melancholic piano gently blossoming into radiant hopeful strings',
+    defaultDuration: 60,
+    accent: '#818CF8',
+    tags: ['hope', 'rebirth', 'uplifting', 'tender'],
+  },
+
+  // Vlog & Travel
+  {
+    id: 'music-vlog-sunny-travel',
+    label: 'Wanderlust Sunny Road',
+    category: 'Vlog & Travel',
+    description: 'Bright cheerful acoustic fingerpicking with upbeat lo-fi groove and pulse',
+    defaultDuration: 60,
+    accent: '#F59E0B',
+    tags: ['vlog', 'travel', 'acoustic', 'summer'],
+  },
+  {
+    id: 'music-vlog-coffee-lofi',
+    label: 'Morning Cafe Lo-Fi',
+    category: 'Vlog & Travel',
+    description: 'Cozy tape-saturated electric piano 7th chords with relaxed vinyl warmth',
+    defaultDuration: 60,
+    accent: '#D97706',
+    tags: ['lofi', 'cafe', 'chill', 'study'],
+  },
+  {
+    id: 'music-vlog-adventure-roadtrip',
+    label: 'Open Horizons',
+    category: 'Vlog & Travel',
+    description: 'Sunny energetic guitars and modern feel-good creator rhythm',
+    defaultDuration: 60,
+    accent: '#FBBF24',
+    tags: ['adventure', 'roadtrip', 'creator', 'positive'],
+  },
+
+  // Motivation & Energetic
+  {
+    id: 'music-motivation-epic-rise',
+    label: 'Unstoppable Peak',
+    category: 'Motivation',
+    description: 'Inspiring heroic crescendo with driving synth pulse and triumphant climax',
+    defaultDuration: 60,
+    accent: '#F97316',
+    tags: ['epic', 'heroic', 'crescendo', 'success'],
+  },
+  {
+    id: 'music-motivation-workout-drive',
+    label: 'Limitless Energy',
+    category: 'Motivation',
+    description: 'Driving electronic bassline with punchy four-on-the-floor momentum',
+    defaultDuration: 60,
+    accent: '#EA580C',
+    tags: ['workout', 'gym', 'sports', 'energy'],
+  },
+  {
+    id: 'music-motivation-corporate-success',
+    label: 'Future Innovator',
+    category: 'Motivation',
+    description: 'Clean modern corporate rise with optimistic arpeggios and bright accents',
+    defaultDuration: 60,
+    accent: '#FB923C',
+    tags: ['business', 'tech', 'corporate', 'growth'],
+  },
+
+  // Psychology & Focus
+  {
+    id: 'music-psychology-alpha-flow',
+    label: '10Hz Deep Alpha Mind',
+    category: 'Psychology',
+    description: 'Binaural 10Hz alpha beat layer (210Hz vs 220Hz) for deep focus & flow',
+    defaultDuration: 60,
+    accent: '#8B5CF6',
+    tags: ['alpha', 'binaural', 'focus', 'psychology'],
+  },
+  {
+    id: 'music-psychology-subconscious',
+    label: 'The Subconscious',
+    category: 'Psychology',
+    description: 'Hypnotic vintage Rhodes chords and cognitive drifting analog pads',
+    defaultDuration: 60,
+    accent: '#A78BFA',
+    tags: ['hypnotic', 'documentary', 'subconscious', 'mind'],
+  },
+  {
+    id: 'music-psychology-mystery-case',
+    label: 'Analytical Dossier',
+    category: 'Psychology',
+    description: 'True-crime minimal clockwork pulse with analytical dark tension',
+    defaultDuration: 60,
+    accent: '#C084FC',
+    tags: ['crime', 'mystery', 'investigation', 'clockwork'],
+  },
+];
+
+const synthesizedMusicCache = new Map<
+  string,
+  { blob: Blob; url: string; waveform: number[]; duration: number }
+>();
+
+export function synthesizeMusicTrack(
+  presetId: string,
+  durationSeconds = 60
+): {
+  blob: Blob;
+  url: string;
+  waveform: number[];
+  duration: number;
+} {
+  const safeDur = Math.max(5, Math.min(3600, durationSeconds));
+  const cacheKey = `${presetId}_${Math.round(safeDur)}`;
+  const existing = synthesizedMusicCache.get(cacheKey);
+  if (existing) return existing;
+
+  const sampleRate = 44100;
+  const totalSamples = Math.floor(sampleRate * safeDur);
+  const left = new Float32Array(totalSamples);
+  const right = new Float32Array(totalSamples);
+
+  const rand = pseudoRandom(
+    presetId.split('').reduce((acc, ch) => acc * 37 + ch.charCodeAt(0), 19)
+  );
+
+  // Synthesize musical layers according to preset emotion
+  if (presetId.startsWith('music-islamic')) {
+    // Hijaz modal scale: D3, Eb3, F#3, G3, A3, Bb3, C4, D4
+    const hijazScale = [146.83, 155.56, 185.0, 196.0, 220.0, 233.08, 261.63, 293.66, 370.0, 392.0];
+    const droneFreq = 73.42; // Low D2 drone
+    const phraseLen = 6.0;
+
+    for (let i = 0; i < totalSamples; i++) {
+      const t = i / sampleRate;
+      // Meditative sub & acoustic drone
+      const droneL = Math.sin(2 * Math.PI * droneFreq * t) * 0.28 + Math.sin(2 * Math.PI * droneFreq * 1.5 * t) * 0.12;
+      const droneR = Math.sin(2 * Math.PI * (droneFreq * 1.002) * t) * 0.28 + Math.sin(2 * Math.PI * droneFreq * 2.0 * t) * 0.1;
+
+      // Ney flute melody line
+      const phraseT = t % phraseLen;
+      const noteIdx = Math.floor((phraseT / phraseLen) * hijazScale.length);
+      const noteFreq = hijazScale[noteIdx % hijazScale.length];
+      const noteT = phraseT % (phraseLen / 4);
+      const noteEnv = Math.exp(-noteT * 1.6) * Math.min(1, noteT / 0.08);
+      const vibrato = 1 + 0.012 * Math.sin(2 * Math.PI * 5.2 * t);
+      const breath = rand() * 0.035;
+      const flute = (Math.sin(2 * Math.PI * (noteFreq * vibrato) * t) + 0.3 * Math.sin(2 * Math.PI * (noteFreq * 2 * vibrato) * t) + breath) * noteEnv * 0.38;
+
+      // Sacred hall reverb shimmer
+      const shimmer = Math.sin(2 * Math.PI * 587.33 * t) * Math.sin(t * 0.3) * 0.06;
+
+      const masterIn = Math.min(1, t / 1.5);
+      const masterOut = Math.min(1, (safeDur - t) / 2.0);
+      const master = masterIn * masterOut * 0.65;
+
+      left[i] = (droneL + flute * 0.9 + shimmer) * master;
+      right[i] = (droneR + flute * 0.85 + shimmer * 1.1) * master;
+    }
+  } else if (presetId.startsWith('music-horror')) {
+    // Dissonant minor seconds, tritone, and eerie sub drone
+    const subFreq = 42.0;
+    const tritoneFreq = 42.0 * 1.4142; // Tritone interval
+
+    for (let i = 0; i < totalSamples; i++) {
+      const t = i / sampleRate;
+      // Deep ominous bass swell
+      const swell = (Math.sin(t * 0.4) * 0.5 + 0.5);
+      const sub = Math.sin(2 * Math.PI * subFreq * t) * 0.36 * swell;
+      const tension = Math.sin(2 * Math.PI * tritoneFreq * t) * 0.18 * (1 - swell * 0.4);
+
+      // Bowed metallic screech textures
+      const bowMod = Math.sin(2 * Math.PI * 2.8 * t) * 65;
+      const bow = Math.sin(2 * Math.PI * (880 + bowMod) * t) * Math.sin(2 * Math.PI * 886 * t) * 0.08;
+
+      // Heartbeat undertone (every 1.1s)
+      const beatPhase = (t % 1.1) / 1.1;
+      const beatEnv = Math.exp(-beatPhase * 14) * Math.min(1, beatPhase / 0.01);
+      const heart = Math.sin(2 * Math.PI * 52 * t) * beatEnv * 0.28;
+
+      // Cold wind noise
+      const wind = rand() * 0.045 * (Math.sin(t * 0.8) * 0.5 + 0.5);
+
+      const masterIn = Math.min(1, t / 1.5);
+      const masterOut = Math.min(1, (safeDur - t) / 2.0);
+      const master = masterIn * masterOut * 0.7;
+
+      left[i] = (sub + tension + bow + heart + wind) * master;
+      right[i] = (sub * 0.96 + tension * 1.05 - bow + heart * 0.95 + wind * 1.1) * master;
+    }
+  } else if (presetId.startsWith('music-dramatic')) {
+    // Minor chord progressions: Am9 -> Fmaj7 -> C -> G
+    const chords = [
+      [220.0, 261.63, 329.63, 493.88], // Am9
+      [174.61, 220.0, 261.63, 349.23], // Fmaj7
+      [130.81, 164.81, 196.0, 261.63], // C
+      [196.0, 246.94, 293.66, 392.0],  // G
+    ];
+    const barDur = 4.0;
+
+    for (let i = 0; i < totalSamples; i++) {
+      const t = i / sampleRate;
+      const barIdx = Math.floor(t / barDur) % chords.length;
+      const chord = chords[barIdx];
+      const barT = t % barDur;
+
+      // Piano arpeggio
+      const noteIdx = Math.floor((barT / barDur) * 8) % chord.length;
+      const noteFreq = chord[noteIdx];
+      const noteT = barT % (barDur / 8);
+      const noteEnv = Math.exp(-noteT * 3.5) * Math.min(1, noteT / 0.015);
+      const piano = (Math.sin(2 * Math.PI * noteFreq * t) + 0.35 * Math.sin(2 * Math.PI * noteFreq * 2 * t)) * noteEnv * 0.35;
+
+      // Warm orchestral string pad
+      let padL = 0;
+      let padR = 0;
+      for (let n = 0; n < chord.length; n++) {
+        const f = chord[n] * 0.5;
+        padL += Math.sin(2 * Math.PI * f * t) * 0.08;
+        padR += Math.sin(2 * Math.PI * (f * 1.002) * t) * 0.08;
+      }
+
+      // Emotional cello bass line
+      const bassFreq = chord[0] * 0.25;
+      const cello = Math.sin(2 * Math.PI * bassFreq * t) * 0.22;
+
+      const masterIn = Math.min(1, t / 1.0);
+      const masterOut = Math.min(1, (safeDur - t) / 1.5);
+      const master = masterIn * masterOut * 0.65;
+
+      left[i] = (piano * 0.85 + padL + cello) * master;
+      right[i] = (piano * 0.95 + padR + cello) * master;
+    }
+  } else if (presetId.startsWith('music-vlog')) {
+    // Upbeat acoustic progression: C -> G -> Am -> F (Travel / Vlog)
+    const chords = [
+      [261.63, 329.63, 392.0, 523.25], // C
+      [196.0, 246.94, 293.66, 392.0],  // G
+      [220.0, 261.63, 329.63, 440.0],  // Am
+      [174.61, 220.0, 261.63, 349.23], // F
+    ];
+    const beatLen = 0.5; // 120 BPM
+    const barDur = beatLen * 4;
+
+    for (let i = 0; i < totalSamples; i++) {
+      const t = i / sampleRate;
+      const barIdx = Math.floor(t / barDur) % chords.length;
+      const chord = chords[barIdx];
+      const beatT = t % beatLen;
+
+      // Acoustic fingerpicking
+      const pickIdx = Math.floor((beatT / beatLen) * 4) % chord.length;
+      const noteFreq = chord[pickIdx];
+      const pickT = beatT % (beatLen / 4);
+      const pickEnv = Math.exp(-pickT * 5.0) * Math.min(1, pickT / 0.01);
+      const guitar = (Math.sin(2 * Math.PI * noteFreq * t) + 0.4 * Math.sin(2 * Math.PI * noteFreq * 2 * t)) * pickEnv * 0.35;
+
+      // Gentle sidechain pulse / soft kick
+      const kickEnv = Math.exp(-beatT * 18);
+      const kick = Math.sin(2 * Math.PI * (65 - beatT * 80) * beatT) * kickEnv * 0.3;
+
+      // Shaker rhythm
+      const shaker = rand() * 0.06 * Math.exp(-(beatT % (beatLen / 2)) * 32);
+
+      const masterIn = Math.min(1, t / 0.8);
+      const masterOut = Math.min(1, (safeDur - t) / 1.2);
+      const master = masterIn * masterOut * 0.65;
+
+      left[i] = (guitar * 0.9 + kick + shaker * 0.8) * master;
+      right[i] = (guitar * 0.85 + kick + shaker * 1.1) * master;
+    }
+  } else if (presetId.startsWith('music-motivation')) {
+    // Epic motivational rise: D -> A -> Bm -> G with four-on-the-floor energy
+    const chords = [
+      [146.83, 220.0, 293.66, 370.0], // D
+      [110.0, 164.81, 220.0, 277.18], // A
+      [123.47, 185.0, 246.94, 293.66], // Bm
+      [98.0, 146.83, 196.0, 246.94],   // G
+    ];
+    const beatLen = 0.46875; // 128 BPM
+    const barDur = beatLen * 4;
+
+    for (let i = 0; i < totalSamples; i++) {
+      const t = i / sampleRate;
+      const barIdx = Math.floor(t / barDur) % chords.length;
+      const chord = chords[barIdx];
+      const beatT = t % beatLen;
+
+      // Driving 4-on-the-floor kick
+      const kickEnv = Math.exp(-beatT * 22);
+      const kick = Math.sin(2 * Math.PI * (78 - beatT * 120) * beatT) * kickEnv * 0.38;
+
+      // Arpeggiated energetic synth pulse
+      const arpStep = Math.floor((beatT / beatLen) * 4) % chord.length;
+      const arpFreq = chord[arpStep] * 2;
+      const arpT = beatT % (beatLen / 4);
+      const arpEnv = Math.exp(-arpT * 8) * Math.min(1, arpT / 0.01);
+      const saw = (((t * arpFreq) % 1) * 2 - 1) * arpEnv * 0.22;
+
+      // Inspiring brass/horn swell
+      const swellT = t % (barDur * 2);
+      const swellProg = swellT / (barDur * 2);
+      const brass = Math.sin(2 * Math.PI * chord[0] * t) * (0.15 + 0.15 * swellProg);
+
+      const masterIn = Math.min(1, t / 0.6);
+      const masterOut = Math.min(1, (safeDur - t) / 1.0);
+      const master = masterIn * masterOut * 0.7;
+
+      left[i] = (saw * 0.9 + kick + brass) * master;
+      right[i] = (saw * 0.85 + kick + brass * 1.05) * master;
+    }
+  } else {
+    // Psychology: 10Hz Binaural Alpha wave (210Hz left vs 220Hz right = exactly 10Hz Alpha beat!)
+    const baseFreq = 210.0;
+    const alphaDiff = 10.0; // 10Hz Alpha brainwave state
+
+    for (let i = 0; i < totalSamples; i++) {
+      const t = i / sampleRate;
+      // Binaural alpha beat
+      const leftBeat = Math.sin(2 * Math.PI * baseFreq * t) * 0.16;
+      const rightBeat = Math.sin(2 * Math.PI * (baseFreq + alphaDiff) * t) * 0.16;
+
+      // Warm vintage Rhodes electric piano chords (Am7 -> D7 -> Gmaj7 -> Cmaj7)
+      const chordCycle = Math.floor(t / 4.0) % 4;
+      const root = chordCycle === 0 ? 110 : chordCycle === 1 ? 146.83 : chordCycle === 2 ? 98.0 : 130.81;
+      const rhodesT = (t % 4.0) % 1.0;
+      const rhodesEnv = Math.exp(-rhodesT * 2.2) * Math.min(1, rhodesT / 0.02);
+      const rhodes = (Math.sin(2 * Math.PI * root * t) + 0.4 * Math.sin(2 * Math.PI * root * 1.5 * t) + 0.2 * Math.sin(2 * Math.PI * root * 2.4 * t)) * rhodesEnv * 0.24;
+
+      // Ambient tape hiss & analog drift
+      const tape = rand() * 0.025;
+      const drift = Math.sin(t * 0.2) * 0.05;
+
+      const masterIn = Math.min(1, t / 1.5);
+      const masterOut = Math.min(1, (safeDur - t) / 2.0);
+      const master = masterIn * masterOut * 0.65;
+
+      left[i] = (leftBeat + rhodes * 0.9 + tape + drift) * master;
+      right[i] = (rightBeat + rhodes * 0.85 + tape * 1.1 + drift) * master;
+    }
+  }
+
+  const { blob, url, waveform } = encodeStereoWav(left, right, sampleRate);
+  const entry = { blob, url, waveform, duration: safeDur };
+  synthesizedMusicCache.set(cacheKey, entry);
+  return entry;
+}
+

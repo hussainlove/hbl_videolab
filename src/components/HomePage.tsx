@@ -1,8 +1,10 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
+  ArchiveRestore,
   Check,
   Clock,
   Copy,
+  Download,
   Film,
   FolderOpen,
   LayoutGrid,
@@ -14,7 +16,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { ASPECT_RATIO_DIMENSIONS, AspectRatio, isTitleTrack } from '../types/editor';
+import { ASPECT_RATIO_DIMENSIONS, AspectRatio, isAudioTrack } from '../types/editor';
 import { StoredProjectRecord } from '../utils/projectStorage';
 import { formatTimecode } from '../utils/time';
 import { BrandWordmark } from './BrandWordmark';
@@ -35,6 +37,9 @@ interface HomePageProps {
   onDuplicateProject: (projectId: string) => Promise<void> | void;
   onRenameProject: (projectId: string, newName: string) => Promise<void> | void;
   onImportProjectFile: (file: File) => Promise<void>;
+  onListBackupProjects?: () => Promise<Array<StoredProjectRecord & { isArchivedFromHome: boolean }>>;
+  onRestoreBackupProject?: (projectId: string) => Promise<void>;
+  onDownloadBackupJson?: (project: StoredProjectRecord) => Promise<void>;
 }
 
 type HomeTab = 'all' | 'current' | 'others';
@@ -95,7 +100,7 @@ function ProjectThumbnail({
   const [imgFailed, setImgFailed] = useState(false);
   const previewSrc = resolveProjectPreviewImage(project);
   const firstTitle = (project.clips ?? []).find(
-    (c) => isTitleTrack(c.track) && c.textConfig?.text?.trim()
+    (c) => !isAudioTrack(c.track) && c.textConfig?.text?.trim()
   )?.textConfig?.text;
 
   if (previewSrc && !imgFailed) {
@@ -146,6 +151,9 @@ export function HomePage({
   onDuplicateProject,
   onRenameProject,
   onImportProjectFile,
+  onListBackupProjects,
+  onRestoreBackupProject,
+  onDownloadBackupJson,
 }: HomePageProps) {
   const [activeTab, setActiveTab] = useState<HomeTab>('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -165,7 +173,37 @@ export function HomePage({
   const [isDeleting, setIsDeleting] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
 
+  const [isBackupModalOpen, setIsBackupModalOpen] = useState(false);
+  const [isBackupLoading, setIsBackupLoading] = useState(false);
+  const [backupEntries, setBackupEntries] = useState<
+    Array<StoredProjectRecord & { isArchivedFromHome: boolean }>
+  >([]);
+  const [restoringBackupId, setRestoringBackupId] = useState<string | null>(null);
+
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const handleOpenBackupFolderModal = async () => {
+    setIsBackupModalOpen(true);
+    if (!onListBackupProjects) return;
+    setIsBackupLoading(true);
+    try {
+      const list = await onListBackupProjects();
+      setBackupEntries(list);
+    } finally {
+      setIsBackupLoading(false);
+    }
+  };
+
+  const handleRestoreFromModal = async (projectId: string) => {
+    if (!onRestoreBackupProject) return;
+    setRestoringBackupId(projectId);
+    try {
+      await onRestoreBackupProject(projectId);
+      setIsBackupModalOpen(false);
+    } finally {
+      setRestoringBackupId(null);
+    }
+  };
 
   const currentProject = useMemo(() => {
     if (projects.length === 0) return null;
@@ -287,7 +325,7 @@ export function HomePage({
   return (
     <div className="min-h-[100dvh] h-[100dvh] w-screen flex flex-col bg-[#07090F] text-slate-100 overflow-hidden">
       {/* Zone 1 - Zone 2 - Zone 3 Top Bar */}
-      <header className="h-14 shrink-0 studio-panel border-b border-white/[0.08] px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4 sm:gap-8">
+      <header className="min-h-14 h-auto py-2 shrink-0 studio-panel border-b border-white/[0.08] px-3 sm:px-6 lg:px-8 flex items-center justify-between gap-2 sm:gap-6">
         <BrandWordmark size="lg" />
 
         <nav
@@ -329,14 +367,14 @@ export function HomePage({
           </button>
         </nav>
 
-        <div className="flex items-center gap-2 shrink-0">
-          <PWAInstallButton />
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <PWAInstallButton compact />
           <button
             type="button"
             onClick={openNewProjectModal}
-            className="glow-btn-prism flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white rounded-lg whitespace-nowrap shrink-0 min-h-[40px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400"
+            className="glow-btn-prism flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-4 py-2 text-xs font-semibold text-white rounded-lg whitespace-nowrap shrink-0 min-h-[38px] sm:min-h-[40px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400"
           >
-            <Plus className="w-4 h-4" />
+            <Plus className="w-4 h-4 shrink-0" />
             <span>New Project</span>
           </button>
         </div>
@@ -357,7 +395,7 @@ export function HomePage({
               </p>
             </div>
 
-            <div className="flex items-center gap-2.5 shrink-0">
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
               <input
                 ref={fileInputRef}
                 type="file"
@@ -365,6 +403,17 @@ export function HomePage({
                 onChange={handlePickFile}
                 className="hidden"
               />
+              {onListBackupProjects && (
+                <button
+                  type="button"
+                  onClick={() => void handleOpenBackupFolderModal()}
+                  className="glow-btn flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-emerald-200 bg-emerald-500/10 border border-emerald-500/25 hover:border-emerald-400/50 rounded-lg whitespace-nowrap shrink-0 min-h-[40px]"
+                  title="View and restore projects safely kept in your Backup Folder"
+                >
+                  <ArchiveRestore className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>Backup Folder</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
@@ -1062,12 +1111,12 @@ export function HomePage({
 
       {/* New Project Modal */}
       {isNewModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-2.5 sm:p-4">
           <form
             onSubmit={handleSubmitNewProject}
-            className="animate-fc-modal-pop w-full max-w-md studio-panel border border-white/[0.12] rounded-xl overflow-hidden shadow-2xl"
+            className="animate-fc-modal-pop w-full max-w-md max-h-[92dvh] studio-panel border border-white/[0.12] rounded-xl overflow-hidden shadow-2xl flex flex-col"
           >
-            <div className="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between">
+            <div className="px-4 sm:px-5 py-3.5 sm:py-4 border-b border-white/[0.08] flex items-center justify-between shrink-0">
               <div>
                 <h2 className="font-display text-base font-semibold text-white">
                   Create New Project
@@ -1086,7 +1135,7 @@ export function HomePage({
               </button>
             </div>
 
-            <div className="p-5 space-y-4">
+            <div className="p-4 sm:p-5 space-y-4 overflow-y-auto studio-scroll min-h-0">
               <div className="space-y-1.5">
                 <label className="block text-xs font-medium text-slate-300">
                   Project Name
@@ -1131,7 +1180,7 @@ export function HomePage({
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="space-y-1.5">
                   <label className="block text-xs font-medium text-slate-300">
                     Frame Rate
@@ -1167,7 +1216,7 @@ export function HomePage({
               </div>
             </div>
 
-            <div className="px-5 py-3.5 border-t border-white/[0.08] bg-[#0B0E16] flex items-center justify-end gap-2.5">
+            <div className="px-4 sm:px-5 py-3.5 border-t border-white/[0.08] bg-[#0B0E16] flex items-center justify-end gap-2.5 shrink-0">
               <button
                 type="button"
                 onClick={() => setIsNewModalOpen(false)}
@@ -1189,8 +1238,8 @@ export function HomePage({
 
       {/* Delete Project Confirmation Modal */}
       {deleteTarget && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="animate-fc-modal-pop w-full max-w-sm studio-panel border border-white/[0.12] rounded-xl overflow-hidden shadow-2xl">
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-2.5 sm:p-4">
+          <div className="animate-fc-modal-pop w-full max-w-sm max-h-[92dvh] overflow-y-auto studio-scroll studio-panel border border-white/[0.12] rounded-xl shadow-2xl">
             <div className="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between">
               <div className="flex items-center gap-2.5">
                 <div className="w-8 h-8 rounded-lg bg-rose-500/15 border border-rose-500/30 flex items-center justify-center text-rose-300">
@@ -1215,7 +1264,7 @@ export function HomePage({
                 Delete <span className="font-semibold text-white">"{deleteTarget.projectName}"</span>?
               </p>
               <p className="text-[11px] text-slate-400 leading-relaxed">
-                This removes the saved sequence ({deleteTarget.clips.length} clips) from your project library. Other saved projects will remain untouched.
+                This removes the sequence ({deleteTarget.clips.length} clips) from your Home library only. Your Backup Folder copy and any linked folder files will NOT be deleted and can be restored anytime from Backup Folder.
               </p>
             </div>
 
@@ -1235,8 +1284,108 @@ export function HomePage({
                 className="flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-500 rounded-lg transition-colors disabled:opacity-50"
               >
                 <Trash2 className="w-3.5 h-3.5" />
-                <span>{isDeleting ? 'Deleting...' : 'Delete Project'}</span>
+                <span>{isDeleting ? 'Deleting...' : 'Remove from Home'}</span>
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Backup Folder Recovery Modal */}
+      {isBackupModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-2.5 sm:p-4">
+          <div className="animate-fc-modal-pop w-full max-w-lg max-h-[88dvh] overflow-hidden studio-panel border border-white/[0.12] rounded-xl shadow-2xl flex flex-col">
+            <div className="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between shrink-0">
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-lg bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-300">
+                  <ArchiveRestore className="w-4 h-4" />
+                </div>
+                <div>
+                  <h2 className="font-display text-sm font-semibold text-white">
+                    Protected Backup Folder
+                  </h2>
+                  <p className="text-[11px] text-slate-400">
+                    All saved projects stay permanently preserved here and are never auto-deleted.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsBackupModalOpen(false)}
+                className="glow-btn p-1.5 text-slate-400 hover:text-white rounded-lg"
+                aria-label="Close backup folder"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 sm:p-5 overflow-y-auto studio-scroll space-y-2.5 min-h-[160px]">
+              {isBackupLoading ? (
+                <div className="py-8 text-center text-xs text-slate-400">
+                  Scanning backup folder...
+                </div>
+              ) : backupEntries.length === 0 ? (
+                <div className="py-8 text-center text-xs text-slate-400">
+                  No backed-up projects found yet. Every created or edited project is automatically saved here.
+                </div>
+              ) : (
+                backupEntries.map((entry) => {
+                  const dur = computeProjectDuration(entry);
+                  const isRestoring = restoringBackupId === entry.id;
+                  return (
+                    <div
+                      key={entry.id}
+                      className="p-3 rounded-lg bg-[#0D111B] border border-white/[0.08] flex items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="text-xs font-semibold text-white truncate">
+                            {entry.projectName}
+                          </span>
+                          {entry.isArchivedFromHome ? (
+                            <span className="text-[10px] font-medium text-amber-300 bg-amber-500/10 border border-amber-500/25 px-1.5 py-0.5 rounded shrink-0">
+                              Archived
+                            </span>
+                          ) : (
+                            <span className="text-[10px] font-medium text-emerald-300 bg-emerald-500/10 border border-emerald-500/25 px-1.5 py-0.5 rounded shrink-0">
+                              Active
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] font-mono text-slate-400 truncate">
+                          {entry.aspectRatio} · {entry.clips.length} clips · {formatTimecode(dur)} · {formatRelativeTime(entry.updatedAt)}
+                        </div>
+                        {entry.savedFolderPath && (
+                          <div className="text-[10px] font-mono text-sky-300/80 truncate">
+                            {entry.savedFolderPath}/{entry.savedFileName || ''}
+                          </div>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {onDownloadBackupJson && (
+                          <button
+                            type="button"
+                            onClick={() => void onDownloadBackupJson(entry)}
+                            className="glow-btn flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium text-slate-200 hover:text-white bg-[#131823] border border-white/[0.1] rounded-lg whitespace-nowrap"
+                            title="Download portable .json project file"
+                          >
+                            <Download className="w-3.5 h-3.5 text-sky-400" />
+                            <span>.json</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={isRestoring}
+                          onClick={() => void handleRestoreFromModal(entry.id)}
+                          className="glow-btn-prism px-3 py-1.5 text-xs font-semibold text-white rounded-lg whitespace-nowrap disabled:opacity-50"
+                        >
+                          {isRestoring ? 'Opening...' : entry.isArchivedFromHome ? 'Restore & Open' : 'Open'}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
             </div>
           </div>
         </div>

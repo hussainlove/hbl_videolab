@@ -2,7 +2,6 @@ import {
   CAPTION_STYLE_PRESETS,
   CaptionPositionPreset,
   CaptionStylePreset,
-  isTitleTrack,
   TextConfig,
   TimelineClip,
 } from '../types/editor';
@@ -12,6 +11,48 @@ export interface CaptionCue {
   startTime: number;
   endTime: number;
   text: string;
+}
+
+/**
+ * Ensures sorted, non-overlapping caption cues with zero gaps between consecutive cues
+ * by extending each cue's endTime cleanly to meet the next cue's startTime.
+ */
+export function closeCaptionGaps(cues: CaptionCue[], minCueDuration = 0.3): CaptionCue[] {
+  const cleaned = cues
+    .filter((c) => Boolean(c && typeof c.text === 'string' && c.text.trim().length > 0))
+    .map((c) => {
+      const start = Math.max(0, Number(c.startTime) || 0);
+      const end = Math.max(start + minCueDuration, Number(c.endTime) || start + minCueDuration);
+      return {
+        startTime: Number(start.toFixed(2)),
+        endTime: Number(end.toFixed(2)),
+        text: c.text.trim(),
+      };
+    })
+    .sort((a, b) => a.startTime - b.startTime);
+
+  if (cleaned.length <= 1) return cleaned;
+
+  const result: CaptionCue[] = [];
+  for (let i = 0; i < cleaned.length; i++) {
+    const cue = cleaned[i];
+    const prev = result[result.length - 1];
+    let startTime = cue.startTime;
+    if (prev && startTime < prev.startTime + minCueDuration) {
+      startTime = Number((prev.startTime + minCueDuration).toFixed(2));
+    }
+    const endTime = Number(Math.max(startTime + minCueDuration, cue.endTime).toFixed(2));
+    if (prev) {
+      prev.endTime = startTime;
+    }
+    result.push({
+      startTime,
+      endTime,
+      text: cue.text,
+    });
+  }
+
+  return result;
 }
 
 function parseTimestampToSeconds(raw: string): number {
@@ -214,11 +255,11 @@ export function splitScriptIntoCaptionCues(
 }
 
 function getSortedCaptionSourceClips(clips: TimelineClip[]): TimelineClip[] {
-  const captionClips = clips.filter((c) => isTitleTrack(c.track) && c.textConfig?.isCaption);
+  const captionClips = clips.filter((c) => Boolean(c.textConfig?.isCaption));
   const sourceClips =
     captionClips.length > 0
       ? captionClips
-      : clips.filter((c) => isTitleTrack(c.track) && c.textConfig?.text.trim());
+      : clips.filter((c) => Boolean(c.textConfig?.text.trim()));
 
   return [...sourceClips].sort((a, b) => a.startTime - b.startTime);
 }
