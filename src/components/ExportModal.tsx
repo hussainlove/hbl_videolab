@@ -105,8 +105,24 @@ export function ExportModal({
   const [result, setResult] = useState<ExportResult | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [resumedBanner, setResumedBanner] = useState(false);
+  const [pausedCheckpoint, setPausedCheckpoint] = useState<{
+    jobId: string;
+    settings: ExportSettings;
+    percent: number;
+    currentFrame: number;
+    totalFrames: number;
+  } | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const activeServerJobIdRef = useRef<string | null>(null);
+  const activeSettingsRef = useRef<ExportSettings | null>(null);
+  const pausedCheckpointRef = useRef<{
+    jobId: string;
+    settings: ExportSettings;
+    percent: number;
+    currentFrame: number;
+    totalFrames: number;
+  } | null>(null);
+  pausedCheckpointRef.current = pausedCheckpoint;
   const serverStartedRef = useRef(false);
   const wasOpenRef = useRef(false);
   const isExportingRef = useRef(false);
@@ -183,6 +199,7 @@ export function ExportModal({
     setProgress(null);
     setErrorMsg(null);
     setResumedBanner(false);
+    // Keep any existing paused checkpoint visible when reopening the modal without a new resumeJob
     setResult((prev) => {
       if (prev?.url) URL.revokeObjectURL(prev.url);
       return null;
@@ -468,6 +485,16 @@ export function ExportModal({
     activeServerJobIdRef.current = resumeServerJobId ?? null;
     serverStartedRef.current = Boolean(resumeServerJobId);
 
+    if (pausedCheckpointRef.current && pausedCheckpointRef.current.jobId !== resumeServerJobId) {
+      const oldId = pausedCheckpointRef.current.jobId;
+      setPausedCheckpoint(null);
+      pausedCheckpointRef.current = null;
+      void cancelServerDirectExport(oldId, { discard: true });
+    } else if (resumeServerJobId) {
+      setPausedCheckpoint(null);
+      pausedCheckpointRef.current = null;
+    }
+
     const activeSettings: ExportSettings = {
       ...(overrideSettings ?? settings),
       format: 'mp4',
@@ -476,12 +503,13 @@ export function ExportModal({
         (overrideSettings ?? settings).bitrateMbps ??
         getDefaultBitrateMbps((overrideSettings ?? settings).resolution),
     };
+    activeSettingsRef.current = activeSettings;
     const initialTotalFrames = Math.max(
       1,
       Math.ceil(Math.max(0.1, totalDuration) * (activeSettings.fps || 30))
     );
     setErrorMsg(null);
-    if (!overrideSettings) {
+    if (!overrideSettings && !resumeServerJobId) {
       setResumedBanner(false);
     }
     if (result?.url) URL.revokeObjectURL(result.url);
@@ -494,7 +522,7 @@ export function ExportModal({
       elapsedMs: 0,
       fpsSpeed: 0,
       realtimeFactor: 0,
-      stageLabel: resumeServerJobId ? 'Reconnecting to server export...' : 'Starting export...',
+      stageLabel: resumeServerJobId ? 'Resuming export from checkpoint...' : 'Starting export...',
     });
 
     const controller = new AbortController();
@@ -582,6 +610,9 @@ export function ExportModal({
       };
 
       activeServerJobIdRef.current = null;
+      activeSettingsRef.current = null;
+      setPausedCheckpoint(null);
+      pausedCheckpointRef.current = null;
       clearActiveExportJob();
       setResumedBanner(false);
 
@@ -610,10 +641,12 @@ export function ExportModal({
     } catch (err) {
       const isReloadOrUnload = isPageUnloadingRef.current || isUnmountingRef.current;
       if (!isReloadOrUnload) {
-        // Keep active export job persisted across page reloads; only clear on real completion, cancel, or fatal error
-        activeServerJobIdRef.current = null;
-        clearActiveExportJob();
-        setResumedBanner(false);
+        const hasPausedCheckpoint = Boolean(pausedCheckpointRef.current);
+        if (!hasPausedCheckpoint) {
+          activeServerJobIdRef.current = null;
+          clearActiveExportJob();
+          setResumedBanner(false);
+        }
         const isAbortErr = err instanceof DOMException && err.name === 'AbortError';
         if (userCancelledRef.current && (controller.signal.aborted || isAbortErr)) {
           setProgress(null);
@@ -643,19 +676,64 @@ export function ExportModal({
     userCancelledRef.current = true;
     isExportingRef.current = false;
     const jobIdToCancel = activeServerJobIdRef.current;
+    const wasServerStarted = serverStartedRef.current;
+    const runSettings = activeSettingsRef.current ?? settings;
     activeServerJobIdRef.current = null;
-    clearActiveExportJob();
     setResumedBanner(false);
     abortRef.current?.abort();
-    if (jobIdToCancel) {
+
+    if (jobIdToCancel && wasServerStarted) {
+      const checkpoint = {
+        jobId: jobIdToCancel,
+        settings: { ...runSettings },
+        percent: Math.max(0, Math.min(99, progress?.percent ?? 0)),
+        currentFrame: progress?.currentFrame ?? 0,
+        totalFrames:
+          progress?.totalFrames ??
+          Math.max(1, Math.ceil(Math.max(0.1, totalDuration) * (runSettings.fps || 30))),
+      };
+      setPausedCheckpoint(checkpoint);
+      pausedCheckpointRef.current = checkpoint;
+      saveActiveExportJob(runSettings, projectId, {
+        serverJobId: jobIdToCancel,
+        serverStarted: true,
+      });
       void cancelServerDirectExport(jobIdToCancel);
+    } else {
+      setPausedCheckpoint(null);
+      pausedCheckpointRef.current = null;
+      clearActiveExportJob();
+      if (jobIdToCancel) {
+        void cancelServerDirectExport(jobIdToCancel, { discard: true });
+      }
     }
     setProgress(null);
   };
 
+  const handleDiscardCheckpoint = () => {
+    const checkpoint = pausedCheckpointRef.current;
+    setPausedCheckpoint(null);
+    pausedCheckpointRef.current = null;
+    activeServerJobIdRef.current = null;
+    clearActiveExportJob();
+    setResumedBanner(false);
+    if (checkpoint?.jobId) {
+      void cancelServerDirectExport(checkpoint.jobId, { discard: true });
+    }
+  };
+
+  const handleResumeCheckpoint = () => {
+    const checkpoint = pausedCheckpointRef.current;
+    if (!checkpoint) return;
+    setResumedBanner(true);
+    void handleStartExport(checkpoint.settings, checkpoint.jobId);
+  };
+
   const handleClose = () => {
     if (isExporting) return;
-    clearActiveExportJob();
+    if (!pausedCheckpointRef.current) {
+      clearActiveExportJob();
+    }
     setResumedBanner(false);
     if (result?.url) URL.revokeObjectURL(result.url);
     setResult(null);
@@ -695,6 +773,38 @@ export function ExportModal({
           {/* Streamlined Direct Export Configuration */}
           {!isExporting && !result && (
             <>
+              {pausedCheckpoint && (
+                <div className="p-3 rounded-lg bg-sky-500/12 border border-sky-400/35 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="text-sky-100 font-medium">
+                      Export paused at {pausedCheckpoint.percent}%
+                    </span>
+                    <span className="font-mono text-[11px] text-sky-300 shrink-0">
+                      {pausedCheckpoint.currentFrame}/{pausedCheckpoint.totalFrames} frames
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-300">
+                    Saved progress is ready. Resume to continue from where it stopped without restarting.
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleResumeCheckpoint}
+                      className="glow-btn-prism px-3 py-1.5 text-xs font-semibold text-white rounded-md"
+                    >
+                      Resume Export
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleDiscardCheckpoint}
+                      className="glow-btn px-3 py-1.5 text-xs font-medium text-slate-300 hover:text-white bg-white/[0.04] border border-white/[0.1] rounded-md"
+                    >
+                      Discard
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {errorMsg && (
                 <div className="p-3 rounded-lg bg-rose-500/15 border border-rose-500/35 text-xs text-rose-200">
                   {errorMsg}
@@ -951,9 +1061,9 @@ export function ExportModal({
                   </span>
                 </div>
 
-                <div className="h-2.5 bg-[#0B0D11] rounded-full overflow-hidden border border-white/[0.06]">
+                <div className="h-2 bg-[#0A0C10] rounded-full overflow-hidden border border-white/[0.07]">
                   <div
-                    className="h-full bg-gradient-to-r from-blue-600 via-sky-500 to-emerald-400 transition-[width] duration-150"
+                    className="h-full bg-teal-400 transition-[width] duration-150"
                     style={{ width: `${progress.percent}%` }}
                   />
                 </div>

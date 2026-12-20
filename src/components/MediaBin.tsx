@@ -631,103 +631,45 @@ export function MediaBin({
       style={{ '--panel-w': `${width}px` } as React.CSSProperties}
       className="@container w-full lg:w-[var(--panel-w)] shrink-0 min-w-0 studio-panel lg:border-r border-white/[0.08] flex flex-col h-full select-none overflow-hidden"
     >
-      {/* Segmented Library Tabs */}
-      <div className="p-2 @[250px]:p-3 border-b border-white/[0.08] overflow-x-auto studio-scroll-thin">
-        <div className="grid grid-cols-8 gap-0.5 p-1 bg-[#07090F] rounded-lg border border-white/[0.06] min-w-[270px]">
-          <button
-            type="button"
-            onClick={() => setTab('media')}
-            className={`glow-btn py-1.5 px-0.5 text-[9px] @[260px]:text-[10px] font-medium rounded-md border border-transparent whitespace-nowrap truncate ${
-              tab === 'media'
-                ? 'bg-[#1A2130] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]'
-                : 'text-slate-400 hover:text-white'
-            }`}
-          >
-            Media
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab('stock')}
-            className={`glow-btn py-1.5 px-0.5 text-[9px] @[260px]:text-[10px] font-medium rounded-md border whitespace-nowrap truncate ${
-              tab === 'stock'
-                ? 'bg-gradient-to-r from-emerald-600/30 via-teal-500/25 to-sky-500/20 text-emerald-200 border-emerald-400/40'
-                : 'text-slate-400 hover:text-white border-transparent'
-            }`}
-            title="Free & Copyright-Free Stock Videos & Images (Pexels / Pixabay / CC0)"
-          >
-            Stock
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab('music')}
-            className={`glow-btn py-1.5 px-0.5 text-[9px] @[260px]:text-[10px] font-medium rounded-md border whitespace-nowrap truncate ${
-              tab === 'music'
-                ? 'bg-gradient-to-r from-violet-600/30 via-indigo-500/25 to-pink-500/20 text-indigo-200 border-indigo-400/35'
-                : 'text-slate-400 hover:text-white border-transparent'
-            }`}
-            title="Copyright-Free Background Music (Islamic, Horror, Dramatic, Vlog, Motivation, Psychology) with Auto-Ducking"
-          >
-            Music
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab('titles')}
-            className={`glow-btn py-1.5 px-0.5 text-[9px] @[260px]:text-[10px] font-medium rounded-md border border-transparent whitespace-nowrap truncate ${
-              tab === 'titles'
-                ? 'bg-[#1A2130] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]'
-                : 'text-slate-400 hover:text-white'
-            }`}
-            title="Title Templates, Lower Third Formats & Unlimited Downloads"
-          >
-            Titles
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab('stickers')}
-            className={`glow-btn py-1.5 px-0.5 text-[9px] @[260px]:text-[10px] font-medium rounded-md border whitespace-nowrap truncate ${
-              tab === 'stickers'
-                ? 'bg-gradient-to-r from-fuchsia-600/30 via-purple-500/25 to-amber-500/20 text-fuchsia-200 border-fuchsia-400/35'
-                : 'text-slate-400 hover:text-white border-transparent'
-            }`}
-            title="All Social Media, Reaction, Badge & Arrow Stickers"
-          >
-            Stickers
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab('sfx')}
-            className={`glow-btn py-1.5 px-0.5 text-[9px] @[260px]:text-[10px] font-medium rounded-md border whitespace-nowrap truncate ${
-              tab === 'sfx'
-                ? 'bg-gradient-to-r from-emerald-600/30 via-teal-500/25 to-cyan-500/20 text-emerald-200 border-emerald-400/35'
-                : 'text-slate-400 hover:text-white border-transparent'
-            }`}
-            title="Sound VFX Library (Click, File Drop, Typing, Whoosh, Boom & More)"
-          >
-            SFX
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab('transitions')}
-            className={`glow-btn py-1.5 px-0.5 text-[9px] @[260px]:text-[10px] font-medium rounded-md border whitespace-nowrap truncate ${
-              tab === 'transitions'
-                ? 'bg-gradient-to-r from-blue-600/30 via-purple-500/25 to-cyan-500/25 text-sky-200 border-sky-400/30'
-                : 'text-slate-400 hover:text-white border-transparent'
-            }`}
-            title="Effects, Electro Frames, Masks, Animations & Transitions"
-          >
-            FX
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab('backdrops')}
-            className={`glow-btn py-1.5 px-0.5 text-[9px] @[260px]:text-[10px] font-medium rounded-md border border-transparent whitespace-nowrap truncate ${
-              tab === 'backdrops'
-                ? 'bg-[#1A2130] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]'
-                : 'text-slate-400 hover:text-white'
-            }`}
-          >
-            Motion
-          </button>
+      {/* Studio Library Category Rail */}
+      <div className="shrink-0 bg-[#0E1117] border-b border-white/[0.08] px-1.5 pt-1.5 overflow-x-auto studio-scroll-thin">
+        <div className="flex items-stretch gap-0.5 min-w-max">
+          {(
+            [
+              { id: 'media', label: 'Media', Icon: Film, title: 'Imported Media Library' },
+              { id: 'stock', label: 'Stock', Icon: Globe, title: 'Free Stock Videos & Images' },
+              { id: 'music', label: 'Audio', Icon: Music, title: 'Background Music Library' },
+              { id: 'titles', label: 'Text', Icon: Type, title: 'Titles, Lower Thirds & Captions' },
+              { id: 'stickers', label: 'Stickers', Icon: Smile, title: 'Reactions, Badges & Arrow Stickers' },
+              { id: 'sfx', label: 'SFX', Icon: Volume2, title: 'Sound Effects Library' },
+              { id: 'transitions', label: 'Effects', Icon: Sparkles, title: 'Effects, Frames, Masks, Animations & Transitions' },
+              { id: 'backdrops', label: 'Motion', Icon: Layers, title: 'Motion Backdrops & Generators' },
+            ] as const
+          ).map(({ id, label, Icon, title }) => {
+            const active = tab === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setTab(id)}
+                title={title}
+                className={`relative flex flex-col items-center justify-center gap-1 min-w-[46px] px-2 py-2 rounded-t-md text-[10.5px] font-medium whitespace-nowrap shrink-0 transition-colors ${
+                  active
+                    ? 'text-teal-300 bg-[#141820]'
+                    : 'text-slate-400 hover:text-slate-100 hover:bg-white/[0.04]'
+                }`}
+              >
+                <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-teal-400' : 'text-slate-400'}`} />
+                <span className="leading-none">{label}</span>
+                {active && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute inset-x-1.5 bottom-0 h-[2px] rounded-full bg-teal-400"
+                  />
+                )}
+              </button>
+            );
+          })}
         </div>
       </div>
 
@@ -2593,7 +2535,7 @@ export function MediaBin({
                 <div className="space-y-2">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-medium text-slate-200">
-                      Pro Seam Transitions
+                      Seam Transitions
                     </span>
                     <span className="text-[11px] font-mono text-slate-500">
                       {TRANSITIONS_CATALOG.length - pendingTransitions.length}/{TRANSITIONS_CATALOG.length}
@@ -2604,10 +2546,10 @@ export function MediaBin({
                     <button
                       type="button"
                       onClick={() => void onDownloadAllTransitions()}
-                      className="glow-btn w-full py-2 px-3 rounded-lg bg-gradient-to-r from-blue-600/20 via-purple-500/15 to-cyan-500/20 border border-sky-400/35 text-xs font-medium text-sky-100 flex items-center justify-center gap-2"
+                      className="glow-btn w-full py-2 px-3 rounded-lg bg-teal-500/12 hover:bg-teal-500/20 border border-teal-400/35 text-xs font-medium text-teal-200 flex items-center justify-center gap-2"
                     >
-                      <Download className="w-3.5 h-3.5 text-sky-300" />
-                      <span>Download All Pro ({pendingTransitions.length})</span>
+                      <Download className="w-3.5 h-3.5 text-teal-300" />
+                      <span>Download All ({pendingTransitions.length})</span>
                     </button>
                   )}
                 </div>

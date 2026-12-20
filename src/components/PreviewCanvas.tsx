@@ -695,29 +695,37 @@ export function PreviewCanvas({
           : '@container flex-1 min-w-0 min-h-0 bg-[#07090F] flex flex-col h-full'
       }
     >
+      {/* Player Header Strip */}
+      <div className="h-8 shrink-0 px-3 bg-[#12151C] border-b border-white/[0.06] flex items-center justify-between">
+        <span className="text-[11px] font-medium text-slate-300 tracking-wide">Player</span>
+        <span className="text-[11px] font-mono text-slate-500 tabular-nums">
+          {aspectRatio} · {fps}fps
+        </span>
+      </div>
+
       {/* Viewport Canvas Stage */}
       <div
         ref={containerRef}
-        className="flex-1 min-h-0 min-w-0 flex items-center justify-center relative overflow-hidden p-1 @[420px]:p-1.5 studio-stage-aura"
+        className="flex-1 min-h-0 min-w-0 flex items-center justify-center relative overflow-hidden p-2 @[420px]:p-3 studio-stage-aura"
       >
         <button
           type="button"
           onClick={() => void handleToggleFullscreen()}
           title={isFullscreen ? 'Exit Fullscreen (Esc)' : 'Fullscreen Preview'}
           aria-label={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen Preview'}
-          className="glow-btn absolute top-2.5 right-2.5 z-20 h-8 px-2.5 rounded-lg bg-[#0B0E16]/85 hover:bg-[#141A28] backdrop-blur-md border border-white/[0.14] text-slate-200 hover:text-white flex items-center gap-1.5 shadow-lg"
+          className="glow-btn absolute top-2.5 right-2.5 z-20 h-7 px-2 rounded-md bg-[#12151C]/90 hover:bg-[#1B202B] backdrop-blur-sm border border-white/[0.1] text-slate-300 hover:text-white flex items-center gap-1.5"
         >
           {isFullscreen ? (
             <>
-              <Minimize2 className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+              <Minimize2 className="w-3.5 h-3.5 text-teal-400 shrink-0" />
               <span className="text-[11px] font-medium">Exit Fullscreen</span>
             </>
           ) : (
-            <Maximize2 className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+            <Maximize2 className="w-3.5 h-3.5 text-slate-300 shrink-0" />
           )}
         </button>
         <div
-          className="relative rounded-lg overflow-hidden border border-white/[0.14] bg-black shadow-[0_24px_64px_-16px_rgba(0,0,0,0.92),0_0_52px_-12px_rgba(56,189,248,0.2)] max-w-full max-h-full"
+          className="relative rounded-md overflow-hidden border border-white/[0.1] bg-black shadow-[0_20px_50px_-14px_rgba(0,0,0,0.85)] max-w-full max-h-full"
           style={{
             width: stageSize.width,
             height: stageSize.height,
@@ -888,17 +896,17 @@ export function PreviewCanvas({
         {/* Current Timecode */}
         <span
           ref={timecodePrimaryRef}
-          className="font-mono text-[10px] @[520px]:text-[10.5px] tabular-nums text-sky-300 shrink-0 min-w-[52px] @[520px]:min-w-[60px]"
+          className="font-mono text-[10.5px] tabular-nums text-teal-400 shrink-0 min-w-[54px] @[520px]:min-w-[62px]"
         >
           {formatTimecode(sliderTime, fps)}
         </span>
 
         {/* Preview Seek Slider */}
         <div className="relative flex-1 min-w-[64px] flex items-center h-5 group">
-          <div className="pointer-events-none absolute inset-x-0 h-1.5 rounded-full bg-[#07090F] border border-white/[0.08] overflow-hidden">
+          <div className="pointer-events-none absolute inset-x-0 h-1 rounded-full bg-white/[0.08] overflow-hidden">
             <div
               ref={progressFillRef}
-              className="h-full rounded-full bg-gradient-to-r from-cyan-400 via-purple-500 to-pink-500"
+              className="h-full rounded-full bg-teal-400"
               style={{
                 width: `${totalDuration > 0 ? clamp((sliderTime / totalDuration) * 100, 0, 100) : 0}%`,
               }}
@@ -993,7 +1001,7 @@ export function PreviewCanvas({
           className={`glow-btn h-6 @[520px]:h-7 px-1.5 @[520px]:px-2 rounded-md text-[10.5px] font-medium border flex items-center gap-1 whitespace-nowrap shrink-0 ${
             previewScale === 'half'
               ? 'text-amber-300 bg-amber-500/12 border-amber-400/30'
-              : 'text-sky-300 bg-sky-500/12 border-sky-400/30'
+              : 'text-teal-300 bg-teal-500/12 border-teal-400/30'
           }`}
           title="Toggle preview render resolution (HD Preview / 1/2 Res)"
         >

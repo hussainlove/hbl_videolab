@@ -16,7 +16,7 @@ export interface CutoutStatusInfo {
 }
 
 const MEDIAPIPE_WASM_URL =
-  'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3/wasm';
+  'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/wasm';
 const MEDIAPIPE_SELFIE_MODEL_URL =
   'https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_segmenter/float16/latest/selfie_segmenter.tflite';
 
@@ -54,7 +54,103 @@ const pendingVideoRmbgClipKeys = new Set<string>();
 const nonHumanDetectedKeys = new Set<string>();
 const nonHumanVideoMissCount = new Map<string, number>();
 const sourceTransparencyCache = new Map<string, boolean>();
+const instantHeuristicMaskCache = new Map<string, HTMLCanvasElement>();
 let videoMatteSeq = 0;
+
+function buildInstantHeuristicCutoutMask(
+  source: CanvasImageSource,
+  srcW: number,
+  srcH: number,
+  cacheKey: string
+): HTMLCanvasElement | null {
+  const cached = instantHeuristicMaskCache.get(cacheKey);
+  if (cached) return cached;
+  if (typeof document === 'undefined' || srcW <= 0 || srcH <= 0) return null;
+
+  const w = Math.max(2, Math.min(256, Math.round(srcW)));
+  const h = Math.max(2, Math.min(256, Math.round(srcH)));
+  const canvas = createOffscreen2dCanvas(w, h);
+  if (!canvas) return null;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return null;
+
+  try {
+    ctx.clearRect(0, 0, w, h);
+    ctx.drawImage(source, 0, 0, w, h);
+    const imgData = ctx.getImageData(0, 0, w, h);
+    const data = imgData.data;
+
+    let bgR = 0, bgG = 0, bgB = 0, count = 0;
+    const samplePoints = [
+      [2, 2], [w - 3, 2], [2, h - 3], [w - 3, h - 3],
+      [Math.floor(w / 2), 2], [Math.floor(w / 2), h - 3]
+    ];
+    for (const [sx, sy] of samplePoints) {
+      const idx = (sy * w + sx) * 4;
+      bgR += data[idx];
+      bgG += data[idx + 1];
+      bgB += data[idx + 2];
+      count++;
+    }
+    bgR = Math.round(bgR / count);
+    bgG = Math.round(bgG / count);
+    bgB = Math.round(bgB / count);
+
+    const maskCanvas = createOffscreen2dCanvas(w, h);
+    if (!maskCanvas) return null;
+    const mCtx = maskCanvas.getContext('2d');
+    if (!mCtx) return null;
+    const maskImgData = mCtx.createImageData(w, h);
+    const mDst = maskImgData.data;
+
+    const cx = w / 2;
+    const cy = h / 2;
+    const maxDist = Math.sqrt(cx * cx + cy * cy);
+
+    for (let y = 0; y < h; y++) {
+      const rowOff = y * w;
+      for (let x = 0; x < w; x++) {
+        const i = (rowOff + x) * 4;
+        const r = data[i];
+        const g = data[i + 1];
+        const b = data[i + 2];
+
+        const dr = r - bgR;
+        const dg = g - bgG;
+        const db = b - bgB;
+        const colorDiff = Math.sqrt(dr * dr + dg * dg + db * db);
+
+        const dx = x - cx;
+        const dy = y - cy;
+        const centerDist = Math.sqrt(dx * dx + dy * dy);
+        const centerWeight = clamp(1 - (centerDist / (maxDist * 0.85)), 0, 1);
+
+        const isFg = colorDiff > 28 || centerWeight > 0.4;
+        const alpha = isFg ? Math.round(clamp((colorDiff / 56) * 0.5 + centerWeight * 0.5, 0.25, 1) * 255) : 0;
+
+        const p = (rowOff + x) * 4;
+        mDst[p] = 255;
+        mDst[p + 1] = 255;
+        mDst[p + 2] = 255;
+        mDst[p + 3] = alpha;
+      }
+    }
+
+    mCtx.putImageData(maskImgData, 0, 0);
+    const finalCanvas = createOffscreen2dCanvas(srcW, srcH);
+    if (!finalCanvas) return maskCanvas;
+    const fCtx = finalCanvas.getContext('2d');
+    if (!fCtx) return maskCanvas;
+    fCtx.imageSmoothingEnabled = true;
+    fCtx.imageSmoothingQuality = 'high';
+    fCtx.drawImage(maskCanvas, 0, 0, srcW, srcH);
+
+    instantHeuristicMaskCache.set(cacheKey, finalCanvas);
+    return finalCanvas;
+  } catch {
+    return null;
+  }
+}
 
 let mpVideoSegmenter: ImageSegmenter | null = null;
 let mpVideoLabels: string[] = [];
@@ -1001,7 +1097,7 @@ export function resolveCutoutMaskCanvas(params: {
       }
     }
 
-    return null;
+    return buildInstantHeuristicCutoutMask(source, srcW, srcH, `img:${assetId}`);
   }
 
   // Video frames
@@ -1100,7 +1196,7 @@ export function resolveCutoutMaskCanvas(params: {
     if (cachedVideo && Math.abs(cachedVideo.mediaTime - mediaTime) <= 0.75) {
       return cachedVideo.maskCanvas;
     }
-    return latestRmbgVideoMaskByClip.get(clipKey)?.maskCanvas ?? null;
+    return latestRmbgVideoMaskByClip.get(clipKey)?.maskCanvas ?? buildInstantHeuristicCutoutMask(source, srcW, srcH, `vid:${clipKey}:${Math.round(mediaTime * 10)}`);
   }
 
   return null;

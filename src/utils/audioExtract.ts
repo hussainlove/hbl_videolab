@@ -85,14 +85,14 @@ export function hasAudibleAudio(samples: Float32Array, scale = 1): boolean {
 
 function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
-    const timer = window.setTimeout(() => reject(new Error(`${label} timed out`)), timeoutMs);
+    const timer = globalThis.setTimeout(() => reject(new Error(`${label} timed out`)), timeoutMs);
     promise.then(
       (val) => {
-        window.clearTimeout(timer);
+        globalThis.clearTimeout(timer);
         resolve(val);
       },
       (err) => {
-        window.clearTimeout(timer);
+        globalThis.clearTimeout(timer);
         reject(err);
       }
     );
@@ -106,7 +106,7 @@ async function fetchWithTimeout(
   label: string
 ): Promise<Response> {
   const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  const timer = globalThis.setTimeout(() => controller.abort(), timeoutMs);
   try {
     return await fetch(input, {
       ...(init ?? {}),
@@ -118,7 +118,7 @@ async function fetchWithTimeout(
     }
     throw err;
   } finally {
-    window.clearTimeout(timer);
+    globalThis.clearTimeout(timer);
   }
 }
 
@@ -799,8 +799,22 @@ export async function extractTimelineAudioForCaptioning(
           bytes[i] = binary.charCodeAt(i);
         }
         const Ctx =
-          window.AudioContext ||
-          (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+          typeof window !== 'undefined'
+            ? window.AudioContext ||
+              (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+            : undefined;
+        if (!Ctx) {
+          if (!rawFfFallback) {
+            rawFfFallback = {
+              audioBase64: ff.audioBase64,
+              mimeType: ff.mimeType,
+              duration: Number((ff.duration / speedMult).toFixed(2)),
+              startOffset: Number(clip.startTime.toFixed(2)),
+              method: 'ffmpeg',
+            };
+          }
+          continue;
+        }
         const tempCtx = new Ctx();
         try {
           buf = await withTimeout(

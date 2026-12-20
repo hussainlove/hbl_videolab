@@ -248,7 +248,15 @@ function normalizeTrackSettings(
 }
 
 export default function App() {
-  const [activeView, setActiveView] = useState<'home' | 'editor'>('home');
+  const [activeView, setActiveView] = useState<'home' | 'editor'>(() => {
+    try {
+      const savedView = localStorage.getItem('framecut_active_view');
+      const savedProjId = localStorage.getItem('framecut_active_project_id');
+      return savedView === 'editor' && savedProjId ? 'editor' : 'home';
+    } catch {
+      return 'home';
+    }
+  });
   const [projects, setProjects] = useState<StoredProjectRecord[]>([]);
   const [isProjectsLoading, setIsProjectsLoading] = useState(true);
   const [currentProjectId, setCurrentProjectId] = useState<string | null>(null);
@@ -397,6 +405,7 @@ export default function App() {
   const lastAutoSavedAtRef = useRef<number | null>(null);
   lastAutoSavedAtRef.current = lastAutoSavedAt;
   const embeddedMediaCacheRef = useRef<Map<string, string>>(new Map());
+  const handleOpenProjectRef = useRef<((projectId: string) => Promise<void>) | null>(null);
 
   const activeViewRef = useRef(activeView);
   activeViewRef.current = activeView;
@@ -586,6 +595,15 @@ export default function App() {
         if (!cancelled) {
           setProjects(workspace.projects);
           setCurrentProjectId(workspace.currentProjectId);
+          const savedView = localStorage.getItem('framecut_active_view');
+          const savedProjectId = localStorage.getItem('framecut_active_project_id') || workspace.currentProjectId;
+          if (savedView === 'editor' && savedProjectId) {
+            const match = workspace.projects.find((p) => p.id === savedProjectId);
+            if (match) {
+              setActiveView('editor');
+              void handleOpenProjectRef.current?.(savedProjectId);
+            }
+          }
         }
       } finally {
         if (!cancelled) {
@@ -6038,11 +6056,15 @@ export default function App() {
       lastAutoSavedAtRef.current = restoredAutoSave;
 
       await setCurrentProjectIdInDb(loaded.id);
+      localStorage.setItem('framecut_active_view', 'editor');
+      localStorage.setItem('framecut_active_project_id', loaded.id);
+      handleOpenProjectRef.current = handleOpenProject;
       isProjectHydratedRef.current = true;
       setActiveView('editor');
     },
     [resetRuntimeCachesForProjectSwitch]
   );
+  handleOpenProjectRef.current = handleOpenProject;
 
   // Auto-recover interrupted export if the browser refreshed mid-export
   useEffect(() => {
@@ -6235,6 +6257,8 @@ export default function App() {
     const updatedList = await listProjectsFromDb();
     setProjects(updatedList);
     setPropertiesTarget(null);
+    localStorage.setItem('framecut_active_view', 'home');
+    localStorage.removeItem('framecut_active_project_id');
     setActiveView('home');
   }, [stopAllAudioNodes, buildCurrentProjectRecord, syncLinkedFileNow]);
 
@@ -6246,6 +6270,9 @@ export default function App() {
       if (activeProjectIdRef.current === projectId) {
         activeProjectIdRef.current = null;
         setActiveProjectId(null);
+        localStorage.setItem('framecut_active_view', 'home');
+        localStorage.removeItem('framecut_active_project_id');
+        setActiveView('home');
       }
       setCurrentProjectId((prev) =>
         prev === projectId ? updatedList[0]?.id ?? null : prev
@@ -6844,6 +6871,7 @@ export default function App() {
           projectName={projectName}
           onChangeProjectName={setProjectName}
           aspectRatio={aspectRatio}
+          onChangeAspectRatio={setAspectRatio}
           fps={fps}
           onChangeFps={setFps}
           totalDuration={totalDuration}

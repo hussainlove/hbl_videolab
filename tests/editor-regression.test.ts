@@ -191,9 +191,9 @@ test('playbackSync guards seeking, buffering hold, load thrashing, and idle unlo
     true
   );
 
-  // Deadband inside 140ms preserves exact clip speed with zero audio warble
+  // Deadband inside 180ms preserves exact clip speed with zero audio warble
   const deadband = resolveVideoSyncAction({
-    targetVideoTime: 5.05,
+    targetVideoTime: 5.12,
     currentVideoTime: 5.0,
     baseSpeed: 1,
     paused: false,
@@ -203,9 +203,9 @@ test('playbackSync guards seeking, buffering hold, load thrashing, and idle unlo
   });
   assert.deepEqual(deadband, { kind: 'set-rate', rate: 1 });
 
-  // Gentle rate nudge between 140ms and 550ms
+  // Gentle rate nudge between 180ms and 1.25s
   const nudge = resolveVideoSyncAction({
-    targetVideoTime: 5.3,
+    targetVideoTime: 5.5,
     currentVideoTime: 5.0,
     baseSpeed: 1,
     paused: false,
@@ -218,31 +218,32 @@ test('playbackSync guards seeking, buffering hold, load thrashing, and idle unlo
     assert.ok(nudge.rate > 1 && nudge.rate <= 1.03);
   }
 
-  // Only triggers corrective seek past 550ms AND >900ms cooldown
+  // Only triggers corrective seek past 1.25s AND >2200ms cooldown
   const throttled = resolveVideoSyncAction({
-    targetVideoTime: 6.0,
+    targetVideoTime: 6.5,
     currentVideoTime: 5.0,
     baseSpeed: 1,
-    paused: false,
-    seeking: false,
-    nowPerf: 1500,
-    lastCorrectiveSeekPerf: 1000,
-  });
-  assert.notEqual(throttled.kind, 'seek-and-lock');
-
-  const seek = resolveVideoSyncAction({
-    targetVideoTime: 6.0,
-    currentVideoTime: 5.0,
-    baseSpeed: 1.5,
     paused: false,
     seeking: false,
     nowPerf: 2500,
     lastCorrectiveSeekPerf: 1000,
   });
-  assert.deepEqual(seek, { kind: 'seek-and-lock', targetTime: 6.0, rate: 1.5 });
+  assert.notEqual(throttled.kind, 'seek-and-lock');
 
-  // Clock step advances smoothly without artificial buffer stall holds
-  const smoothStep = computeClockStep({
+  const seek = resolveVideoSyncAction({
+    targetVideoTime: 6.5,
+    currentVideoTime: 5.0,
+    baseSpeed: 1.5,
+    paused: false,
+    seeking: false,
+    nowPerf: 3500,
+    lastCorrectiveSeekPerf: 1000,
+  });
+  assert.deepEqual(seek, { kind: 'seek-and-lock', targetTime: 6.5, rate: 1.5 });
+
+  // Clock step briefly holds while an active video is buffering/seeking (up to maxHoldMs),
+  // then releases smoothly so playback never deadlocks.
+  const holdStep = computeClockStep({
     playhead: 2.0,
     dt: 0.016,
     nowPerf: 1000,
@@ -250,8 +251,19 @@ test('playbackSync guards seeking, buffering hold, load thrashing, and idle unlo
     isAnyActiveVideoStalled: true,
     maxHoldMs: 380,
   });
-  assert.equal(smoothStep.heldForBuffer, false);
-  assert.ok(smoothStep.nextPlayhead > 2.0);
+  assert.equal(holdStep.heldForBuffer, true);
+  assert.equal(holdStep.nextPlayhead, 2.0);
+
+  const releaseStep = computeClockStep({
+    playhead: 2.0,
+    dt: 0.016,
+    nowPerf: 1450,
+    bufferWaitSince: holdStep.nextBufferWaitSince,
+    isAnyActiveVideoStalled: true,
+    maxHoldMs: 380,
+  });
+  assert.equal(releaseStep.heldForBuffer, false);
+  assert.ok(releaseStep.nextPlayhead > 2.0);
 
   // Monotonic phase-lock never jumps backward
   const phaseLock = computeClockStep({
@@ -410,7 +422,7 @@ test('live playback skips redundant per-frame snapshot blits within 0.18s and ca
 });
 
 test('blend modes map cleanly and compositor renders blended layers + captions + selection boxes', () => {
-  assert.equal(BLEND_MODE_OPTIONS.length, 17);
+  assert.equal(BLEND_MODE_OPTIONS.length, 26);
   assert.equal(toCanvasBlendOperation(undefined), 'source-over');
   assert.equal(toCanvasBlendOperation('normal'), 'source-over');
   assert.equal(toCanvasBlendOperation('screen'), 'screen');
@@ -1051,8 +1063,8 @@ test('30-minute (1800s) voice audio segments completely across all windows from 
   // 30 minutes = 1800s at 16kHz with continuous spoken energy
   const totalSec = 1800;
   const pcm16k = new Float32Array(totalSec * 16000);
-  // Populate audible tone samples at key intervals inside every 60s block from 0:00 to 29:50
-  for (let sec = 0; sec < totalSec; sec += 60) {
+  // Populate audible tone samples inside every 25s window from 0:00 to 29:55
+  for (let sec = 0; sec < totalSec; sec += 25) {
     const startIdx = sec * 16000;
     for (let i = 0; i < 4000; i++) {
       pcm16k[startIdx + i] = Math.sin((2 * Math.PI * 260 * i) / 16000) * 0.25;
@@ -1068,10 +1080,10 @@ test('30-minute (1800s) voice audio segments completely across all windows from 
     pcm16k,
   });
 
-  assert.equal(segments.length, 30, '30-minute audio must produce all 30 x 60s segments');
+  assert.equal(segments.length, 72, '30-minute audio must produce all 72 x 25s segments');
   assert.equal(segments[0].offsetSec, 0);
-  assert.equal(segments[29].offsetSec, 1740, 'final segment must start at 29:00 covering up to 30:00');
-  assert.equal(segments[29].duration, 60);
+  assert.equal(segments[71].offsetSec, 1775, 'final segment must start at 29:35 covering up to 30:00');
+  assert.equal(segments[71].duration, 25);
   assert.ok(segments.every((s) => s.pcmSlice && s.pcmSlice.length > 0), 'every segment must retain PCM slice for fallback recovery');
 });
 

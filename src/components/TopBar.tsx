@@ -67,22 +67,22 @@ export function TopBar({
     : savedFileName || savedFolderPath || '';
   return (
     <header className="min-h-12 sm:min-h-13 h-auto shrink-0 studio-panel border-b border-white/[0.08] px-2 sm:px-4 lg:px-5 py-1.5 flex flex-wrap md:flex-nowrap items-center justify-between gap-1.5 sm:gap-3 lg:gap-5">
-      {/* Zone 1: Home Return + Brand Wordmark */}
-      <div className="order-1 flex items-center gap-1.5 sm:gap-2.5 shrink-0 min-w-0">
+      {/* Zone 1: Home Return + Brand Identity */}
+      <div className="order-1 flex items-center gap-2 sm:gap-3 shrink-0 min-w-0">
         {onGoHome && (
           <button
             type="button"
             onClick={onGoHome}
-            className="glow-btn flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 text-xs font-medium text-slate-300 hover:text-white bg-[#141822] border border-white/[0.1] rounded-lg whitespace-nowrap shrink-0"
-            title="Save & return to Projects Home Page"
+            className="glow-btn flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-300 hover:text-white bg-[#181C24] border border-white/[0.08] rounded-lg whitespace-nowrap shrink-0"
+            title="Save & return to Projects"
           >
-            <Home className="w-3.5 h-3.5 text-sky-400" />
+            <Home className="w-3.5 h-3.5 text-teal-400" />
             <span className="hidden sm:inline">Projects</span>
           </button>
         )}
         <BrandWordmark size="md" />
         {projectName && (
-          <span className="hidden xl:inline text-xs text-slate-400 truncate max-w-[160px] border-l border-white/[0.1] pl-2.5">
+          <span className="hidden xl:inline text-xs font-medium text-slate-400 truncate max-w-[180px] border-l border-white/[0.1] pl-3">
             {projectName}
           </span>
         )}
@@ -338,21 +338,19 @@ export function TopBar({
               ? `Auto pre-rendering timeline (${prerenderStatus.percent}%)`
               : 'Export Video'
           }
-          className="relative overflow-hidden glow-btn-prism px-2.5 sm:px-4 py-1.5 sm:py-2 text-xs font-semibold text-white disabled:opacity-40 disabled:shadow-none disabled:pointer-events-none rounded-lg whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400"
+          className="relative overflow-hidden bg-teal-500 hover:bg-teal-400 text-slate-950 font-semibold px-3 sm:px-4 py-1.5 sm:py-2 text-xs disabled:opacity-40 disabled:pointer-events-none rounded-lg whitespace-nowrap shrink-0 shadow-[0_1px_2px_rgba(0,0,0,0.4)] transition-colors"
         >
           <span>
-            Export<span className="hidden sm:inline"> Video</span>
+            Export
             {prerenderStatus?.state === 'rendering' && prerenderStatus.totalItems > 0 && (
-              <span className="ml-1.5 font-mono text-[10px] text-sky-100/90">
+              <span className="ml-1.5 font-mono text-[10px] text-slate-950/90 tabular-nums">
                 {prerenderStatus.percent}%
               </span>
             )}
           </span>
           {prerenderStatus && prerenderStatus.totalItems > 0 && prerenderStatus.state !== 'idle' && (
             <span
-              className={`absolute left-0 bottom-0 h-[2px] transition-[width] duration-200 ${
-                prerenderStatus.state === 'ready' ? 'bg-emerald-300/90' : 'bg-sky-200/90'
-              }`}
+              className="absolute left-0 bottom-0 h-[2px] bg-slate-950/75 transition-[width] duration-200"
               style={{ width: `${prerenderStatus.percent}%` }}
             />
           )}

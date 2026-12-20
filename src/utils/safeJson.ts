@@ -80,9 +80,14 @@ export async function safeReadResponseJson<T = unknown>(
     };
   }
 
+  const fallbackMsg =
+    res.status === 429
+      ? 'Server rate limit reached temporarily (HTTP 429).'
+      : `${contextLabel} returned non-JSON data${res.status ? ` (HTTP ${res.status})` : ''}.`;
+
   const parsed = safeParseJsonText<T>(rawText, {
     status: res.status,
-    fallbackMessage: `${contextLabel} returned non-JSON data${res.status ? ` (HTTP ${res.status})` : ''}.`,
+    fallbackMessage: fallbackMsg,
   });
 
   if (!parsed.ok) {

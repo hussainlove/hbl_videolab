@@ -89,6 +89,7 @@ interface InspectorProps {
   projectName: string;
   onChangeProjectName: (name: string) => void;
   aspectRatio: AspectRatio;
+  onChangeAspectRatio: (ratio: AspectRatio) => void;
   fps: 24 | 30 | 60;
   onChangeFps: (fps: 24 | 30 | 60) => void;
   totalDuration: number;
@@ -124,6 +125,7 @@ interface InspectorProps {
   width?: number;
 }
 
+const ASPECT_OPTIONS: AspectRatio[] = ['16:9', '9:16', '1:1', '4:5'];
 const TEXT_COLORS = ['#FFFFFF', '#F8FAFC', '#FDE68A', '#93C5FD', '#FCA5A5', '#111827'];
 
 function InspectorSearchInput({
@@ -258,6 +260,7 @@ export function Inspector({
   projectName,
   onChangeProjectName,
   aspectRatio,
+  onChangeAspectRatio,
   fps,
   onChangeFps,
   totalDuration,
@@ -912,17 +915,18 @@ export function Inspector({
         className="@container w-full lg:w-[var(--panel-w)] shrink-0 min-w-0 studio-panel lg:border-l border-white/[0.08] flex flex-col h-full overflow-y-auto overflow-x-hidden studio-scroll"
       >
         <div className="px-3 @[260px]:px-4 py-3.5 border-b border-white/[0.08] space-y-2.5">
-          <h2 className="text-xs font-semibold text-slate-200 tracking-wide">
-            Sequence Settings
+          <h2 className="text-xs font-semibold text-slate-100 tracking-wide flex items-center justify-between">
+            <span>Details</span>
+            <span className="text-[11px] font-medium text-teal-400">Studio</span>
           </h2>
           <InspectorSearchInput
             value={seqSearch}
             onChange={setSeqSearch}
-            placeholder="Search sequence settings & shortcuts..."
+            placeholder="Search details & shortcuts..."
           />
         </div>
 
-        <div className="p-3 @[260px]:p-4 space-y-5">
+        <div className="p-3 @[260px]:p-4 space-y-4">
           {(() => {
             const seqNeedle = seqSearch.trim().toLowerCase();
             const showSeq = (keywords: string) =>
@@ -950,56 +954,91 @@ export function Inspector({
             );
             return (
               <>
-                {showSeq('project title name') && (
-                  <div className="space-y-1.5">
-                    <label className="block text-xs text-slate-400">Project Title</label>
-                    <input
-                      type="text"
-                      value={projectName}
-                      onChange={(e) => onChangeProjectName(e.target.value)}
-                      placeholder="Untitled Sequence"
-                      className="w-full px-3 py-2 text-xs text-slate-100 bg-[#07090F] border border-white/[0.1] rounded-lg focus:outline-none focus:border-sky-400"
-                    />
+                {showSeq('project title name path') && (
+                  <div className="space-y-3 text-xs border-b border-white/[0.08] pb-3.5">
+                    <div className="space-y-1">
+                      <label className="text-[11px] text-slate-400">Name</label>
+                      <input
+                        type="text"
+                        value={projectName}
+                        onChange={(e) => onChangeProjectName(e.target.value)}
+                        placeholder="Untitled Project"
+                        className="w-full px-2.5 py-1.5 text-xs text-slate-100 bg-[#0A0C10] border border-white/[0.09] rounded-md focus:outline-none focus:border-teal-400"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <span className="text-[11px] text-slate-400 block">Workspace</span>
+                      <span className="text-[11px] font-mono text-slate-400 bg-[#0A0C10] px-2 py-1.5 rounded-md border border-white/[0.06] block truncate select-all">
+                        Local Projects / {projectName || 'Untitled Project'}
+                      </span>
+                    </div>
                   </div>
                 )}
 
-                {showSeq('timeline frame rate fps 24 30 60') && (
-                  <div className="space-y-1.5">
-                    <label className="block text-xs text-slate-400">Timeline Frame Rate</label>
-                    <div className="grid grid-cols-3 gap-1 p-1 bg-[#07090F] rounded-lg border border-white/[0.06]">
-                      {([24, 30, 60] as const).map((rate) => (
+                {showSeq('aspect ratio') && (
+                  <div className="space-y-1.5 text-xs border-b border-white/[0.08] pb-3.5">
+                    <span className="text-slate-400 text-[11px]">Aspect ratio</span>
+                    <div className="flex gap-1">
+                      {ASPECT_OPTIONS.map((ratio) => (
                         <button
-                          key={rate}
+                          key={ratio}
                           type="button"
-                          onClick={() => onChangeFps(rate)}
-                          className={`glow-btn py-1.5 text-xs font-mono rounded-md border border-transparent ${
-                            fps === rate
-                              ? 'bg-[#1A2130] text-white'
-                              : 'text-slate-400 hover:text-white'
+                          onClick={() => onChangeAspectRatio(ratio)}
+                          className={`flex-1 py-1 text-[11px] font-mono rounded border ${
+                            aspectRatio === ratio
+                              ? 'bg-teal-500/20 text-teal-300 border-teal-500/40 font-semibold'
+                              : 'bg-[#07090F] text-slate-400 border-white/[0.08] hover:text-white'
                           }`}
                         >
-                          {rate} fps
+                          {ratio}
                         </button>
                       ))}
                     </div>
                   </div>
                 )}
 
-                {showSeq('canvas output total duration active clips resolution') && (
-                  <div className="pt-3 border-t border-white/[0.08] space-y-2.5 text-xs">
+                {showSeq('resolution color space frame rate fps') && (
+                  <div className="space-y-2 text-xs border-b border-white/[0.08] pb-3.5">
                     <div className="flex items-center justify-between">
-                      <span className="text-slate-400">Canvas Output</span>
-                      <span className="font-mono text-slate-200">
-                        {dims.width} × {dims.height}
+                      <span className="text-slate-400 text-[11px]">Resolution</span>
+                      <span className="font-mono text-slate-200 text-[11px]">
+                        {dims.width} × {dims.height} (Adapted)
                       </span>
                     </div>
                     <div className="flex items-center justify-between">
-                      <span className="text-slate-400">Total Duration</span>
-                      <span className="font-mono text-slate-200">{formatShortTime(totalDuration)}</span>
+                      <span className="text-slate-400 text-[11px]">Color space</span>
+                      <span className="font-mono text-slate-300 text-[11px]">SDR - Rec.709</span>
                     </div>
                     <div className="flex items-center justify-between">
-                      <span className="text-slate-400">Active Clips</span>
-                      <span className="font-mono text-slate-200">{clipCount}</span>
+                      <span className="text-slate-400 text-[11px]">Frame rate</span>
+                      <div className="flex gap-1">
+                        {([24, 30, 60] as const).map((rate) => (
+                          <button
+                            key={rate}
+                            type="button"
+                            onClick={() => onChangeFps(rate)}
+                            className={`px-2 py-0.5 text-[11px] font-mono rounded border ${
+                              fps === rate
+                                ? 'bg-teal-500/20 text-teal-300 border-teal-500/40 font-semibold'
+                                : 'bg-[#07090F] text-slate-400 border-white/[0.08] hover:text-white'
+                            }`}
+                          >
+                            {rate}fps
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-slate-400 text-[11px]">Imported media</span>
+                      <span className="text-[11px] text-slate-300">Original location</span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-slate-400 text-[11px]">Proxy</span>
+                      <span className="text-[11px] text-slate-400 font-mono">Turned off</span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-slate-400 text-[11px]">Arrange layers</span>
+                      <span className="text-[11px] text-teal-400 font-mono">Turned on</span>
                     </div>
                   </div>
                 )}

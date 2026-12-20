@@ -96,6 +96,24 @@ function isRetryableHttpStatus(status: number): boolean {
   return status === 408 || status === 429 || (status >= 500 && status <= 599);
 }
 
+const RATE_LIMIT_BACKOFF_MS = [6000, 12000, 20000, 30000, 45000, 60000];
+
+function getRateLimitBackoffMs(res: Response | null, hitIndex: number): number {
+  const retryAfter = res?.headers.get('retry-after')?.trim();
+  if (retryAfter) {
+    const secs = Number(retryAfter);
+    if (Number.isFinite(secs) && secs > 0) {
+      return Math.min(60000, Math.max(4000, Math.round(secs * 1000)));
+    }
+    const dateMs = Date.parse(retryAfter);
+    if (Number.isFinite(dateMs)) {
+      return Math.min(60000, Math.max(4000, dateMs - Date.now()));
+    }
+  }
+  const base = RATE_LIMIT_BACKOFF_MS[Math.min(Math.max(0, hitIndex), RATE_LIMIT_BACKOFF_MS.length - 1)];
+  return base + Math.round(Math.random() * 1200);
+}
+
 function isHtmlResponseHeader(res: Response): boolean {
   const ct = (res.headers.get('content-type') || '').toLowerCase();
   return ct.includes('text/html') || ct.includes('application/xhtml+xml');
@@ -276,10 +294,17 @@ async function uploadBlobToExportJob(
 ): Promise<void> {
   if (blob.size <= DIRECT_EXPORT_CHUNK_BYTES) {
     let lastErr: unknown;
-    for (let attempt = 0; attempt < 5; attempt++) {
+    let nextDelayMs = 0;
+    let rateLimitHits = 0;
+    for (let attempt = 0; attempt < 7; attempt++) {
       if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
       if (attempt > 0) {
-        await sleepWithAbort(UPLOAD_BACKOFF_MS[Math.min(attempt - 1, UPLOAD_BACKOFF_MS.length - 1)], signal);
+        const waitMs =
+          nextDelayMs > 0
+            ? nextDelayMs
+            : UPLOAD_BACKOFF_MS[Math.min(attempt - 1, UPLOAD_BACKOFF_MS.length - 1)];
+        nextDelayMs = 0;
+        await sleepWithAbort(waitMs, signal);
       }
       try {
         const headers: Record<string, string> = {
@@ -306,7 +331,10 @@ async function uploadBlobToExportJob(
           const txt = await res.text().catch(() => '');
           const parsedErr = safeParseJsonText<{ error?: string }>(txt, {
             status: res.status,
-            fallbackMessage: `Upload failed (${res.status}) for ${assetKey}`,
+            fallbackMessage:
+              res.status === 429
+                ? `Rate limit reached uploading ${assetKey} (HTTP 429)`
+                : `Upload failed (${res.status}) for ${assetKey}`,
           });
           const errMsg =
             (parsedErr.ok ? parsedErr.data?.error : parsedErr.error) ||
@@ -317,6 +345,10 @@ async function uploadBlobToExportJob(
             (parsedErr.ok === false && parsedErr.isHtml && res.status !== 413) ||
             isHtmlResponseHeader(res);
           if (!retryable) throw err;
+          if (res.status === 429) {
+            nextDelayMs = getRateLimitBackoffMs(res, rateLimitHits);
+            rateLimitHits++;
+          }
           lastErr = err;
           continue;
         }
@@ -338,10 +370,17 @@ async function uploadBlobToExportJob(
     const end = Math.min(blob.size, start + DIRECT_EXPORT_CHUNK_BYTES);
     const slice = blob.slice(start, end);
     let lastErr: unknown;
-    for (let attempt = 0; attempt < 6; attempt++) {
+    let nextDelayMs = 0;
+    let rateLimitHits = 0;
+    for (let attempt = 0; attempt < 8; attempt++) {
       if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
       if (attempt > 0) {
-        await sleepWithAbort(UPLOAD_BACKOFF_MS[Math.min(attempt - 1, UPLOAD_BACKOFF_MS.length - 1)], signal);
+        const waitMs =
+          nextDelayMs > 0
+            ? nextDelayMs
+            : UPLOAD_BACKOFF_MS[Math.min(attempt - 1, UPLOAD_BACKOFF_MS.length - 1)];
+        nextDelayMs = 0;
+        await sleepWithAbort(waitMs, signal);
       }
       try {
         const res = await fetchWithSignalTimeout(
@@ -365,7 +404,10 @@ async function uploadBlobToExportJob(
           const txt = await res.text().catch(() => '');
           const parsedErr = safeParseJsonText<{ error?: string }>(txt, {
             status: res.status,
-            fallbackMessage: `Chunk upload failed (${res.status}) for ${assetKey}`,
+            fallbackMessage:
+              res.status === 429
+                ? `Rate limit reached uploading ${assetKey} (HTTP 429)`
+                : `Chunk upload failed (${res.status}) for ${assetKey}`,
           });
           const errMsg =
             (parsedErr.ok ? parsedErr.data?.error : parsedErr.error) ||
@@ -376,6 +418,10 @@ async function uploadBlobToExportJob(
             (parsedErr.ok === false && parsedErr.isHtml && res.status !== 413) ||
             isHtmlResponseHeader(res);
           if (!retryable) throw err;
+          if (res.status === 429) {
+            nextDelayMs = getRateLimitBackoffMs(res, rateLimitHits);
+            rateLimitHits++;
+          }
           lastErr = err;
           continue;
         }
@@ -567,10 +613,14 @@ export class ExportJobNotFoundError extends Error {
   }
 }
 
-export async function cancelServerDirectExport(jobId: string): Promise<void> {
+export async function cancelServerDirectExport(
+  jobId: string,
+  options?: { discard?: boolean }
+): Promise<void> {
   if (!jobId) return;
   try {
-    await fetch(`/api/export/cancel/${encodeURIComponent(jobId)}`, {
+    const suffix = options?.discard ? '?discard=1' : '';
+    await fetch(`/api/export/cancel/${encodeURIComponent(jobId)}${suffix}`, {
       method: 'POST',
       keepalive: true,
     });
@@ -1398,11 +1448,15 @@ export async function exportProjectDirect(params: {
 
     let startOk = false;
     let startErr: unknown = null;
-    const startRetryDelays = [0, 800, 1800, 3200];
+    const startRetryDelays = [0, 800, 1800, 3200, 5000, 7500, 10000];
+    let nextStartDelayMs = 0;
+    let startRateLimitHits = 0;
     for (let attempt = 0; attempt < startRetryDelays.length; attempt++) {
       if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
       if (attempt > 0) {
-        await sleepWithAbort(startRetryDelays[attempt], signal);
+        const waitMs = nextStartDelayMs > 0 ? nextStartDelayMs : startRetryDelays[attempt];
+        nextStartDelayMs = 0;
+        await sleepWithAbort(waitMs, signal);
       }
       try {
         const startRes = await fetchWithSignalTimeout(
@@ -1432,6 +1486,10 @@ export async function exportProjectDirect(params: {
             isHtmlResponseHeader(startRes);
           if (!retryable) {
             throw new Error(msg);
+          }
+          if (startRes.status === 429) {
+            nextStartDelayMs = getRateLimitBackoffMs(startRes, startRateLimitHits);
+            startRateLimitHits++;
           }
           startErr = new Error(msg);
           continue;
@@ -1505,11 +1563,24 @@ async function pollAndDownloadDirectExport(params: PollAndDownloadParams): Promi
   let lastBitrateKbps = 0;
   let lastElapsedMs = 0;
   let consecutivePollFailures = 0;
+  let consecutiveRateLimits = 0;
   let consecutiveNotFound = 0;
+  let pollCount = 0;
+  let lastPhase: RenderProgress['phase'] = 'encoding';
+
+  const getNextPollIntervalMs = (): number => {
+    if (pollCount === 0) return 300;
+    if (lastPhase === 'muxing') return 1000;
+    const elapsedMs = performance.now() - startTimeMs;
+    if (pollCount < 6 && elapsedMs < 10000) return 900;
+    if (elapsedMs < 120000) return 1800;
+    return 3200;
+  };
 
   while (true) {
     if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
-    await sleepWithAbort(220, signal);
+    await sleepWithAbort(getNextPollIntervalMs(), signal);
+    pollCount++;
     if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
 
     let statusRes: Response;
@@ -1526,7 +1597,7 @@ async function pollAndDownloadDirectExport(params: PollAndDownloadParams): Promi
         throw pollErr;
       }
       consecutivePollFailures++;
-      if (consecutivePollFailures > 20) {
+      if (consecutivePollFailures > 40) {
         throw pollErr instanceof Error
           ? pollErr
           : new Error('Lost connection while checking export progress.');
@@ -1539,7 +1610,7 @@ async function pollAndDownloadDirectExport(params: PollAndDownloadParams): Promi
         bitrateKbps: lastBitrateKbps > 0 ? lastBitrateKbps : undefined,
         stageLabel: 'Reconnecting to export progress...',
       });
-      await sleepWithAbort(Math.min(3500, 500 * Math.pow(1.35, consecutivePollFailures - 1)), signal);
+      await sleepWithAbort(Math.min(10000, 750 * Math.pow(1.35, consecutivePollFailures - 1)), signal);
       continue;
     }
 
@@ -1547,10 +1618,25 @@ async function pollAndDownloadDirectExport(params: PollAndDownloadParams): Promi
       if (statusRes.status === 404) {
         consecutiveNotFound++;
         if (consecutiveNotFound <= notFoundRetries) {
-          await sleepWithAbort(750, signal);
+          await sleepWithAbort(1000, signal);
           continue;
         }
         throw new ExportJobNotFoundError('Export session was not found on server.');
+      }
+      if (statusRes.status === 429) {
+        consecutiveRateLimits++;
+        if (consecutiveRateLimits <= 60) {
+          emitProgress(lastPhase, lastMappedPercent, {
+            currentFrame: lastFrameCount,
+            fpsSpeed: lastFpsSpeed,
+            realtimeFactor: lastRealtimeFactor,
+            outputBytes: lastOutputBytes > 0 ? lastOutputBytes : undefined,
+            bitrateKbps: lastBitrateKbps > 0 ? lastBitrateKbps : undefined,
+            stageLabel: 'Server busy — waiting briefly to sync progress (export still running)...',
+          });
+          await sleepWithAbort(getRateLimitBackoffMs(statusRes, consecutiveRateLimits - 1), signal);
+          continue;
+        }
       }
       const parsedErr = await safeReadResponseJson<{ error?: string }>(
         statusRes,
@@ -1561,9 +1647,9 @@ async function pollAndDownloadDirectExport(params: PollAndDownloadParams): Promi
         isRetryableHttpStatus(statusRes.status) ||
         parsedErr.isHtml ||
         isHtmlResponseHeader(statusRes);
-      if (retryable && consecutivePollFailures < 20) {
+      if (retryable && consecutivePollFailures < 40) {
         consecutivePollFailures++;
-        emitProgress('encoding', lastMappedPercent, {
+        emitProgress(lastPhase, lastMappedPercent, {
           currentFrame: lastFrameCount,
           fpsSpeed: lastFpsSpeed,
           realtimeFactor: lastRealtimeFactor,
@@ -1571,7 +1657,7 @@ async function pollAndDownloadDirectExport(params: PollAndDownloadParams): Promi
           bitrateKbps: lastBitrateKbps > 0 ? lastBitrateKbps : undefined,
           stageLabel: 'Reconnecting to export progress...',
         });
-        await sleepWithAbort(Math.min(3500, 500 * Math.pow(1.35, consecutivePollFailures - 1)), signal);
+        await sleepWithAbort(Math.min(10000, 750 * Math.pow(1.35, consecutivePollFailures - 1)), signal);
         continue;
       }
       throw new Error(msg);
@@ -1596,8 +1682,8 @@ async function pollAndDownloadDirectExport(params: PollAndDownloadParams): Promi
 
     if (!parsedStatus.ok || !parsedStatus.data) {
       consecutivePollFailures++;
-      if (consecutivePollFailures <= 20) {
-        emitProgress('encoding', lastMappedPercent, {
+      if (consecutivePollFailures <= 40) {
+        emitProgress(lastPhase, lastMappedPercent, {
           currentFrame: lastFrameCount,
           fpsSpeed: lastFpsSpeed,
           realtimeFactor: lastRealtimeFactor,
@@ -1605,7 +1691,7 @@ async function pollAndDownloadDirectExport(params: PollAndDownloadParams): Promi
           bitrateKbps: lastBitrateKbps > 0 ? lastBitrateKbps : undefined,
           stageLabel: 'Reconnecting to export progress...',
         });
-        await sleepWithAbort(Math.min(3500, 500 * Math.pow(1.35, consecutivePollFailures - 1)), signal);
+        await sleepWithAbort(Math.min(10000, 750 * Math.pow(1.35, consecutivePollFailures - 1)), signal);
         continue;
       }
       throw new Error(
@@ -1614,6 +1700,7 @@ async function pollAndDownloadDirectExport(params: PollAndDownloadParams): Promi
     }
 
     consecutivePollFailures = 0;
+    consecutiveRateLimits = 0;
     consecutiveNotFound = 0;
 
     const st = parsedStatus.data;
@@ -1641,6 +1728,7 @@ async function pollAndDownloadDirectExport(params: PollAndDownloadParams): Promi
         : st.stage === 'muxing'
         ? 'muxing'
         : 'encoding';
+    lastPhase = activePhase;
 
     if (activePhase === 'encoding' && !seenEncodingFrame && (st.frame > 0 || st.fpsSpeed > 0)) {
       seenEncodingFrame = true;
@@ -1716,11 +1804,18 @@ async function pollAndDownloadDirectExport(params: PollAndDownloadParams): Promi
       );
       let chunkBlob: Blob | null = null;
       let chunkErr: unknown = null;
+      let nextChunkDelayMs = 0;
+      let chunkRateLimits = 0;
 
-      for (let attempt = 0; attempt < 4; attempt++) {
+      for (let attempt = 0; attempt < 7; attempt++) {
         if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
         if (attempt > 0) {
-          await sleepWithAbort(UPLOAD_BACKOFF_MS[Math.min(attempt - 1, UPLOAD_BACKOFF_MS.length - 1)], signal);
+          const waitMs =
+            nextChunkDelayMs > 0
+              ? nextChunkDelayMs
+              : UPLOAD_BACKOFF_MS[Math.min(attempt - 1, UPLOAD_BACKOFF_MS.length - 1)];
+          nextChunkDelayMs = 0;
+          await sleepWithAbort(waitMs, signal);
         }
         try {
           const chunkRes = await fetchWithSignalTimeout(
@@ -1747,6 +1842,10 @@ async function pollAndDownloadDirectExport(params: PollAndDownloadParams): Promi
               Boolean(parsedDlErr?.isHtml) ||
               isHtmlResponseHeader(chunkRes);
             if (!retryable) throw err;
+            if (chunkRes.status === 429) {
+              nextChunkDelayMs = getRateLimitBackoffMs(chunkRes, chunkRateLimits);
+              chunkRateLimits++;
+            }
             chunkErr = err;
             continue;
           }
@@ -1818,10 +1917,17 @@ async function pollAndDownloadDirectExport(params: PollAndDownloadParams): Promi
 
   if (!blob) {
     let lastDlErr: unknown = null;
-    for (let attempt = 0; attempt < 4; attempt++) {
+    let nextDlDelayMs = 0;
+    let dlRateLimits = 0;
+    for (let attempt = 0; attempt < 7; attempt++) {
       if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
       if (attempt > 0) {
-        await sleepWithAbort(UPLOAD_BACKOFF_MS[Math.min(attempt - 1, UPLOAD_BACKOFF_MS.length - 1)], signal);
+        const waitMs =
+          nextDlDelayMs > 0
+            ? nextDlDelayMs
+            : UPLOAD_BACKOFF_MS[Math.min(attempt - 1, UPLOAD_BACKOFF_MS.length - 1)];
+        nextDlDelayMs = 0;
+        await sleepWithAbort(waitMs, signal);
       }
       try {
         const dlRes = await fetchWithSignalTimeout(
@@ -1844,6 +1950,10 @@ async function pollAndDownloadDirectExport(params: PollAndDownloadParams): Promi
             Boolean(parsedDlErr?.isHtml) ||
             isHtmlResponseHeader(dlRes);
           if (!retryable) throw err;
+          if (dlRes.status === 429) {
+            nextDlDelayMs = getRateLimitBackoffMs(dlRes, dlRateLimits);
+            dlRateLimits++;
+          }
           lastDlErr = err;
           continue;
         }
@@ -1952,8 +2062,37 @@ export async function resumeServerDirectExport(params: {
   };
 
   emitProgress('encoding', 42, {
-    stageLabel: 'Reconnecting to server export...',
+    stageLabel: 'Resuming export from checkpoint...',
   });
+
+  // Trigger server-side resume for paused/cancelled/interrupted checkpoints before polling status
+  try {
+    const resumeRes = await fetch(`/api/export/resume/${encodeURIComponent(jobId)}`, {
+      method: 'POST',
+      signal,
+    });
+    if (resumeRes.status === 404) {
+      throw new ExportJobNotFoundError('Export checkpoint was not found on server.');
+    }
+    if (resumeRes.ok) {
+      const parsed = await safeReadResponseJson<{
+        percent?: number;
+        frame?: number;
+        stageLabel?: string;
+      }>(resumeRes, 'Export resume');
+      if (parsed.ok && typeof parsed.data?.percent === 'number') {
+        emitProgress('encoding', Math.max(1, parsed.data.percent), {
+          currentFrame: parsed.data.frame ?? 0,
+          stageLabel: parsed.data.stageLabel || 'Resuming export from checkpoint...',
+        });
+      }
+    }
+  } catch (err) {
+    if (err instanceof ExportJobNotFoundError || (err instanceof DOMException && err.name === 'AbortError')) {
+      throw err;
+    }
+    // Fall through to status polling in case job is already running on the server
+  }
 
   return await pollAndDownloadDirectExport({
     jobId,

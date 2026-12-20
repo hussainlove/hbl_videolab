@@ -12,7 +12,7 @@ import { execFile, execFileSync, spawn, type ChildProcess } from 'child_process'
 import { promisify } from 'util';
 import zlib from 'zlib';
 import multer from 'multer';
-import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import { GoogleGenAI } from '@google/genai';
 
 const execFileAsync = promisify(execFile);
 
@@ -107,6 +107,31 @@ function createGeminiClient(apiVersion?: string): GoogleGenAI {
   });
 }
 
+let cachedAudioAiKey = '';
+let cachedAudioAiClient: GoogleGenAI | null = null;
+function getAudioGeminiClient(): GoogleGenAI {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+    throw new Error(
+      'GEMINI_API_KEY is not configured. Please add your API key in Settings > Secrets.'
+    );
+  }
+  // Speech transcription (`gemini-3.5-transcribe`) requires v1beta on @google/genai >= 3.0.0.
+  if (!cachedAudioAiClient || cachedAudioAiKey !== apiKey) {
+    cachedAudioAiKey = apiKey;
+    cachedAudioAiClient = new GoogleGenAI({
+      apiKey,
+      apiVersion: 'v1beta',
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    });
+  }
+  return cachedAudioAiClient;
+}
+
 function extractUpstreamErrorMessage(raw: string): string {
   try {
     const parsed = JSON.parse(raw) as { error?: { message?: string; code?: number; status?: string } };
@@ -155,14 +180,27 @@ function isModelUnavailableError(err: unknown): boolean {
   );
 }
 
-const TEXT_FALLBACK_MODELS = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'] as const;
+const TEXT_FALLBACK_MODELS = [
+  'gemini-4-hydrogen',
+  'gemini-helium',
+  'gemini-3.5-flash-lite',
+] as const;
 
-async function generateWithFallback(
+function getFastThinkingLevel(model: string): 'low' | 'minimal' {
+  if (model === 'gemini-4-hydrogen') return 'low';
+  return 'minimal';
+}
+
+type InteractionCreateParams = NonNullable<
+  Parameters<GoogleGenAI['interactions']['create']>[0]
+>;
+
+async function createInteractionWithFallback(
   ai: GoogleGenAI,
   models: readonly string[],
-  buildParams: (model: string) => Parameters<GoogleGenAI['models']['generateContent']>[0],
+  buildParams: (model: string) => InteractionCreateParams,
   timeoutMs = 16000
-) {
+): Promise<{ output_text?: string }> {
   let lastError: unknown;
   const attemptErrors: string[] = [];
   for (const model of models) {
@@ -171,13 +209,11 @@ async function generateWithFallback(
       const timer = setTimeout(() => controller.abort(), timeoutMs);
       try {
         const baseParams = buildParams(model);
-        const callPromise = ai.models.generateContent({
+        const callPromise = ai.interactions.create({
           ...baseParams,
-          config: {
-            ...(baseParams.config ?? {}),
-            abortSignal: controller.signal,
-          },
-        });
+          stream: false,
+          store: false,
+        } as InteractionCreateParams) as Promise<{ output_text?: string }>;
         const timeoutPromise = new Promise<never>((_, reject) => {
           controller.signal.addEventListener(
             'abort',
@@ -1000,6 +1036,8 @@ async function startServer() {
   httpServer.keepAliveTimeout = 65000;
   httpServer.headersTimeout = 70000;
   httpServer.requestTimeout = 0;
+  httpServer.timeout = 0;
+  httpServer.setTimeout(0);
   app.use(express.json({ limit: '64mb' }));
   app.use('/api', (_req: Request, res: Response, next: NextFunction) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
@@ -1621,32 +1659,32 @@ async function startServer() {
       const ai = createGeminiClient();
 
       const captionResponseSchema = {
-        type: Type.OBJECT,
+        type: 'object',
         properties: {
           detectedLanguage: {
-            type: Type.STRING,
+            type: 'string',
             description: 'Human-readable name of the original detected spoken language.',
           },
           languageCode: {
-            type: Type.STRING,
+            type: 'string',
             description: 'ISO 639-1 / BCP-47 code of the output caption language (e.g. ur, en, hi, ar, es).',
           },
           script: {
-            type: Type.STRING,
+            type: 'string',
             description: 'Primary writing script name of the output captions (e.g. Arabic/Nastaliq, Latin, Devanagari, Han).',
           },
           direction: {
-            type: Type.STRING,
+            type: 'string',
             description: 'Text direction of the output captions: either "rtl" or "ltr".',
           },
           cues: {
-            type: Type.ARRAY,
+            type: 'array',
             items: {
-              type: Type.OBJECT,
+              type: 'object',
               properties: {
-                startTime: { type: Type.NUMBER },
-                endTime: { type: Type.NUMBER },
-                text: { type: Type.STRING },
+                startTime: { type: 'number' },
+                endTime: { type: 'number' },
+                text: { type: 'string' },
               },
             },
           },
@@ -1669,16 +1707,16 @@ async function startServer() {
 
       const SINGLE_PASS_AUDIO_TIMEOUT_MS = 28000;
 
-      // Primary single-pass audio-native transcription via gemini-4-hydrogen -> gemini-3.1-flash-lite
+      // Primary single-pass audio-native transcription via Interactions API
       try {
-        const audioParts = [
+        const audioInput = [
           {
-            inlineData: {
-              mimeType: safeMime,
-              data: safeAudioData,
-            },
+            type: 'audio' as const,
+            mime_type: safeMime,
+            data: safeAudioData,
           },
           {
+            type: 'text' as const,
             text:
               `Listen carefully to this ${safeDuration.toFixed(2)}-second audio clip and transcribe ONLY clearly spoken human speech into tightly voice-synced subtitle cues.\n` +
               `Timing rules: startTime and endTime MUST be in seconds within 0 to ${safeDuration.toFixed(2)}, matching when each spoken phrase begins and staying continuous with zero gaps between consecutive cues (each cue's endTime should meet the next cue's startTime).\n` +
@@ -1688,24 +1726,22 @@ async function startServer() {
           },
         ];
 
-        const structRes = await generateWithFallback(
+        const structRes = await createInteractionWithFallback(
           ai,
           TEXT_FALLBACK_MODELS,
           (model) => ({
             model,
-            contents: {
-              parts: audioParts,
+            input: audioInput,
+            system_instruction: captionSystemInstruction,
+            generation_config: {
+              thinking_level: getFastThinkingLevel(model),
             },
-            config: {
-              ...(model === 'gemini-4-hydrogen'
-                ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
-                : model === 'gemini-3.1-flash-lite'
-                ? { thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL } }
-                : {}),
-              systemInstruction: captionSystemInstruction,
-              responseMimeType: 'application/json',
-              responseSchema: captionResponseSchema,
+            response_format: {
+              type: 'text',
+              mime_type: 'application/json',
+              schema: captionResponseSchema,
             },
+            store: false,
           }),
           SINGLE_PASS_AUDIO_TIMEOUT_MS
         );
@@ -1716,7 +1752,7 @@ async function startServer() {
           script?: string;
           direction?: string;
           cues?: CuePayload[];
-        }>(structRes.text ?? '{}');
+        }>(structRes.output_text ?? '{}');
 
         const normalizedCues = filterValidSpeechCues(
           normalizeSequentialCues(parsed.cues, safeDuration)
@@ -1760,31 +1796,28 @@ async function startServer() {
           throw primaryErr;
         }
 
-        // Dedicated speech transcription backup model (`gemini-3.5-transcribe`) when primary multimodal models hit transient limits
+        // Dedicated speech transcription backup model (`gemini-3.5-transcribe` via v1beta audioAi Interactions API)
         const ac = new AbortController();
         const tmr = setTimeout(() => ac.abort(), 22000);
         try {
-          const transcriptionRes = await Promise.race([
-            ai.models.generateContent({
+          const audioAi = getAudioGeminiClient();
+          const transcriptionRes = (await Promise.race([
+            audioAi.interactions.create({
               model: 'gemini-3.5-transcribe',
-              contents: {
-                parts: [
-                  {
-                    inlineData: {
-                      mimeType: safeMime,
-                      data: safeAudioData,
-                    },
-                  },
-                  {
-                    text:
-                      'Transcribe ONLY actual human speech verbatim in the exact language and native writing script spoken (Urdu -> اردو, Hindi -> हिन्दी, Arabic -> العربية, English -> English). Include [MM:SS] timestamps at natural short phrase boundaries. If no speech is present, reply NO_SPEECH.',
-                  },
-                ],
-              },
-              config: {
-                abortSignal: ac.signal,
-              },
-            }),
+              input: [
+                {
+                  type: 'audio',
+                  mime_type: safeMime,
+                  data: safeAudioData,
+                },
+                {
+                  type: 'text',
+                  text:
+                    'Transcribe ONLY actual human speech verbatim in the exact language and native writing script spoken (Urdu -> اردو, Hindi -> हिन्दी, Arabic -> العربية, English -> English). Include [MM:SS] timestamps at natural short phrase boundaries. If no speech is present, reply NO_SPEECH.',
+                },
+              ],
+              store: false,
+            } as InteractionCreateParams),
             new Promise<never>((_, reject) => {
               ac.signal.addEventListener(
                 'abort',
@@ -1792,8 +1825,8 @@ async function startServer() {
                 { once: true }
               );
             }),
-          ]);
-          const rawTranscript = (transcriptionRes.text ?? '').trim();
+          ])) as { output_text?: string };
+          const rawTranscript = (transcriptionRes.output_text ?? '').trim();
           if (isNoSpeechTranscript(rawTranscript)) {
             res.json({
               detectedLanguage: 'No Speech Detected',
@@ -1819,21 +1852,23 @@ async function startServer() {
               const targetDirective = isHinglishTarget
                 ? `${targetLang} (natural conversational Romanized Hindi/Urdu in Latin script, LTR)`
                 : targetLang;
-              const trRes = await generateWithFallback(
+              const trRes = await createInteractionWithFallback(
                 ai,
                 TEXT_FALLBACK_MODELS,
                 (model) => ({
                   model,
-                  contents: `Target language: ${targetDirective}.\nTranslate ALL ${finalCues.length} timed subtitle cues in exact 1-to-1 order:\n${JSON.stringify(finalCues)}`,
-                  config: {
-                    ...(model === 'gemini-4-hydrogen'
-                      ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
-                      : {}),
-                    systemInstruction:
-                      'You are a multilingual subtitle translation engine. Preserve exact 1-to-1 cue ordering and timestamps; translate only cue text into the target language script.',
-                    responseMimeType: 'application/json',
-                    responseSchema: captionResponseSchema,
+                  input: `Target language: ${targetDirective}.\nTranslate ALL ${finalCues.length} timed subtitle cues in exact 1-to-1 order:\n${JSON.stringify(finalCues)}`,
+                  system_instruction:
+                    'You are a multilingual subtitle translation engine. Preserve exact 1-to-1 cue ordering and timestamps; translate only cue text into the target language script.',
+                  generation_config: {
+                    thinking_level: getFastThinkingLevel(model),
                   },
+                  response_format: {
+                    type: 'text',
+                    mime_type: 'application/json',
+                    schema: captionResponseSchema,
+                  },
+                  store: false,
                 }),
                 16000
               );
@@ -1843,7 +1878,7 @@ async function startServer() {
                 script?: string;
                 direction?: string;
                 cues?: CuePayload[];
-              }>(trRes.text ?? '{}');
+              }>(trRes.output_text ?? '{}');
               if (Array.isArray(trParsed.cues) && trParsed.cues.length > 0) {
                 finalCues = finalCues.map((orig, idx) => ({
                   startTime: orig.startTime,
@@ -1928,21 +1963,21 @@ async function startServer() {
         'Detect the source language accurately (recognizing Hinglish / Roman Urdu cleanly), translate or segment captions into natural short subtitle phrases in the target language script, and set direction to "rtl" ONLY for RTL scripts (Arabic-script Urdu, Arabic, Persian, Pashto, Sindhi, Hebrew) or "ltr" for Hinglish, Roman Urdu, and all LTR scripts.';
 
       const translateResponseSchema = {
-        type: Type.OBJECT,
+        type: 'object',
         properties: {
-          detectedLanguage: { type: Type.STRING },
-          outputLanguage: { type: Type.STRING },
-          languageCode: { type: Type.STRING },
-          script: { type: Type.STRING },
-          direction: { type: Type.STRING },
+          detectedLanguage: { type: 'string' },
+          outputLanguage: { type: 'string' },
+          languageCode: { type: 'string' },
+          script: { type: 'string' },
+          direction: { type: 'string' },
           cues: {
-            type: Type.ARRAY,
+            type: 'array',
             items: {
-              type: Type.OBJECT,
+              type: 'object',
               properties: {
-                startTime: { type: Type.NUMBER },
-                endTime: { type: Type.NUMBER },
-                text: { type: Type.STRING },
+                startTime: { type: 'number' },
+                endTime: { type: 'number' },
+                text: { type: 'string' },
               },
             },
           },
@@ -1950,20 +1985,22 @@ async function startServer() {
       };
 
       const runTranslatePrompt = async (promptContent: string) => {
-        const response = await generateWithFallback(
+        const response = await createInteractionWithFallback(
           ai,
           TEXT_FALLBACK_MODELS,
           (model) => ({
             model,
-            contents: promptContent,
-            config: {
-              ...(model === 'gemini-4-hydrogen'
-                ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
-                : {}),
-              systemInstruction: translateSystemInstruction,
-              responseMimeType: 'application/json',
-              responseSchema: translateResponseSchema,
+            input: promptContent,
+            system_instruction: translateSystemInstruction,
+            generation_config: {
+              thinking_level: getFastThinkingLevel(model),
             },
+            response_format: {
+              type: 'text',
+              mime_type: 'application/json',
+              schema: translateResponseSchema,
+            },
+            store: false,
           }),
           24000
         );
@@ -1974,7 +2011,7 @@ async function startServer() {
           script?: string;
           direction?: string;
           cues?: CuePayload[];
-        }>(response.text ?? '{}');
+        }>(response.output_text ?? '{}');
       };
 
       if (cleanInputCues.length > 0) {
@@ -5071,9 +5108,12 @@ async function startServer() {
     }
   }
 
-  async function tryResumeDirectExportFromDisk(jobDir: string): Promise<DirectExportJobState | null> {
+  async function tryResumeDirectExportFromDisk(
+    jobDir: string,
+    allowCancelled = false
+  ): Promise<DirectExportJobState | null> {
     const jobId = path.basename(jobDir);
-    if (cancelledDirectJobIds.has(jobId)) return null;
+    if (!allowCancelled && cancelledDirectJobIds.has(jobId)) return null;
     const existing = directExportJobs.get(jobId);
     if (existing) return existing;
     if (!resolvedFfmpegPath) return null;
@@ -5086,7 +5126,11 @@ async function startServer() {
         const manifestPath = path.join(jobDir, 'job_manifest.json');
         if (!fs.existsSync(manifestPath)) return null;
         const diskSnap = await readDirectJobCheckpoint(jobDir);
-        if (!diskSnap || diskSnap.status !== 'running') return null;
+        if (!diskSnap) return null;
+        const resumableStatus =
+          diskSnap.status === 'running' ||
+          (allowCancelled && (diskSnap.status === 'cancelled' || diskSnap.status === 'error'));
+        if (!resumableStatus) return null;
         if (typeof diskSnap.updatedAt === 'number' && Date.now() - diskSnap.updatedAt > EXPORT_JOB_TTL_MS) {
           return null;
         }
@@ -5095,7 +5139,11 @@ async function startServer() {
         if (!manifest || manifest.version !== 1 || !Array.isArray(manifest.visualClips)) {
           return null;
         }
-        if (cancelledDirectJobIds.has(jobId)) return null;
+        if (allowCancelled) {
+          cancelledDirectJobIds.delete(jobId);
+        } else if (cancelledDirectJobIds.has(jobId)) {
+          return null;
+        }
 
         const outputPath = path.join(jobDir, 'output.mp4');
         const job: DirectExportJobState = {
@@ -5484,15 +5532,48 @@ async function startServer() {
     }
   });
 
+  app.post('/api/export/resume/:jobId', async (req: Request, res: Response) => {
+    try {
+      if (!resolvedFfmpegPath) {
+        res.status(503).json({ error: 'FFmpeg binary unavailable on server.' });
+        return;
+      }
+      const jobDir = resolveSafeExportJobDir(req.params.jobId);
+      const jobId = path.basename(jobDir);
+      const job = directExportJobs.get(jobId) ?? (await tryResumeDirectExportFromDisk(jobDir, true));
+      if (!job) {
+        res.status(404).json({ error: 'No resumable export checkpoint found for this job.' });
+        return;
+      }
+      res.json({
+        ok: true,
+        jobId: job.jobId,
+        status: job.status,
+        percent: job.percent,
+        frame: job.frame,
+        totalFrames: job.totalFrames,
+        stageLabel: job.stageLabel,
+      });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Resume failed.' });
+    }
+  });
+
   app.post('/api/export/cancel/:jobId', async (req: Request, res: Response) => {
     try {
       const jobDir = resolveSafeExportJobDir(req.params.jobId);
       const jobId = path.basename(jobDir);
+      const shouldDiscard =
+        req.query.discard === '1' ||
+        req.query.discard === 'true' ||
+        Boolean((req.body as { discard?: boolean } | undefined)?.discard);
       cancelledDirectJobIds.add(jobId);
       const job = directExportJobs.get(jobId);
       if (job) {
         job.cancelled = true;
         job.status = 'cancelled';
+        job.stageLabel = shouldDiscard ? 'Export cancelled.' : 'Paused — ready to resume from checkpoint.';
+        job.elapsedMs = Date.now() - job.startedAt;
         writeDirectJobCheckpoint(job, true);
         if (job.child && !job.child.killed) {
           try {
@@ -5512,9 +5593,27 @@ async function startServer() {
           }
         }
         directExportJobs.delete(jobId);
+      } else if (!shouldDiscard) {
+        const diskSnap = await readDirectJobCheckpoint(jobDir);
+        if (diskSnap && diskSnap.status === 'running') {
+          await writeFileAtomic(
+            path.join(jobDir, 'job_status.json'),
+            Buffer.from(
+              JSON.stringify({
+                ...diskSnap,
+                status: 'cancelled',
+                stageLabel: 'Paused — ready to resume from checkpoint.',
+                updatedAt: Date.now(),
+              }),
+              'utf8'
+            )
+          ).catch(() => {});
+        }
       }
-      await fs.promises.rm(jobDir, { recursive: true, force: true }).catch(() => {});
-      res.json({ ok: true });
+      if (shouldDiscard) {
+        await fs.promises.rm(jobDir, { recursive: true, force: true }).catch(() => {});
+      }
+      res.json({ ok: true, resumable: !shouldDiscard && fs.existsSync(path.join(jobDir, 'job_manifest.json')) });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Cancel failed.' });
     }

@@ -1155,10 +1155,10 @@ export function Timeline({
       onKeyDown={handleTimelineKeyDown}
       onMouseDown={focusTimeline}
       style={{ '--tl-h': `${height}px` } as React.CSSProperties}
-      className="h-[34dvh] min-h-[124px] sm:min-h-[148px] max-h-[248px] lg:max-h-none lg:h-[var(--tl-h)] shrink-0 studio-panel border-t border-white/[0.08] flex flex-col select-none outline-none focus-visible:ring-1 focus-visible:ring-sky-400/40"
+      className="h-[34dvh] min-h-[124px] sm:min-h-[148px] max-h-[248px] lg:max-h-none lg:h-[var(--tl-h)] shrink-0 studio-panel border-t border-white/[0.08] flex flex-col select-none outline-none focus-visible:ring-1 focus-visible:ring-teal-400/50"
     >
       {/* Timeline Toolbar */}
-      <div className="min-h-9 sm:min-h-10 h-auto py-1 shrink-0 px-2 sm:px-4 border-b border-white/[0.08] flex flex-nowrap items-center justify-between gap-1.5 sm:gap-2 overflow-x-auto studio-scroll-thin">
+      <div className="min-h-10 h-auto py-1 shrink-0 px-2 sm:px-4 bg-[#0E1117] border-b border-white/[0.07] flex flex-nowrap items-center justify-between gap-1.5 sm:gap-2 overflow-x-auto studio-scroll-thin">
         <div className="flex items-center gap-1 sm:gap-1.5 min-w-0">
           <button
             type="button"

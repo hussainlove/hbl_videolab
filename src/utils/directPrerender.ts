@@ -464,6 +464,23 @@ export function packOverlayPngEntries(
 }
 
 const PRERENDER_BACKOFF_MS = [500, 1200, 2500, 4500, 7500, 10000];
+const PRERENDER_RATE_LIMIT_MS = [6000, 12000, 20000, 30000, 45000, 60000];
+
+function parsePrerenderRateLimitWaitMs(res: Response | null, attempt: number): number {
+  const retryAfter = res?.headers.get('retry-after')?.trim();
+  if (retryAfter) {
+    const secs = Number(retryAfter);
+    if (Number.isFinite(secs) && secs > 0) {
+      return Math.min(60000, Math.max(4000, Math.round(secs * 1000)));
+    }
+    const dateMs = Date.parse(retryAfter);
+    if (Number.isFinite(dateMs)) {
+      return Math.min(60000, Math.max(4000, dateMs - Date.now()));
+    }
+  }
+  const base = PRERENDER_RATE_LIMIT_MS[Math.min(attempt, PRERENDER_RATE_LIMIT_MS.length - 1)];
+  return base + Math.round(Math.random() * 1200);
+}
 
 export async function uploadOverlayPackToEndpoint(
   endpointUrl: string,
@@ -474,13 +491,17 @@ export async function uploadOverlayPackToEndpoint(
   if (entries.length === 0) return;
   const payload = packOverlayPngEntries(entries);
   let lastErr: unknown;
-  for (let attempt = 0; attempt < 6; attempt++) {
+  let nextDelayMs = 0;
+  let rateLimitHits = 0;
+  for (let attempt = 0; attempt < 8; attempt++) {
     if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
     if (attempt > 0) {
-      await sleepWithAbort(
-        PRERENDER_BACKOFF_MS[Math.min(attempt - 1, PRERENDER_BACKOFF_MS.length - 1)],
-        signal
-      );
+      const waitMs =
+        nextDelayMs > 0
+          ? nextDelayMs
+          : PRERENDER_BACKOFF_MS[Math.min(attempt - 1, PRERENDER_BACKOFF_MS.length - 1)];
+      nextDelayMs = 0;
+      await sleepWithAbort(waitMs, signal);
     }
     try {
       const res = await fetchWithTimeout(
@@ -500,7 +521,10 @@ export async function uploadOverlayPackToEndpoint(
         const txt = await res.text().catch(() => '');
         const parsedErr = safeParseJsonText<{ error?: string }>(txt, {
           status: res.status,
-          fallbackMessage: `Overlay batch upload failed (${res.status})`,
+          fallbackMessage:
+            res.status === 429
+              ? 'Rate limit reached during overlay upload (HTTP 429)'
+              : `Overlay batch upload failed (${res.status})`,
         });
         const msg =
           (parsedErr.ok ? parsedErr.data?.error : parsedErr.error) ||
@@ -511,6 +535,10 @@ export async function uploadOverlayPackToEndpoint(
           (parsedErr.ok === false && parsedErr.isHtml && res.status !== 413) ||
           isHtmlContentType(res);
         if (!retryable) throw err;
+        if (res.status === 429) {
+          nextDelayMs = parsePrerenderRateLimitWaitMs(res, rateLimitHits);
+          rateLimitHits++;
+        }
         lastErr = err;
         continue;
       }
