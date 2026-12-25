@@ -21,8 +21,8 @@ export default defineConfig(() => {
         ],
         manifest: {
           id: '/',
-          name: 'HBL videolab — Video Studio',
-          short_name: 'HBL videolab',
+          name: 'HBL VidEdit — Video Studio',
+          short_name: 'HBL VidEdit',
           description:
             'Fast, offline-ready browser video editor with multi-track timeline, live color grading, captions, stickers, and WebCodecs MP4/WebM export.',
           theme_color: '#0B0D11',

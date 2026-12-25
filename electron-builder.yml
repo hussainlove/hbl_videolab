@@ -1,0 +1,29 @@
+appId: com.hbl.videdit
+productName: HBL VidEdit
+copyright: Copyright © HBL VidEdit
+directories:
+  output: release
+files:
+  - electron/main.cjs
+  - electron/preload.cjs
+  - electron/server.mjs
+  - dist/**/*
+  - package.json
+asar: true
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+  artifactName: "${productName}-${version}-${arch}.${ext}"
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: HBL VidEdit
+  artifactName: "${productName}-Setup-${version}.${ext}"

@@ -460,7 +460,7 @@ async function uploadBlobToExportJob(
         }),
       },
       signal,
-      20000,
+      45000,
       `Caching ${assetKey}`
     ).catch(() => {});
   }
@@ -551,7 +551,7 @@ async function checkServerFfmpegReady(signal: AbortSignal): Promise<boolean> {
       await sleepWithAbort(retryDelays[attempt], signal).catch(() => {});
     }
     try {
-      const res = await fetchWithSignalTimeout('/api/health', undefined, signal, 10000, 'Server check');
+      const res = await fetchWithSignalTimeout('/api/health', undefined, signal, 20000, 'Server check');
       const parsed = await safeReadResponseJson<{ ok?: boolean; ffmpegReady?: boolean }>(
         res,
         'Server check'
@@ -586,7 +586,7 @@ async function attachPrerenderedAssetsToJob(
           body: JSON.stringify({ jobId, mappings: slice }),
         },
         signal,
-        30000,
+        90000,
         'Attaching pre-rendered timeline cache'
       );
       const parsed = await safeReadResponseJson<{ attachedAssetKeys?: string[] }>(
@@ -1073,6 +1073,16 @@ export async function exportProjectDirect(params: {
           startTime: clip.startTime,
           duration: clip.duration,
           kenBurns: clip.kenBurns ?? 'none',
+          ...(clip.kenBurns === 'pan-zoom'
+            ? {
+                panZoomStartScale: clip.panZoomStartScale,
+                panZoomEndScale: clip.panZoomEndScale,
+                panZoomStartX: clip.panZoomStartX,
+                panZoomStartY: clip.panZoomStartY,
+                panZoomEndX: clip.panZoomEndX,
+                panZoomEndY: clip.panZoomEndY,
+              }
+            : {}),
           fadeIn: effectiveFadeIn,
           fadeOut: effectiveFadeOut,
           opacity: clip.opacity ?? 100,
@@ -1100,6 +1110,16 @@ export async function exportProjectDirect(params: {
           startTime: clip.startTime,
           duration: clip.duration,
           kenBurns: clip.kenBurns ?? 'none',
+          ...(clip.kenBurns === 'pan-zoom'
+            ? {
+                panZoomStartScale: clip.panZoomStartScale,
+                panZoomEndScale: clip.panZoomEndScale,
+                panZoomStartX: clip.panZoomStartX,
+                panZoomStartY: clip.panZoomStartY,
+                panZoomEndX: clip.panZoomEndX,
+                panZoomEndY: clip.panZoomEndY,
+              }
+            : {}),
           fadeIn: effectiveFadeIn,
           fadeOut: effectiveFadeOut,
           opacity: clip.opacity ?? 100,
@@ -1107,8 +1127,8 @@ export async function exportProjectDirect(params: {
           x: clip.x ?? 0,
           y: clip.y ?? 0,
           rotation: clip.rotation ?? 0,
-          flipH: false,
-          flipV: false,
+          flipH: Boolean(clip.flipH),
+          flipV: Boolean(clip.flipV),
           brightness: clip.brightness ?? 100,
           contrast: clip.contrast ?? 100,
           saturation: clip.saturation ?? 100,
@@ -1132,8 +1152,8 @@ export async function exportProjectDirect(params: {
           x: clip.x ?? 0,
           y: clip.y ?? 0,
           rotation: clip.rotation ?? 0,
-          flipH: false,
-          flipV: false,
+          flipH: Boolean(clip.flipH),
+          flipV: Boolean(clip.flipV),
           brightness: clip.brightness ?? 100,
           contrast: clip.contrast ?? 100,
           saturation: clip.saturation ?? 100,
@@ -1467,7 +1487,7 @@ export async function exportProjectDirect(params: {
             body: startPayload,
           },
           signal,
-          30000,
+          120000,
           'Starting FFmpeg export'
         );
         const parsedStart = await safeReadResponseJson<{
@@ -1589,7 +1609,7 @@ async function pollAndDownloadDirectExport(params: PollAndDownloadParams): Promi
         `/api/export/status/${jobId}`,
         undefined,
         signal,
-        15000,
+        45000,
         'Checking export progress'
       );
     } catch (pollErr) {
@@ -1597,7 +1617,7 @@ async function pollAndDownloadDirectExport(params: PollAndDownloadParams): Promi
         throw pollErr;
       }
       consecutivePollFailures++;
-      if (consecutivePollFailures > 40) {
+      if (consecutivePollFailures > 180) {
         throw pollErr instanceof Error
           ? pollErr
           : new Error('Lost connection while checking export progress.');
@@ -1625,7 +1645,7 @@ async function pollAndDownloadDirectExport(params: PollAndDownloadParams): Promi
       }
       if (statusRes.status === 429) {
         consecutiveRateLimits++;
-        if (consecutiveRateLimits <= 60) {
+        if (consecutiveRateLimits <= 180) {
           emitProgress(lastPhase, lastMappedPercent, {
             currentFrame: lastFrameCount,
             fpsSpeed: lastFpsSpeed,
@@ -1647,7 +1667,7 @@ async function pollAndDownloadDirectExport(params: PollAndDownloadParams): Promi
         isRetryableHttpStatus(statusRes.status) ||
         parsedErr.isHtml ||
         isHtmlResponseHeader(statusRes);
-      if (retryable && consecutivePollFailures < 40) {
+      if (retryable && consecutivePollFailures < 180) {
         consecutivePollFailures++;
         emitProgress(lastPhase, lastMappedPercent, {
           currentFrame: lastFrameCount,
@@ -1682,7 +1702,7 @@ async function pollAndDownloadDirectExport(params: PollAndDownloadParams): Promi
 
     if (!parsedStatus.ok || !parsedStatus.data) {
       consecutivePollFailures++;
-      if (consecutivePollFailures <= 40) {
+      if (consecutivePollFailures <= 180) {
         emitProgress(lastPhase, lastMappedPercent, {
           currentFrame: lastFrameCount,
           fpsSpeed: lastFpsSpeed,
@@ -1807,7 +1827,7 @@ async function pollAndDownloadDirectExport(params: PollAndDownloadParams): Promi
       let nextChunkDelayMs = 0;
       let chunkRateLimits = 0;
 
-      for (let attempt = 0; attempt < 7; attempt++) {
+      for (let attempt = 0; attempt < 12; attempt++) {
         if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
         if (attempt > 0) {
           const waitMs =
@@ -1826,7 +1846,7 @@ async function pollAndDownloadDirectExport(params: PollAndDownloadParams): Promi
               },
             },
             signal,
-            60000,
+            180000,
             'Downloading MP4 segment'
           );
           if (!chunkRes.ok && chunkRes.status !== 206) {
@@ -1934,7 +1954,7 @@ async function pollAndDownloadDirectExport(params: PollAndDownloadParams): Promi
           downloadUrl,
           undefined,
           signal,
-          90000,
+          300000,
           'Downloading exported MP4'
         );
         if (!dlRes.ok) {
@@ -1992,7 +2012,7 @@ async function pollAndDownloadDirectExport(params: PollAndDownloadParams): Promi
   const url = URL.createObjectURL(blob);
   const renderTimeMs = Math.max(lastElapsedMs, performance.now() - startTimeMs);
   const avgFps = lastFpsSpeed > 0 ? lastFpsSpeed : (totalFrames / Math.max(1, renderTimeMs)) * 1000;
-  const cleanName = (projectName || 'hbl-videolab-export')
+  const cleanName = (projectName || 'hbl-videdit-export')
     .toLowerCase()
     .replace(/[^a-z0-9-_]+/g, '-')
     .replace(/^-|-$/g, '');
@@ -2009,7 +2029,7 @@ async function pollAndDownloadDirectExport(params: PollAndDownloadParams): Promi
   return {
     blob,
     url,
-    fileName: `${cleanName || 'hbl-videolab-export'}.mp4`,
+    fileName: `${cleanName || 'hbl-videdit-export'}.mp4`,
     mimeType: 'video/mp4',
     fileSizeBytes: blob.size,
     renderTimeMs,

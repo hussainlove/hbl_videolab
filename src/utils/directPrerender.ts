@@ -350,14 +350,14 @@ export function getFastOverlayEncodeFormat(): { mime: string; ext: 'webp' | 'png
       testCanvas.height = 2;
       const dataUrl = testCanvas.toDataURL('image/webp', 0.9);
       if (dataUrl.startsWith('data:image/webp')) {
-        cachedOverlayEncodeFormat = { mime: 'image/webp', ext: 'webp', quality: 0.9 };
+        cachedOverlayEncodeFormat = { mime: 'image/webp', ext: 'webp', quality: 0.85 };
         return cachedOverlayEncodeFormat;
       }
     } catch {
       // Fallback to PNG below
     }
   }
-  cachedOverlayEncodeFormat = { mime: 'image/png', ext: 'png', quality: 0.92 };
+  cachedOverlayEncodeFormat = { mime: 'image/png', ext: 'png', quality: 0.9 };
   return cachedOverlayEncodeFormat;
 }
 
@@ -942,7 +942,6 @@ export async function runDirectBackgroundPrerender(params: {
     } catch {
       if (signal.aborted) return;
     }
-    await sleepWithAbort(20, signal).catch(() => {});
   }
 
   // 5. Render & batch-upload missing baked images and sparse overlays
@@ -974,15 +973,29 @@ export async function runDirectBackgroundPrerender(params: {
 
   let batch: Array<{ key: string; bytes: Uint8Array }> = [];
   let batchBytes = 0;
+  let pendingFlush: Promise<void> | null = null;
 
-  const flushBatch = async () => {
-    if (batch.length === 0) return;
-    const toSend = batch;
-    batch = [];
-    batchBytes = 0;
-    await uploadOverlayPackToEndpoint('/api/prerender/overlay-pack', {}, toSend, signal);
-    readyItems += toSend.length;
-    emit(`Pre-rendering timeline (${readyItems}/${totalItems})...`);
+  const flushBatch = async (waitAll = false) => {
+    if (batch.length > 0) {
+      const toSend = batch;
+      batch = [];
+      batchBytes = 0;
+      const prevFlush = pendingFlush;
+      const runSend = async () => {
+        if (prevFlush) {
+          await prevFlush.catch(() => {});
+        }
+        await uploadOverlayPackToEndpoint('/api/prerender/overlay-pack', {}, toSend, signal);
+        readyItems += toSend.length;
+        emit(`Pre-rendering timeline (${readyItems}/${totalItems})...`);
+      };
+      pendingFlush = runSend();
+    }
+    if (waitAll && pendingFlush) {
+      const toWait = pendingFlush;
+      pendingFlush = null;
+      await toWait;
+    }
   };
 
   if (missingBakes.length > 0) {
@@ -1037,17 +1050,16 @@ export async function runDirectBackgroundPrerender(params: {
         });
         const bakeMime =
           b.ext === 'webp' ? 'image/webp' : b.ext === 'png' ? 'image/png' : 'image/jpeg';
-        const outBlob = await canvasToBlob(bakeCanvas, bakeMime, 0.9);
+        const outBlob = await canvasToBlob(bakeCanvas, bakeMime, 0.86);
         const bytes = new Uint8Array(await outBlob.arrayBuffer());
         batch.push({ key: b.cacheKey, bytes });
         batchBytes += bytes.byteLength;
-        if (batch.length >= 24 || batchBytes >= 10 * 1024 * 1024) {
-          await flushBatch();
+        if (batch.length >= 44 || batchBytes >= 14 * 1024 * 1024) {
+          await flushBatch(false);
         }
       } catch {
         if (signal.aborted) return;
       }
-      await sleepWithAbort(4, signal).catch(() => {});
     }
   }
 
@@ -1071,20 +1083,20 @@ export async function runDirectBackgroundPrerender(params: {
         const bytes = new Uint8Array(await ovBlob.arrayBuffer());
         batch.push({ key: ov.cacheKey, bytes });
         batchBytes += bytes.byteLength;
-        if (batch.length >= 28 || batchBytes >= 10 * 1024 * 1024) {
-          await flushBatch();
+        if (batch.length >= 56 || batchBytes >= 16 * 1024 * 1024) {
+          await flushBatch(false);
         }
       } catch {
         if (signal.aborted) return;
       }
-      if (oi % 6 === 0) {
-        await sleepWithAbort(2, signal).catch(() => {});
+      if (oi > 0 && oi % 16 === 0) {
+        await sleepWithAbort(0, signal).catch(() => {});
       }
     }
   }
 
   if (!signal.aborted) {
-    await flushBatch().catch(() => {});
+    await flushBatch(true).catch(() => {});
     if (!signal.aborted) {
       readyItems = Math.max(readyItems, totalItems);
       emit('Pre-rendered & ready');

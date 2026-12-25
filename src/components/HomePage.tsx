@@ -323,9 +323,9 @@ export function HomePage({
   };
 
   return (
-    <div className="min-h-[100dvh] h-[100dvh] w-screen flex flex-col bg-[#0A0C10] text-slate-100 overflow-hidden">
+    <div className="min-h-[100dvh] h-[100dvh] w-screen flex flex-col bg-[#05070C] text-slate-100 overflow-hidden">
       {/* Zone 1 - Zone 2 - Zone 3 Top Bar */}
-      <header className="min-h-14 h-auto py-2 shrink-0 studio-panel border-b border-white/[0.08] px-3 sm:px-6 lg:px-8 flex items-center justify-between gap-2 sm:gap-6">
+      <header className="min-h-14 h-auto py-2 shrink-0 bg-[#0C101A] border-b border-white/[0.08] px-3 sm:px-6 lg:px-8 flex items-center justify-between gap-2 sm:gap-6">
         <BrandWordmark size="lg" />
 
         <nav

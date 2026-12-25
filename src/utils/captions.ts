@@ -208,7 +208,7 @@ export function splitScriptIntoCaptionCues(
   maxWordsPerCue = 6
 ): CaptionCue[] {
   const safeDur = clamp(secondsPerCue, 0.6, 15);
-  const maxWords = clamp(Math.round(maxWordsPerCue), 1, 16);
+  const maxWords = clamp(Math.round(maxWordsPerCue), 1, 24);
   const rawLines = script
     .replace(/\r\n/g, '\n')
     .split('\n')
@@ -252,6 +252,129 @@ export function splitScriptIntoCaptionCues(
     cursor += dur;
     return cue;
   });
+}
+
+export function computeCueReadingWeight(text: string): number {
+  const cleaned = text.trim();
+  if (!cleaned) return 1;
+  const isSpaceless = SPACELESS_SCRIPT_RE.test(cleaned) && !/\s/.test(cleaned);
+  const wordCount = isSpaceless
+    ? Math.max(1, Array.from(cleaned).length / 2)
+    : Math.max(1, cleaned.split(/\s+/).filter(Boolean).length);
+  const charCount = Array.from(cleaned.replace(/\s+/g, '')).length;
+  // Blend spoken word count with character length + natural pause weight at punctuation
+  let weight = wordCount * 0.68 + charCount * 0.085;
+  if (/[.!?۔।؟！。]$/.test(cleaned)) {
+    weight += 0.65;
+  } else if (/[,;:،；、]$/.test(cleaned)) {
+    weight += 0.3;
+  }
+  return Math.max(0.5, weight);
+}
+
+/**
+ * Aligns plain-text script lines across detected speech segments using
+ * word/character/punctuation-weighted reading durations so captions flow
+ * naturally like professional broadcast subtitles.
+ */
+export function alignScriptLinesToSpeechSegments(
+  scriptLines: string[],
+  segments: Array<{ startTime: number; endTime: number }>
+): CaptionCue[] {
+  const lines = scriptLines.map((l) => l.trim()).filter(Boolean);
+  if (lines.length === 0 || segments.length === 0) return [];
+
+  const totalStart = segments[0].startTime;
+  const totalEnd = segments[segments.length - 1].endTime;
+
+  // Build cumulative speech-time axis (skipping silent gaps between segments)
+  const segDurs = segments.map((s) => Math.max(0.25, s.endTime - s.startTime));
+  const totalSpeechTime = segDurs.reduce((acc, d) => acc + d, 0);
+
+  if (totalSpeechTime <= 0.1) {
+    const dur = Math.max(1, totalEnd - totalStart);
+    const weights = lines.map(computeCueReadingWeight);
+    const totalW = weights.reduce((a, b) => a + b, 0);
+    let cursor = totalStart;
+    return lines.map((text, idx) => {
+      const span = (weights[idx] / totalW) * dur;
+      const startTime = Number(cursor.toFixed(2));
+      const endTime = Number((cursor + span).toFixed(2));
+      cursor += span;
+      return { startTime, endTime: Math.max(startTime + 0.25, endTime), text };
+    });
+  }
+
+  // Maps a position s in [0, totalSpeechTime] onto real timeline time inside segments
+  const speechPosToTime = (pos: number): number => {
+    let rem = clamp(pos, 0, totalSpeechTime);
+    for (let i = 0; i < segments.length; i++) {
+      const d = segDurs[i];
+      if (rem <= d || i === segments.length - 1) {
+        const frac = clamp(rem / d, 0, 1);
+        return segments[i].startTime + frac * (segments[i].endTime - segments[i].startTime);
+      }
+      rem -= d;
+    }
+    return totalEnd;
+  };
+
+  // Exact 1-to-1 match when line count equals segment count
+  if (segments.length === lines.length) {
+    return lines.map((text, i) => ({
+      startTime: Number(segments[i].startTime.toFixed(2)),
+      endTime: Number(Math.max(segments[i].startTime + 0.25, segments[i].endTime).toFixed(2)),
+      text,
+    }));
+  }
+
+  const weights = lines.map(computeCueReadingWeight);
+  const totalWeight = weights.reduce((a, b) => a + b, 0);
+
+  const synced: CaptionCue[] = [];
+  let accW = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const startSpeechPos = (accW / totalWeight) * totalSpeechTime;
+    accW += weights[i];
+    const endSpeechPos = (accW / totalWeight) * totalSpeechTime;
+
+    const rawStart = speechPosToTime(startSpeechPos);
+    const rawEnd = speechPosToTime(endSpeechPos);
+    const startTime = Number(rawStart.toFixed(2));
+    const endTime = Number(Math.max(startTime + 0.28, rawEnd).toFixed(2));
+    synced.push({ startTime, endTime, text: lines[i] });
+  }
+  return synced;
+}
+
+/**
+ * Re-splits existing timed caption cues into exact maxWordsPerLine chunks
+ * while preserving the overall speech timing proportionally.
+ */
+export function rechunkCaptionCuesByWords(
+  cues: CaptionCue[],
+  maxWordsPerLine: number
+): CaptionCue[] {
+  const sorted = [...cues]
+    .filter((c) => c.text.trim().length > 0 && c.endTime > c.startTime)
+    .sort((a, b) => a.startTime - b.startTime);
+  if (sorted.length === 0) return [];
+
+  const maxWords = clamp(Math.round(maxWordsPerLine), 1, 24);
+  const mergedTokens: string[] = [];
+  for (const cue of sorted) {
+    const words = cue.text.trim().split(/\s+/).filter(Boolean);
+    mergedTokens.push(...words);
+  }
+  if (mergedTokens.length === 0) return [];
+
+  const groupedLines: string[] = [];
+  for (let i = 0; i < mergedTokens.length; i += maxWords) {
+    groupedLines.push(mergedTokens.slice(i, i + maxWords).join(' '));
+  }
+
+  const segments = sorted.map((c) => ({ startTime: c.startTime, endTime: c.endTime }));
+  return alignScriptLinesToSpeechSegments(groupedLines, segments);
 }
 
 function getSortedCaptionSourceClips(clips: TimelineClip[]): TimelineClip[] {
@@ -305,7 +428,7 @@ export function exportClipsToAss(clips: TimelineClip[]): string {
   const font = sampleCfg?.fontFamily || 'Plus Jakarta Sans';
   const size = Math.round(sampleCfg?.fontSize || 44);
   const header = `[Script Info]
-Title: Framecut Subtitles
+Title: HBL VidEdit Subtitles
 ScriptType: v4.00+
 PlayResX: 1920
 PlayResY: 1080
@@ -379,3 +502,68 @@ export function applyCaptionPresetToTextConfig(
     captionWordHighlight: preset.wordHighlight || preset.activeMode !== 'none',
   };
 }
+
+export function splitScriptIntoNaturalPhrases(text: string, maxWordsPerCue = 8): string[] {
+  if (!text || !text.trim()) return [];
+  const rawSentences = text
+    .replace(/\r\n/g, '\n')
+    .split(/([.?!;\n]+)/g);
+
+  const sentences: string[] = [];
+  for (let i = 0; i < rawSentences.length; i += 2) {
+    const sent = rawSentences[i]?.trim();
+    const punct = rawSentences[i + 1] || '';
+    if (sent) {
+      sentences.push(sent + punct);
+    }
+  }
+
+  const phrases: string[] = [];
+  for (const sentence of sentences) {
+    const words = sentence.split(/\s+/).filter(Boolean);
+    if (words.length <= maxWordsPerCue) {
+      phrases.push(words.join(' '));
+    } else {
+      let currentChunk: string[] = [];
+      for (const word of words) {
+        currentChunk.push(word);
+        if (currentChunk.length >= maxWordsPerCue || /,$/.test(word)) {
+          phrases.push(currentChunk.join(' '));
+          currentChunk = [];
+        }
+      }
+      if (currentChunk.length > 0) {
+        phrases.push(currentChunk.join(' '));
+      }
+    }
+  }
+
+  return phrases.filter(p => p.trim().length > 0);
+}
+
+export function alignScriptLinesToAudioEnvelope(
+  lines: string[],
+  segments: Array<{ startTime: number; endTime: number }>,
+  energyCurve?: any
+): CaptionCue[] {
+  if (!lines || lines.length === 0) return [];
+  const validSegments = (segments && segments.length > 0)
+    ? segments
+    : [{ startTime: 0, endTime: Math.max(5, lines.length * 2) }];
+
+  const cues: CaptionCue[] = [];
+  let currentTime = validSegments[0]?.startTime || 0;
+
+  for (let i = 0; i < lines.length; i++) {
+    const text = lines[i];
+    const wordCount = text.split(/\s+/).length;
+    const duration = Math.max(0.8, wordCount * 0.35);
+    const startTime = Number(currentTime.toFixed(2));
+    const endTime = Number((startTime + duration).toFixed(2));
+    cues.push({ startTime, endTime, text });
+    currentTime = endTime + 0.1;
+  }
+
+  return closeCaptionGaps(cues);
+}
+

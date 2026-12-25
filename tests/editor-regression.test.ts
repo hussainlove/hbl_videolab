@@ -1138,6 +1138,19 @@ test('AI cutout engine preserves interior character pixels without destructive R
 
   const refined = buildRefinedCutoutMask(mockRawMask, 4, 4, 1.2, 10, mockScratchCanvas);
   assert.equal(refined, mockScratchCanvas);
+
+  const birefnetHeadless = resolveCutoutMaskCanvas({
+    clipKey: 'clip-cutout-birefnet:asset-2',
+    assetId: 'asset-2',
+    assetType: 'image',
+    source: {} as CanvasImageSource,
+    srcW: 256,
+    srcH: 256,
+    mediaTime: 0,
+    cutoutModel: 'birefnet',
+    isLivePlayback: false,
+  });
+  assert.equal(birefnetHeadless, null);
 });
 
 test('track auto-correction routes dragged video/image files away from Title and Audio tracks to Visual tracks', () => {

@@ -941,10 +941,17 @@ export interface OfflineSyncedSegment {
   endTime: number;
 }
 
+export interface OfflineAudioEnergyCurve {
+  startOffset: number;
+  dt: number;
+  rms: number[];
+  threshold: number;
+}
+
 /**
- * 100% browser-offline Voice Activity / RMS energy segment detector.
- * Finds actual spoken phrase start/end timestamps from audio clips or MediaBin audio/video
- * with zero network or server calls.
+ * 100% browser-offline Voice Activity / RMS energy segment & envelope detector.
+ * Finds actual spoken phrase start/end timestamps + 20ms vocal energy curve
+ * from audio clips or MediaBin audio/video (with server FFmpeg fallback when needed).
  */
 export async function detectOfflineSpeechSegments(
   clips: TimelineClip[],
@@ -952,7 +959,12 @@ export async function detectOfflineSpeechSegments(
   decodedCache: Map<string, AudioBuffer>,
   hiddenTracks?: Record<string, boolean>,
   preExtracted?: { pcm16k?: Float32Array; startOffset?: number; duration?: number }
-): Promise<{ segments: OfflineSyncedSegment[]; startOffset: number; duration: number }> {
+): Promise<{
+  segments: OfflineSyncedSegment[];
+  startOffset: number;
+  duration: number;
+  energyCurve?: OfflineAudioEnergyCurve;
+}> {
   const assetMap = new Map(assets.map((a) => [a.id, a]));
   const rawAudioCandidates = clips
     .filter(
@@ -974,6 +986,23 @@ export async function detectOfflineSpeechSegments(
   );
   const audioCandidates =
     nonSampleCandidates.length > 0 ? nonSampleCandidates : rawAudioCandidates;
+
+  const extractViaFfmpegFallback = async (
+    asset: MediaAsset,
+    offsetSec: number,
+    durSec: number
+  ): Promise<Float32Array | null> => {
+    try {
+      const ff = await extractMediaAudioViaFfmpeg(asset, offsetSec, durSec);
+      if (ff.audioBase64) {
+        const pcm = await decodeBase64AudioToPcm16k(ff.audioBase64);
+        if (pcm && pcm.length > 0) return pcm;
+      }
+    } catch {
+      // ignore unavailable server fallback
+    }
+    return null;
+  };
 
   let mono: Float32Array;
   const sampleRate = WHISPER_SAMPLE_RATE;
@@ -1007,14 +1036,24 @@ export async function detectOfflineSpeechSegments(
       assets.find((a) => !a.isSample && (a.type === 'video' || a.type === 'audio')) ??
       assets.find((a) => a.type === 'audio' || a.type === 'video');
     if (!fallbackAsset) {
-      throw new Error('Add an audio or video clip first to sync caption timing offline.');
+      throw new Error('Add an audio or video clip first to sync caption timing.');
     }
     const decoded = await decodeAssetAudio(fallbackAsset, decodedCache);
-    if (!decoded) {
-      throw new Error('Could not decode this media audio locally in browser.');
+    if (decoded) {
+      totalSpan = clamp(decoded.duration, 0.5, 86400);
+      mono = await renderBufferToMono16k(decoded, 86400);
+    } else {
+      const ffPcm = await extractViaFfmpegFallback(
+        fallbackAsset,
+        0,
+        Math.max(1, fallbackAsset.duration || 3600)
+      );
+      if (!ffPcm || ffPcm.length === 0) {
+        throw new Error('Could not decode this media audio for caption sync.');
+      }
+      mono = ffPcm;
+      totalSpan = clamp(mono.length / sampleRate, 0.5, 86400);
     }
-    totalSpan = clamp(decoded.duration, 0.5, 86400);
-    mono = await renderBufferToMono16k(decoded, 86400);
     if (!hasAudibleAudio(mono)) {
       return { segments: [], startOffset: 0, duration: 0 };
     }
@@ -1023,14 +1062,29 @@ export async function detectOfflineSpeechSegments(
     for (const clip of audioCandidates) {
       const asset = assetMap.get(clip.assetId);
       if (!asset) continue;
+      let part: Float32Array | null = null;
       const buf = await decodeAssetAudio(asset, decodedCache);
-      if (!buf) continue;
-      const srcOffset = clamp(clip.sourceOffset, 0, Math.max(0, buf.duration - 0.05));
-      const srcSpan = Math.min(
-        clip.duration * clamp(clip.speed, 0.25, 4),
-        Math.max(0.05, buf.duration - srcOffset)
-      );
-      const part = resampleAudioBufferToMono16k(buf, srcOffset, srcSpan, clip.speed);
+      if (buf) {
+        const srcOffset = clamp(clip.sourceOffset, 0, Math.max(0, buf.duration - 0.05));
+        const srcSpan = Math.min(
+          clip.duration * clamp(clip.speed, 0.25, 4),
+          Math.max(0.05, buf.duration - srcOffset)
+        );
+        part = resampleAudioBufferToMono16k(buf, srcOffset, srcSpan, clip.speed);
+      } else {
+        const ffPcm = await extractViaFfmpegFallback(
+          asset,
+          Math.max(0, clip.sourceOffset),
+          Math.max(0.25, clip.duration * clamp(clip.speed, 0.25, 4))
+        );
+        if (ffPcm && ffPcm.length > 0) {
+          part = ffPcm;
+        }
+      }
+      if (!part) continue;
+      if (clip.reversed) {
+        part = Float32Array.from(part).reverse();
+      }
       const vol = clamp(clip.volume / 100, 0, 2);
       if (!hasAudibleAudio(part, vol)) continue;
       audibleClips.push({ clip, part, vol });
@@ -1060,18 +1114,25 @@ export async function detectOfflineSpeechSegments(
     }
   }
 
-  // Compute 40ms RMS windows
-  const winSec = 0.04;
+  // Compute high-resolution 20ms RMS windows for precision onset/valley speech detection
+  const winSec = 0.02;
   const winSamples = Math.max(1, Math.floor(sampleRate * winSec));
-  const energies: number[] = [];
+  const rawEnergies: number[] = [];
   for (let i = 0; i < mono.length; i += winSamples) {
     let sumSq = 0;
     const end = Math.min(mono.length, i + winSamples);
     for (let j = i; j < end; j++) {
       sumSq += mono[j] * mono[j];
     }
-    energies.push(Math.sqrt(sumSq / Math.max(1, end - i)));
+    rawEnergies.push(Math.sqrt(sumSq / Math.max(1, end - i)));
   }
+
+  // Light 3-tap smoothing on envelope so transient consonant spikes align cleanly with vowel energy
+  const energies = rawEnergies.map((val, idx) => {
+    const prev = rawEnergies[Math.max(0, idx - 1)] ?? val;
+    const next = rawEnergies[Math.min(rawEnergies.length - 1, idx + 1)] ?? val;
+    return prev * 0.25 + val * 0.5 + next * 0.25;
+  });
 
   const sorted = [...energies].sort((a, b) => a - b);
   const peak = sorted[sorted.length - 1] ?? 0;
@@ -1079,24 +1140,27 @@ export async function detectOfflineSpeechSegments(
     return { segments: [], startOffset: 0, duration: 0 };
   }
 
-  const noiseFloor = sorted[Math.floor(sorted.length * 0.25)] ?? 0;
-  const threshold = Math.max(noiseFloor * 2.2, peak * 0.08, 0.006);
+  const noiseFloor = sorted[Math.floor(sorted.length * 0.2)] ?? 0;
+  const threshold = Math.max(noiseFloor * 2.1, peak * 0.065, 0.005);
 
-  // Merge active frames into speech intervals (allow pauses <= 0.36s inside a phrase)
+  // Detect active spoken regions (allow brief natural micro-pauses <= 0.34s inside a phrase)
   const rawSegments: OfflineSyncedSegment[] = [];
   let activeStart: number | null = null;
   let silenceRun = 0;
-  const maxPauseSec = 0.36;
+  const maxPauseSec = 0.34;
 
   for (let i = 0; i < energies.length; i++) {
     const t = i * winSec;
     if (energies[i] >= threshold) {
-      if (activeStart === null) activeStart = t;
+      if (activeStart === null) {
+        // Pull onset slightly back (up to 40ms) to capture crisp plosives/consonant attacks
+        activeStart = Math.max(0, t - winSec * 2);
+      }
       silenceRun = 0;
     } else if (activeStart !== null) {
       silenceRun += winSec;
       if (silenceRun >= maxPauseSec) {
-        const end = Math.max(activeStart + 0.4, t - silenceRun + 0.08);
+        const end = Math.max(activeStart + 0.32, t - silenceRun + 0.08);
         rawSegments.push({ startTime: activeStart, endTime: Math.min(totalSpan, end) });
         activeStart = null;
         silenceRun = 0;
@@ -1104,17 +1168,40 @@ export async function detectOfflineSpeechSegments(
     }
   }
   if (activeStart !== null) {
+    // Trim trailing dead silence off the very end of the track
+    let lastActiveIdx = energies.length - 1;
+    while (lastActiveIdx > 0 && energies[lastActiveIdx] < threshold) {
+      lastActiveIdx--;
+    }
+    const lastActiveEnd = Math.min(totalSpan, (lastActiveIdx + 3) * winSec);
     rawSegments.push({
       startTime: activeStart,
-      endTime: Math.min(totalSpan, Math.max(activeStart + 0.4, totalSpan)),
+      endTime: Math.min(totalSpan, Math.max(activeStart + 0.32, lastActiveEnd)),
     });
   }
 
-  // Split any very long segments (> 4.2s) into clean caption-sized chunks
+  const findLocalValleyTime = (targetRelTime: number, minRelTime: number, maxRelTime: number): number => {
+    const centerIdx = clamp(Math.round(targetRelTime / winSec), 0, energies.length - 1);
+    const minIdx = clamp(Math.round(minRelTime / winSec), 0, energies.length - 1);
+    const maxIdx = clamp(Math.round(maxRelTime / winSec), minIdx, energies.length - 1);
+    let bestIdx = centerIdx;
+    let bestScore = Number.POSITIVE_INFINITY;
+    for (let idx = minIdx; idx <= maxIdx; idx++) {
+      const distBias = Math.abs(idx - centerIdx) * 0.002 * peak;
+      const score = energies[idx] + distBias;
+      if (score < bestScore) {
+        bestScore = score;
+        bestIdx = idx;
+      }
+    }
+    return bestIdx * winSec;
+  };
+
+  // Split long segments (> 4.2s) near local RMS energy valleys rather than blind fixed cuts
   const finalSegments: OfflineSyncedSegment[] = [];
   for (const seg of rawSegments) {
     const segDur = seg.endTime - seg.startTime;
-    if (segDur < 0.3) continue;
+    if (segDur < 0.25) continue;
     if (segDur <= 4.2) {
       finalSegments.push({
         startTime: Number((startOffset + seg.startTime).toFixed(2)),
@@ -1123,21 +1210,31 @@ export async function detectOfflineSpeechSegments(
     } else {
       const parts = Math.max(2, Math.ceil(segDur / 3.0));
       const step = segDur / parts;
-      for (let p = 0; p < parts; p++) {
+      let prevRel = seg.startTime;
+      for (let p = 1; p <= parts; p++) {
+        const nextRel =
+          p === parts
+            ? seg.endTime
+            : findLocalValleyTime(
+                seg.startTime + p * step,
+                prevRel + Math.max(0.45, step * 0.55),
+                Math.min(seg.endTime - 0.35, seg.startTime + p * step + step * 0.35)
+              );
         finalSegments.push({
-          startTime: Number((startOffset + seg.startTime + p * step).toFixed(2)),
-          endTime: Number((startOffset + seg.startTime + (p + 1) * step).toFixed(2)),
+          startTime: Number((startOffset + prevRel).toFixed(2)),
+          endTime: Number((startOffset + nextRel).toFixed(2)),
         });
+        prevRel = nextRel;
       }
     }
   }
 
-  // Fallback to even 2.4s chunks if continuous background audio stayed uniformly above threshold
+  // Fallback to even 2.4s chunks only if continuous audio stayed uniformly above threshold
   if (finalSegments.length === 0) {
     const step = 2.4;
     for (let t = 0; t < totalSpan; t += step) {
       const end = Math.min(totalSpan, t + step);
-      if (end - t >= 0.4) {
+      if (end - t >= 0.35) {
         finalSegments.push({
           startTime: Number((startOffset + t).toFixed(2)),
           endTime: Number((startOffset + end).toFixed(2)),
@@ -1146,10 +1243,15 @@ export async function detectOfflineSpeechSegments(
     }
   }
 
-  // Ensure continuous gapless boundaries between consecutive speech segments
+  // Close tiny breathing gaps (<= 0.45s) cleanly, while keeping real pauses (> 0.45s) genuinely silent!
   for (let i = 0; i < finalSegments.length - 1; i++) {
-    if (finalSegments[i + 1].startTime > finalSegments[i].endTime) {
+    const gap = finalSegments[i + 1].startTime - finalSegments[i].endTime;
+    if (gap > 0 && gap <= 0.45) {
       finalSegments[i].endTime = finalSegments[i + 1].startTime;
+    } else if (gap > 0.45) {
+      finalSegments[i].endTime = Number(
+        Math.min(finalSegments[i + 1].startTime - 0.05, finalSegments[i].endTime + 0.1).toFixed(2)
+      );
     }
   }
 
@@ -1157,5 +1259,11 @@ export async function detectOfflineSpeechSegments(
     segments: finalSegments,
     startOffset: Number(startOffset.toFixed(2)),
     duration: Number(totalSpan.toFixed(2)),
+    energyCurve: {
+      startOffset: Number(startOffset.toFixed(2)),
+      dt: winSec,
+      rms: energies,
+      threshold,
+    },
   };
 }

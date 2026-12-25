@@ -29,6 +29,7 @@ import {
 } from 'lucide-react';
 import { BUILTIN_MOTION_ASSETS } from '../data/sampleProject';
 import { BlendSplicePanel } from './BlendSplicePanel';
+import { CaptionPresetPreviewBox } from './CaptionPresetPreviewBox';
 import {
   ANIMATION_PRESETS,
   ASPECT_RATIO_DIMENSIONS,
@@ -1637,59 +1638,68 @@ export function PropertiesModal({
                             placeholder="Search caption styles..."
                           />
 
-                          <div className="grid grid-cols-2 gap-2">
-                            <select
-                              value={clipEntity.textConfig.captionStyle ?? 'classic-sub'}
-                              onChange={(e) =>
-                                onUpdateClip(clipEntity.id, {
-                                  textConfig: applyCaptionPresetToTextConfig(
-                                    clipEntity.textConfig!,
-                                    e.target.value as CaptionStylePreset
-                                  ),
-                                })
-                              }
-                              className="px-2.5 py-1.5 text-xs text-slate-100 bg-[#07090F] border border-white/[0.1] rounded-lg"
-                            >
-                              {CAPTION_STYLE_PRESETS.filter(
-                                (p) =>
-                                  p.id === (clipEntity.textConfig?.captionStyle ?? 'classic-sub') ||
-                                  !captionNeedle ||
-                                  p.label.toLowerCase().includes(captionNeedle) ||
-                                  p.category.toLowerCase().includes(captionNeedle)
-                              ).map((p) => (
-                                <option key={p.id} value={p.id}>
-                                  {p.label}
-                                </option>
-                              ))}
-                            </select>
+                          <div className="grid grid-cols-3 gap-1 p-0.5 bg-[#07090F] rounded-lg border border-white/[0.06]">
+                            {(['bottom', 'center', 'top'] as CaptionPositionPreset[]).map((pos) => (
+                              <button
+                                key={pos}
+                                type="button"
+                                onClick={() => {
+                                  const margin = clipEntity.textConfig?.captionSafeMargin ?? 10;
+                                  onUpdateClip(clipEntity.id, {
+                                    x: 0,
+                                    y: getYForCaptionPosition(pos, margin),
+                                    textConfig: {
+                                      ...clipEntity.textConfig!,
+                                      isCaption: true,
+                                      captionPosition: pos,
+                                    },
+                                  });
+                                }}
+                                className={`glow-btn py-1 text-[10px] rounded capitalize ${
+                                  (clipEntity.textConfig?.captionPosition ?? 'bottom') === pos
+                                    ? 'bg-[#1A2130] text-white'
+                                    : 'text-slate-400'
+                                }`}
+                              >
+                                {pos}
+                              </button>
+                            ))}
+                          </div>
 
-                            <div className="grid grid-cols-3 gap-1 p-0.5 bg-[#07090F] rounded-lg border border-white/[0.06]">
-                              {(['bottom', 'center', 'top'] as CaptionPositionPreset[]).map((pos) => (
+                          <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 max-h-52 overflow-y-auto studio-scroll pr-1">
+                            {CAPTION_STYLE_PRESETS.filter(
+                              (p) =>
+                                p.id === (clipEntity.textConfig?.captionStyle ?? 'classic-sub') ||
+                                !captionNeedle ||
+                                p.label.toLowerCase().includes(captionNeedle) ||
+                                p.category.toLowerCase().includes(captionNeedle)
+                            ).map((p) => {
+                              const active = (clipEntity.textConfig?.captionStyle ?? 'classic-sub') === p.id;
+                              return (
                                 <button
-                                  key={pos}
+                                  key={p.id}
                                   type="button"
-                                  onClick={() => {
-                                    const margin = clipEntity.textConfig?.captionSafeMargin ?? 10;
+                                  onClick={() =>
                                     onUpdateClip(clipEntity.id, {
-                                      x: 0,
-                                      y: getYForCaptionPosition(pos, margin),
-                                      textConfig: {
-                                        ...clipEntity.textConfig!,
-                                        isCaption: true,
-                                        captionPosition: pos,
-                                      },
-                                    });
-                                  }}
-                                  className={`glow-btn py-1 text-[10px] rounded capitalize ${
-                                    (clipEntity.textConfig?.captionPosition ?? 'bottom') === pos
-                                      ? 'bg-[#1A2130] text-white'
-                                      : 'text-slate-400'
+                                      textConfig: applyCaptionPresetToTextConfig(
+                                        clipEntity.textConfig!,
+                                        p.id as CaptionStylePreset
+                                      ),
+                                    })
+                                  }
+                                  className={`p-1.5 rounded-lg border text-left space-y-1 transition-colors ${
+                                    active
+                                      ? 'bg-[#182338] border-sky-400/70'
+                                      : 'bg-[#141822] hover:bg-[#1B212F] border-white/[0.06]'
                                   }`}
                                 >
-                                  {pos}
+                                  <CaptionPresetPreviewBox preset={p} compact />
+                                  <div className="text-[10px] font-medium text-slate-200 truncate">
+                                    {p.label}
+                                  </div>
                                 </button>
-                              ))}
-                            </div>
+                              );
+                            })}
                           </div>
 
                           <div className="grid grid-cols-2 gap-3">
@@ -3170,47 +3180,56 @@ export function PropertiesModal({
                       onChange={setCaptionPresetSearch}
                       placeholder="Search caption presets..."
                     />
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      <select
-                        value={defaultCaptionConfig.captionStyle ?? 'classic-sub'}
-                        onChange={(e) =>
-                          onChangeDefaultCaptionConfig(
-                            applyCaptionPresetToTextConfig(
-                              defaultCaptionConfig,
-                              e.target.value as CaptionStylePreset
-                            )
-                          )
-                        }
-                        className="px-2.5 py-1.5 text-xs text-slate-100 bg-[#07090F] border border-white/[0.1] rounded-lg"
-                      >
-                        {CAPTION_STYLE_PRESETS.filter(
-                          (p) =>
-                            p.id === (defaultCaptionConfig.captionStyle ?? 'classic-sub') ||
-                            !captionNeedle ||
-                            p.label.toLowerCase().includes(captionNeedle) ||
-                            p.category.toLowerCase().includes(captionNeedle)
-                        ).map((p) => (
-                          <option key={p.id} value={p.id}>
-                            {p.label}
-                          </option>
-                        ))}
-                      </select>
-                      <div className="grid grid-cols-4 gap-1 p-0.5 bg-[#07090F] rounded-lg border border-white/[0.06]">
-                        {(['bottom', 'center', 'top', 'custom'] as CaptionPositionPreset[]).map((pos) => (
+                    <div className="grid grid-cols-4 gap-1 p-0.5 bg-[#07090F] rounded-lg border border-white/[0.06]">
+                      {(['bottom', 'center', 'top', 'custom'] as CaptionPositionPreset[]).map((pos) => (
+                        <button
+                          key={pos}
+                          type="button"
+                          onClick={() => onChangeDefaultCaptionConfig({ captionPosition: pos })}
+                          className={`glow-btn py-1 text-[10px] rounded capitalize ${
+                            (defaultCaptionConfig.captionPosition ?? 'bottom') === pos
+                              ? 'bg-[#1A2130] text-white'
+                              : 'text-slate-400'
+                          }`}
+                        >
+                          {pos === 'custom' ? 'Free' : pos}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 max-h-52 overflow-y-auto studio-scroll pr-1">
+                      {CAPTION_STYLE_PRESETS.filter(
+                        (p) =>
+                          p.id === (defaultCaptionConfig.captionStyle ?? 'classic-sub') ||
+                          !captionNeedle ||
+                          p.label.toLowerCase().includes(captionNeedle) ||
+                          p.category.toLowerCase().includes(captionNeedle)
+                      ).map((p) => {
+                        const active = (defaultCaptionConfig.captionStyle ?? 'classic-sub') === p.id;
+                        return (
                           <button
-                            key={pos}
+                            key={p.id}
                             type="button"
-                            onClick={() => onChangeDefaultCaptionConfig({ captionPosition: pos })}
-                            className={`glow-btn py-1 text-[10px] rounded capitalize ${
-                              (defaultCaptionConfig.captionPosition ?? 'bottom') === pos
-                                ? 'bg-[#1A2130] text-white'
-                                : 'text-slate-400'
+                            onClick={() =>
+                              onChangeDefaultCaptionConfig(
+                                applyCaptionPresetToTextConfig(
+                                  defaultCaptionConfig,
+                                  p.id as CaptionStylePreset
+                                )
+                              )
+                            }
+                            className={`p-1.5 rounded-lg border text-left space-y-1 transition-colors ${
+                              active
+                                ? 'bg-[#182338] border-sky-400/70'
+                                : 'bg-[#141822] hover:bg-[#1B212F] border-white/[0.06]'
                             }`}
                           >
-                            {pos === 'custom' ? 'Free' : pos}
+                            <CaptionPresetPreviewBox preset={p} compact />
+                            <div className="text-[10px] font-medium text-slate-200 truncate">
+                              {p.label}
+                            </div>
                           </button>
-                        ))}
-                      </div>
+                        );
+                      })}
                     </div>
                     <PropSlider
                       label="Default Caption Size"

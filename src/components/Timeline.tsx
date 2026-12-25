@@ -5,28 +5,50 @@ import {
   Check,
   CheckSquare,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   ChevronUp,
   Copy,
   Cpu,
+  Crop,
+  Diamond,
+  Download,
+  Eraser,
   Eye,
   EyeOff,
   Film,
+  Frame,
+  Gauge,
   GripVertical,
+  Layers,
   Loader2,
   Lock,
   Magnet,
+  Maximize2,
   Music,
+  Palette,
   Plus,
+  Redo2,
+  RotateCcw,
   Scissors,
   Search,
+  Shapes,
+  SkipBack,
+  SkipForward,
+  SlidersHorizontal,
   Smile,
+  Sparkles,
+  Square,
+  Terminal,
   Trash2,
   Type,
+  Undo2,
   Unlock,
   Volume2,
   VolumeX,
   Wand2,
   X,
+  XCircle,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -104,6 +126,7 @@ interface TimelineProps {
   onRemoveEmptyTrack?: (trackId: TrackId) => void;
   onToggleTrackLock?: (trackId: TrackId) => void;
   onToggleTrackHide?: (trackId: TrackId) => void;
+  onToggleTrackMute?: (trackId: TrackId) => void;
   onReorderTrack?: (trackId: TrackId, target: 'up' | 'down' | number) => void;
   onMoveClipsToNewTrack?: (
     updates: Array<{ id: string; startTime: number }>,
@@ -140,30 +163,178 @@ interface TimelineProps {
   onSetBatchDuration?: (durationSeconds: number, rippleSequence?: boolean) => void;
   prerenderStatus?: DirectPrerenderStatus;
   onManualRender?: () => void;
+  canUndo?: boolean;
+  canRedo?: boolean;
+  onUndo?: () => void;
+  onRedo?: () => void;
+  onOpenAutoSyncCmd?: () => void;
+  onFocusInspectorTool?: (query: string) => void;
+  onOpenMaskModal?: () => void;
+  onOpenFonts?: () => void;
+  onOpenExport?: () => void;
   height?: number;
+}
+
+type TimelineToolCategory = 'Edit' | 'Creative' | 'Transform' | 'Effects' | 'Timeline';
+
+type TimelineToolId =
+  | 'split'
+  | 'duplicate'
+  | 'delete'
+  | 'select-all'
+  | 'clear-selection'
+  | 'undo'
+  | 'redo'
+  | 'add-text'
+  | 'captions'
+  | 'autosync-cmd'
+  | 'sync-voice'
+  | 'fonts'
+  | 'export'
+  | 'mask'
+  | 'crop'
+  | 'keyframes'
+  | 'animations'
+  | 'speed'
+  | 'blend'
+  | 'transitions'
+  | 'effects'
+  | 'bg-remove'
+  | 'outline'
+  | 'frames'
+  | 'color'
+  | 'audio-mix'
+  | 'render'
+  | 'snap'
+  | 'jump-start'
+  | 'jump-end'
+  | 'micro-zoom'
+  | 'fit-zoom'
+  | 'add-track-v'
+  | 'add-track-a'
+  | 'add-track-t';
+
+interface TimelineToolMeta {
+  id: TimelineToolId;
+  label: string;
+  category: TimelineToolCategory;
+  description: string;
+  shortcut?: string;
+}
+
+const TIMELINE_TOOL_CATEGORIES: Array<'All' | TimelineToolCategory> = [
+  'All',
+  'Edit',
+  'Creative',
+  'Transform',
+  'Effects',
+  'Timeline',
+];
+
+const TIMELINE_TOOL_CATALOG: TimelineToolMeta[] = [
+  { id: 'split', label: 'Split', category: 'Edit', description: 'Cut selected clip at playhead', shortcut: 'S' },
+  { id: 'duplicate', label: 'Duplicate', category: 'Edit', description: 'Clone selected clips or track', shortcut: 'Ctrl+D' },
+  { id: 'delete', label: 'Delete', category: 'Edit', description: 'Remove selected clips', shortcut: 'Del' },
+  { id: 'undo', label: 'Undo', category: 'Edit', description: 'Undo last edit action', shortcut: 'Ctrl+Z' },
+  { id: 'redo', label: 'Redo', category: 'Edit', description: 'Redo last undone action', shortcut: 'Ctrl+Y' },
+  { id: 'select-all', label: 'Select All', category: 'Edit', description: 'Select every clip on timeline', shortcut: 'Ctrl+A' },
+  { id: 'clear-selection', label: 'Deselect', category: 'Edit', description: 'Clear active clip & track selection' },
+  { id: 'add-text', label: 'Add Text', category: 'Creative', description: 'Open Text Overlay Studio' },
+  { id: 'captions', label: 'Captions', category: 'Creative', description: 'Open Captions Studio' },
+  { id: 'autosync-cmd', label: 'Auto-Sync CMD', category: 'Creative', description: 'Folder voiceover + images auto-sync console' },
+  { id: 'sync-voice', label: 'Sync to Voice', category: 'Creative', description: 'Auto-sync images to voice duration' },
+  { id: 'fonts', label: 'Fonts', category: 'Creative', description: 'Open Font Library manager' },
+  { id: 'export', label: 'Export', category: 'Creative', description: 'Open video export & render dialog' },
+  { id: 'mask', label: 'Mask', category: 'Transform', description: 'Video Mask presets & custom mask designer' },
+  { id: 'crop', label: 'Crop', category: 'Transform', description: 'Crop, framing, scale & position controls' },
+  { id: 'keyframes', label: 'Keyframes', category: 'Transform', description: 'Animate scale, position, rotation & opacity' },
+  { id: 'animations', label: 'Animations', category: 'Transform', description: 'Clip In, Out & continuous Loop motions' },
+  { id: 'speed', label: 'Speed', category: 'Transform', description: 'Playback speed & clip fade durations' },
+  { id: 'blend', label: 'Blend', category: 'Transform', description: 'Blend / splice mode & layer opacity' },
+  { id: 'transitions', label: 'Transitions', category: 'Effects', description: 'Dissolve, Wipe, Slide & Zoom transitions' },
+  { id: 'effects', label: 'Effects', category: 'Effects', description: 'Glow, Blur, Shake, Glitch & visual FX' },
+  { id: 'bg-remove', label: 'Cutout / BG', category: 'Effects', description: 'AI Cutout, chroma key & background removal' },
+  { id: 'outline', label: 'Outline', category: 'Effects', description: 'Silhouette border & stroke outline effect' },
+  { id: 'frames', label: 'Frames', category: 'Effects', description: 'Cinema, Neon & Electro frame overlays' },
+  { id: 'color', label: 'Color', category: 'Effects', description: 'Color grading, filters, brightness & warmth' },
+  { id: 'audio-mix', label: 'Audio Level', category: 'Effects', description: 'Clip volume, level & mute controls' },
+  { id: 'render', label: 'Render Timeline', category: 'Timeline', description: 'Pre-render clips & overlays' },
+  { id: 'snap', label: 'Snap', category: 'Timeline', description: 'Toggle magnetic edge snapping' },
+  { id: 'jump-start', label: 'Start', category: 'Timeline', description: 'Jump playhead to 0:00' },
+  { id: 'jump-end', label: 'End', category: 'Timeline', description: 'Jump playhead to timeline end' },
+  { id: 'micro-zoom', label: 'Micro Zoom', category: 'Timeline', description: 'Toggle ultra-compact 2 px/s zoom' },
+  { id: 'fit-zoom', label: 'Fit', category: 'Timeline', description: 'Fit full project inside view' },
+  { id: 'add-track-v', label: '+ Video Track', category: 'Timeline', description: 'Add a new Video track' },
+  { id: 'add-track-a', label: '+ Audio Track', category: 'Timeline', description: 'Add a new Audio track' },
+  { id: 'add-track-t', label: '+ Title Track', category: 'Timeline', description: 'Add a new Title track' },
+];
+
+const DEFAULT_TIMELINE_TOOLS: TimelineToolId[] = [
+  'split',
+  'duplicate',
+  'delete',
+  'select-all',
+  'add-text',
+  'captions',
+  'autosync-cmd',
+  'sync-voice',
+  'render',
+  'snap',
+];
+
+const TIMELINE_TOOLBAR_STORAGE_KEY = 'hblvidedit.timelineToolbarTools';
+const TIMELINE_TOOL_ID_SET = new Set<string>(TIMELINE_TOOL_CATALOG.map((t) => t.id));
+
+function loadSavedTimelineTools(): TimelineToolId[] {
+  try {
+    const raw = window.localStorage.getItem(TIMELINE_TOOLBAR_STORAGE_KEY);
+    if (!raw) return DEFAULT_TIMELINE_TOOLS;
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return DEFAULT_TIMELINE_TOOLS;
+    const unique: TimelineToolId[] = [];
+    for (const id of parsed) {
+      if (typeof id === 'string' && TIMELINE_TOOL_ID_SET.has(id) && !unique.includes(id as TimelineToolId)) {
+        unique.push(id as TimelineToolId);
+      }
+    }
+    if (unique.length === 0) return DEFAULT_TIMELINE_TOOLS;
+    const autoSyncMigKey = 'hblvidedit.timelineToolbarTools.autoSyncCmdV1';
+    if (!window.localStorage.getItem(autoSyncMigKey)) {
+      window.localStorage.setItem(autoSyncMigKey, '1');
+      if (!unique.includes('autosync-cmd')) {
+        const syncIdx = unique.indexOf('sync-voice');
+        if (syncIdx >= 0) unique.splice(syncIdx, 0, 'autosync-cmd');
+        else unique.push('autosync-cmd');
+        window.localStorage.setItem(TIMELINE_TOOLBAR_STORAGE_KEY, JSON.stringify(unique));
+      }
+    }
+    return unique;
+  } catch {
+    return DEFAULT_TIMELINE_TOOLS;
+  }
 }
 
 function getTrackVisualMeta(track: TrackDescriptor) {
   if (track.kind === 'T') {
     return {
-      heightPx: 44,
-      badgeClass: 'bg-violet-500/15 text-violet-300 border-violet-400/30',
-      accentClass: 'bg-violet-400/75',
+      heightPx: 54,
+      badgeClass: 'bg-violet-500/15 text-violet-300 border-violet-400/35',
+      accentClass: 'bg-violet-400/80',
       Icon: Type,
     };
   }
   if (track.kind === 'V') {
     return {
-      heightPx: 56,
-      badgeClass: 'bg-sky-500/15 text-sky-300 border-sky-400/30',
-      accentClass: 'bg-sky-400/80',
+      heightPx: 68,
+      badgeClass: 'bg-sky-500/15 text-sky-300 border-sky-400/35',
+      accentClass: 'bg-sky-400/85',
       Icon: Film,
     };
   }
   return {
-    heightPx: 46,
-    badgeClass: 'bg-emerald-500/15 text-emerald-300 border-emerald-400/30',
-    accentClass: 'bg-emerald-400/80',
+    heightPx: 60,
+    badgeClass: 'bg-emerald-500/15 text-emerald-300 border-emerald-400/35',
+    accentClass: 'bg-emerald-400/85',
     Icon: Music,
   };
 }
@@ -215,6 +386,7 @@ export function Timeline({
   onRemoveEmptyTrack,
   onToggleTrackLock,
   onToggleTrackHide,
+  onToggleTrackMute,
   onReorderTrack,
   onMoveClipsToNewTrack,
   selectedTrackId = null,
@@ -229,8 +401,19 @@ export function Timeline({
   onSetBatchDuration,
   prerenderStatus,
   onManualRender,
+  canUndo = false,
+  canRedo = false,
+  onUndo,
+  onRedo,
+  onOpenAutoSyncCmd,
+  onFocusInspectorTool,
+  onOpenMaskModal,
+  onOpenFonts,
+  onOpenExport,
   height = 216,
 }: TimelineProps) {
+  const [toolbarSearch, setToolbarSearch] = useState('');
+  const [toolbarCategory, setToolbarCategory] = useState<'All' | TimelineToolCategory>('All');
   const [activeSnapLine, setActiveSnapLine] = useState<number | null>(null);
   const [marqueeBox, setMarqueeBox] = useState<MarqueeBox | null>(null);
   const [dragTargetTrackId, setDragTargetTrackId] = useState<TrackId | null>(null);
@@ -243,6 +426,89 @@ export function Timeline({
   const [scrollLeft, setScrollLeft] = useState(0);
   const [viewportWidth, setViewportWidth] = useState(600);
   const [batchDurDraft, setBatchDurDraft] = useState('4');
+  const [toolbarTools, setToolbarTools] = useState<TimelineToolId[]>(() => loadSavedTimelineTools());
+  const [isToolbarEditorOpen, setIsToolbarEditorOpen] = useState(false);
+  const [toolDragState, setToolDragState] = useState<{
+    sourceId: TimelineToolId;
+    overId: TimelineToolId;
+    edge: 'before' | 'after';
+  } | null>(null);
+
+  const persistToolbarTools = useCallback((next: TimelineToolId[]) => {
+    setToolbarTools(next);
+    try {
+      window.localStorage.setItem(TIMELINE_TOOLBAR_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  const moveToolbarTool = useCallback(
+    (sourceId: TimelineToolId, targetId: TimelineToolId, edge: 'before' | 'after') => {
+      if (sourceId === targetId) return;
+      setToolbarTools((prev) => {
+        const filtered = prev.filter((id) => id !== sourceId);
+        const targetIdx = filtered.indexOf(targetId);
+        if (targetIdx === -1) return prev;
+        const insertIdx = edge === 'after' ? targetIdx + 1 : targetIdx;
+        const next = [
+          ...filtered.slice(0, insertIdx),
+          sourceId,
+          ...filtered.slice(insertIdx),
+        ];
+        try {
+          window.localStorage.setItem(TIMELINE_TOOLBAR_STORAGE_KEY, JSON.stringify(next));
+        } catch {
+          // ignore storage errors
+        }
+        return next;
+      });
+    },
+    []
+  );
+
+  const stepToolbarTool = useCallback((toolId: TimelineToolId, dir: -1 | 1) => {
+    setToolbarTools((prev) => {
+      const idx = prev.indexOf(toolId);
+      const nextIdx = idx + dir;
+      if (idx === -1 || nextIdx < 0 || nextIdx >= prev.length) return prev;
+      const next = [...prev];
+      const [item] = next.splice(idx, 1);
+      next.splice(nextIdx, 0, item);
+      try {
+        window.localStorage.setItem(TIMELINE_TOOLBAR_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
+
+  const addToolbarTool = useCallback((toolId: TimelineToolId) => {
+    setToolbarTools((prev) => {
+      if (prev.includes(toolId)) return prev;
+      const next = [...prev, toolId];
+      try {
+        window.localStorage.setItem(TIMELINE_TOOLBAR_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
+
+  const removeToolbarTool = useCallback((toolId: TimelineToolId) => {
+    setToolbarTools((prev) => {
+      if (prev.length <= 1) return prev;
+      const next = prev.filter((id) => id !== toolId);
+      try {
+        window.localStorage.setItem(TIMELINE_TOOLBAR_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
   const [resizingTransInfo, setResizingTransInfo] = useState<{
     clipId: string;
     edge: 'in' | 'out';
@@ -278,6 +544,7 @@ export function Timeline({
   const trackRowRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const syncingScrollRef = useRef<'tracks' | 'labels' | null>(null);
   const anchorClipIdRef = useRef<string | null>(null);
+  const userHasScrolledRef = useRef(false);
 
   const availableTransitions = useMemo(() => {
     const installed = new Set(downloadedTransitionIds);
@@ -338,7 +605,7 @@ export function Timeline({
     if (tracksPlayheadRef.current) {
       tracksPlayheadRef.current.style.transform = transform;
     }
-    if (autoFollow) {
+    if (autoFollow && !userHasScrolledRef.current) {
       const el = tracksScrollRef.current;
       if (el) {
         const anchorOffset = Math.max(60, Math.round(vpW * 0.45));
@@ -369,6 +636,7 @@ export function Timeline({
   }, [currentTime, pixelsPerSecond, viewportWidth, maxScrollLeft]);
 
   const handleTracksScroll = () => {
+    userHasScrolledRef.current = true;
     const el = tracksScrollRef.current;
     if (!el) return;
     if (rulerScrollRef.current) {
@@ -1157,212 +1425,718 @@ export function Timeline({
       style={{ '--tl-h': `${height}px` } as React.CSSProperties}
       className="h-[34dvh] min-h-[124px] sm:min-h-[148px] max-h-[248px] lg:max-h-none lg:h-[var(--tl-h)] shrink-0 studio-panel border-t border-white/[0.08] flex flex-col select-none outline-none focus-visible:ring-1 focus-visible:ring-teal-400/50"
     >
-      {/* Timeline Toolbar */}
-      <div className="min-h-10 h-auto py-1 shrink-0 px-2 sm:px-4 bg-[#0E1117] border-b border-white/[0.07] flex flex-nowrap items-center justify-between gap-1.5 sm:gap-2 overflow-x-auto studio-scroll-thin">
-        <div className="flex items-center gap-1 sm:gap-1.5 min-w-0">
-          <button
-            type="button"
-            onClick={() => onSplitAtPlayhead(false)}
-            onContextMenu={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              onOpenProperties({
-                kind: 'tool',
-                toolId: 'split',
-                title: 'Split Clip Tool',
-                description:
-                  'Cut selected clips (or click the Scissors button on the playhead pointer) at the current time.',
-                shortcut: 'S',
-              });
-            }}
-            disabled={!canSplit}
-            className="glow-btn flex items-center gap-1.5 px-2 sm:px-2.5 py-1 text-xs font-medium text-slate-200 hover:text-white border border-transparent rounded-md disabled:opacity-35 disabled:pointer-events-none whitespace-nowrap"
-            title="Split selected clips at playhead (S)"
-          >
-            <Scissors className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Split</span>
-          </button>
-          <button
-            type="button"
-            onClick={onDuplicateSelected}
-            onContextMenu={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              onOpenProperties({
-                kind: 'tool',
-                toolId: 'duplicate',
-                title: selectedTrackId ? 'Duplicate Selected Track' : 'Duplicate Clips Tool',
-                description: selectedTrackId
-                  ? 'Create a new track and duplicate all clips from the selected track onto it.'
-                  : 'Clone all currently selected timeline clips immediately after them.',
-              });
-            }}
-            disabled={selectedClipIds.length === 0 && !selectedTrackId}
-            className={`glow-btn flex items-center gap-1.5 px-2 sm:px-2.5 py-1 text-xs font-medium border rounded-md disabled:opacity-35 disabled:pointer-events-none whitespace-nowrap ${
-              selectedTrackId
-                ? 'text-sky-200 hover:text-white bg-sky-500/15 border-sky-400/40'
-                : 'text-slate-200 hover:text-white border-transparent'
-            }`}
-            title={
-              selectedTrackId
-                ? `Duplicate track ${selectedTrackId} to a new track (Ctrl+D)`
-                : 'Duplicate selected clips (Ctrl+D)'
-            }
-          >
-            <Copy className="w-3.5 h-3.5" />
-            <span className="hidden md:inline">
-              {selectedTrackId ? 'Duplicate Track' : 'Duplicate'}
-            </span>
-          </button>
-          <button
-            type="button"
-            onClick={onDeleteSelected}
-            onContextMenu={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              onOpenProperties({
-                kind: 'tool',
-                toolId: 'delete',
-                title: 'Delete Clips Tool',
-                description: 'Remove selected clips from the timeline (undoable with Ctrl+Z).',
-                shortcut: 'Delete',
-              });
-            }}
-            disabled={selectedClipIds.length === 0}
-            className="glow-btn flex items-center gap-1.5 px-2 sm:px-2.5 py-1 text-xs font-medium text-slate-200 hover:text-rose-400 border border-transparent rounded-md disabled:opacity-35 disabled:pointer-events-none whitespace-nowrap"
-            title="Delete selected clips (Delete)"
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-            <span className="hidden md:inline">Delete</span>
-          </button>
+      {/* Timeline Toolbar — customizable, draggable & strictly non-overlapping */}
+      <div className="h-10 shrink-0 px-2 sm:px-3 bg-[#070A11] border-b border-white/[0.08] flex flex-nowrap items-center gap-2 overflow-hidden">
+        {/* Scrollable ordered tool lane — every item shrink-0 so buttons never overlap */}
+        <div
+          className="flex-1 min-w-0 flex flex-nowrap items-center gap-1 overflow-x-auto no-scrollbar py-1"
+          onDragOver={(e) => {
+            if (toolDragState) e.preventDefault();
+          }}
+        >
+          {toolbarTools.map((toolId) => {
+            const isOverBefore =
+              toolDragState?.overId === toolId &&
+              toolDragState.sourceId !== toolId &&
+              toolDragState.edge === 'before';
+            const isOverAfter =
+              toolDragState?.overId === toolId &&
+              toolDragState.sourceId !== toolId &&
+              toolDragState.edge === 'after';
 
-          <div className="w-px h-4 bg-white/[0.1] mx-1" />
-
-          <button
-            type="button"
-            onClick={onSelectAll}
-            onContextMenu={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              onOpenProperties({
-                kind: 'tool',
-                toolId: 'select-all',
-                title: 'Select All Timeline Clips',
-                description: 'Select every clip across all Title, Video, and Audio tracks.',
-                shortcut: 'Ctrl/Cmd+A',
-              });
-            }}
-            disabled={clips.length === 0}
-            className="glow-btn flex items-center gap-1.5 px-2 sm:px-2.5 py-1 text-xs font-medium text-slate-300 hover:text-white border border-transparent rounded-md disabled:opacity-35 disabled:pointer-events-none whitespace-nowrap"
-            title="Select all clips on timeline (Ctrl/Cmd+A)"
-          >
-            <CheckSquare className="w-3.5 h-3.5 text-slate-400" />
-            <span className="hidden lg:inline">Select All</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={onAddQuickText}
-            onContextMenu={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              onOpenProperties({
-                kind: 'tool',
-                toolId: 'add-text',
-                title: 'Add Text Overlay Tool',
-                description:
-                  'Insert a new title overlay at the playhead (auto-expands to T2+ if needed).',
-              });
-            }}
-            className="glow-btn flex items-center gap-1.5 px-2 sm:px-2.5 py-1 text-xs font-medium text-slate-200 hover:text-white border border-transparent rounded-md whitespace-nowrap"
-            title="Open Advanced Text Overlay Studio"
-          >
-            <Type className="w-3.5 h-3.5 text-sky-400" />
-            <span className="hidden sm:inline">Add Text</span>
-          </button>
-
-          {onOpenCaptions && (
-            <button
-              type="button"
-              onClick={onOpenCaptions}
-              onContextMenu={(e) => {
+            const dragWrapProps = {
+              draggable: true,
+              onDragStart: (e: React.DragEvent<HTMLDivElement>) => {
+                e.dataTransfer.setData('application/x-hbl-toolbar-tool', toolId);
+                e.dataTransfer.effectAllowed = 'move';
+                setToolDragState({ sourceId: toolId, overId: toolId, edge: 'before' });
+              },
+              onDragOver: (e: React.DragEvent<HTMLDivElement>) => {
+                if (!e.dataTransfer.types.includes('application/x-hbl-toolbar-tool') && !toolDragState) return;
                 e.preventDefault();
                 e.stopPropagation();
-                onOpenCaptions();
-              }}
-              className="glow-btn flex items-center gap-1.5 px-2 sm:px-2.5 py-1 text-xs font-medium text-slate-200 hover:text-white border border-transparent rounded-md whitespace-nowrap"
-              title="Open Advanced Captions Studio"
-            >
-              <Captions className="w-3.5 h-3.5 text-violet-300" />
-              <span className="hidden sm:inline">Captions</span>
-            </button>
-          )}
+                const rect = e.currentTarget.getBoundingClientRect();
+                const edge: 'before' | 'after' = e.clientX - rect.left < rect.width / 2 ? 'before' : 'after';
+                const sourceId = toolDragState?.sourceId ?? toolId;
+                if (toolDragState?.overId !== toolId || toolDragState?.edge !== edge) {
+                  setToolDragState({ sourceId, overId: toolId, edge });
+                }
+              },
+              onDrop: (e: React.DragEvent<HTMLDivElement>) => {
+                const dragged = (e.dataTransfer.getData('application/x-hbl-toolbar-tool') || toolDragState?.sourceId) as TimelineToolId | '';
+                if (!dragged) return;
+                e.preventDefault();
+                e.stopPropagation();
+                const rect = e.currentTarget.getBoundingClientRect();
+                const edge: 'before' | 'after' = e.clientX - rect.left < rect.width / 2 ? 'before' : 'after';
+                moveToolbarTool(dragged, toolId, edge);
+                setToolDragState(null);
+              },
+              onDragEnd: () => setToolDragState(null),
+            };
 
-          {onSyncImagesToVoice && (
-            <button
-              type="button"
-              onClick={onSyncImagesToVoice}
-              disabled={!clips.some((c) => assets.find((a) => a.id === c.assetId)?.type === 'image')}
-              className="glow-btn flex items-center gap-1.5 px-2 sm:px-2.5 py-1 text-xs font-medium text-amber-200 hover:text-white bg-amber-500/15 border border-amber-400/35 rounded-md whitespace-nowrap disabled:opacity-40 disabled:hover:text-amber-200"
-              title="Auto-Sync Images to Voice: Automatically align and distribute image clips across speech/voice duration without gaps"
-            >
-              <Wand2 className="w-3.5 h-3.5 text-amber-300" />
-              <span className="hidden sm:inline">Sync to Voice</span>
-            </button>
-          )}
+            let node: React.ReactNode = null;
 
-          {onManualRender && (
-            <button
-              type="button"
-              onClick={onManualRender}
-              disabled={clips.length === 0}
-              className={`relative overflow-hidden glow-btn flex items-center gap-1.5 px-2 sm:px-2.5 py-1 text-xs font-medium rounded-md border whitespace-nowrap disabled:opacity-40 ${
-                prerenderStatus?.state === 'ready'
-                  ? 'bg-emerald-500/15 text-emerald-200 border-emerald-400/40 hover:text-white'
-                  : prerenderStatus?.state === 'rendering'
-                  ? 'bg-sky-500/15 text-sky-200 border-sky-400/40 hover:text-white'
-                  : 'bg-[#141822] text-slate-200 hover:text-white border-white/[0.12]'
-              }`}
-              title={
-                prerenderStatus?.state === 'rendering'
-                  ? `${prerenderStatus.label || 'Rendering timeline data...'} (Click to stop)`
-                  : prerenderStatus?.state === 'ready'
-                  ? 'Timeline rendered (100%) — Click to re-check/render'
-                  : 'Render timeline clips & overlays now'
-              }
-            >
-              {prerenderStatus?.state === 'rendering' ? (
-                <Loader2 className="w-3.5 h-3.5 text-sky-300 animate-spin" />
-              ) : prerenderStatus?.state === 'ready' ? (
-                <Check className="w-3.5 h-3.5 text-emerald-300" />
-              ) : (
-                <Cpu className="w-3.5 h-3.5 text-sky-400" />
-              )}
-              <span>
-                {prerenderStatus?.state === 'rendering'
-                  ? `Rendering ${prerenderStatus.percent}%`
-                  : prerenderStatus?.state === 'ready'
-                  ? 'Rendered'
-                  : 'Render Timeline'}
-              </span>
-              {prerenderStatus && prerenderStatus.totalItems > 0 && prerenderStatus.state !== 'idle' && (
-                <span
-                  className={`absolute left-0 bottom-0 h-[2px] transition-[width] duration-200 ${
-                    prerenderStatus.state === 'ready' ? 'bg-emerald-400' : 'bg-sky-400'
-                  }`}
-                  style={{ width: `${prerenderStatus.percent}%` }}
-                />
-              )}
-            </button>
-          )}
+            switch (toolId) {
+              case 'split':
+                node = (
+                  <button
+                    type="button"
+                    onClick={() => onSplitAtPlayhead(false)}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      onOpenProperties({
+                        kind: 'tool',
+                        toolId: 'split',
+                        title: 'Split Clip Tool',
+                        description:
+                          'Cut selected clips (or click the Scissors button on the playhead pointer) at the current time.',
+                        shortcut: 'S',
+                      });
+                    }}
+                    disabled={!canSplit}
+                    className="glow-btn flex items-center gap-1.5 px-2 sm:px-2.5 py-1 text-xs font-medium text-slate-200 hover:text-white border border-transparent rounded-md disabled:opacity-35 disabled:pointer-events-none whitespace-nowrap shrink-0"
+                    title="Split selected clips at playhead (S) — Drag to reorder"
+                  >
+                    <Scissors className="w-3.5 h-3.5 shrink-0" />
+                    <span className="hidden sm:inline">Split</span>
+                  </button>
+                );
+                break;
+              case 'duplicate':
+                node = (
+                  <button
+                    type="button"
+                    onClick={onDuplicateSelected}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      onOpenProperties({
+                        kind: 'tool',
+                        toolId: 'duplicate',
+                        title: selectedTrackId ? 'Duplicate Selected Track' : 'Duplicate Clips Tool',
+                        description: selectedTrackId
+                          ? 'Create a new track and duplicate all clips from the selected track onto it.'
+                          : 'Clone all currently selected timeline clips immediately after them.',
+                      });
+                    }}
+                    disabled={selectedClipIds.length === 0 && !selectedTrackId}
+                    className={`glow-btn flex items-center gap-1.5 px-2 sm:px-2.5 py-1 text-xs font-medium border rounded-md disabled:opacity-35 disabled:pointer-events-none whitespace-nowrap shrink-0 ${
+                      selectedTrackId
+                        ? 'text-teal-200 hover:text-white bg-teal-500/15 border-teal-400/40'
+                        : 'text-slate-200 hover:text-white border-transparent'
+                    }`}
+                    title={
+                      selectedTrackId
+                        ? `Duplicate track ${selectedTrackId} to a new track (Ctrl+D)`
+                        : 'Duplicate selected clips (Ctrl+D) — Drag to reorder'
+                    }
+                  >
+                    <Copy className="w-3.5 h-3.5 shrink-0" />
+                    <span className="hidden md:inline">
+                      {selectedTrackId ? 'Duplicate Track' : 'Duplicate'}
+                    </span>
+                  </button>
+                );
+                break;
+              case 'delete':
+                node = (
+                  <button
+                    type="button"
+                    onClick={onDeleteSelected}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      onOpenProperties({
+                        kind: 'tool',
+                        toolId: 'delete',
+                        title: 'Delete Clips Tool',
+                        description: 'Remove selected clips from the timeline (undoable with Ctrl+Z).',
+                        shortcut: 'Delete',
+                      });
+                    }}
+                    disabled={selectedClipIds.length === 0}
+                    className="glow-btn flex items-center gap-1.5 px-2 sm:px-2.5 py-1 text-xs font-medium text-slate-200 hover:text-rose-400 border border-transparent rounded-md disabled:opacity-35 disabled:pointer-events-none whitespace-nowrap shrink-0"
+                    title="Delete selected clips (Delete) — Drag to reorder"
+                  >
+                    <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                    <span className="hidden md:inline">Delete</span>
+                  </button>
+                );
+                break;
+              case 'undo':
+                node = (
+                  <button
+                    type="button"
+                    onClick={() => onUndo?.()}
+                    disabled={!canUndo || !onUndo}
+                    className="glow-btn flex items-center gap-1.5 px-2 py-1 text-xs font-medium text-slate-200 hover:text-white border border-transparent rounded-md disabled:opacity-35 disabled:pointer-events-none whitespace-nowrap shrink-0"
+                    title="Undo (Ctrl+Z) — Drag to reorder"
+                  >
+                    <Undo2 className="w-3.5 h-3.5 shrink-0" />
+                    <span className="hidden lg:inline">Undo</span>
+                  </button>
+                );
+                break;
+              case 'redo':
+                node = (
+                  <button
+                    type="button"
+                    onClick={() => onRedo?.()}
+                    disabled={!canRedo || !onRedo}
+                    className="glow-btn flex items-center gap-1.5 px-2 py-1 text-xs font-medium text-slate-200 hover:text-white border border-transparent rounded-md disabled:opacity-35 disabled:pointer-events-none whitespace-nowrap shrink-0"
+                    title="Redo (Ctrl+Y) — Drag to reorder"
+                  >
+                    <Redo2 className="w-3.5 h-3.5 shrink-0" />
+                    <span className="hidden lg:inline">Redo</span>
+                  </button>
+                );
+                break;
+              case 'select-all':
+                node = (
+                  <button
+                    type="button"
+                    onClick={onSelectAll}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      onOpenProperties({
+                        kind: 'tool',
+                        toolId: 'select-all',
+                        title: 'Select All Timeline Clips',
+                        description: 'Select every clip across all Title, Video, and Audio tracks.',
+                        shortcut: 'Ctrl/Cmd+A',
+                      });
+                    }}
+                    disabled={clips.length === 0}
+                    className="glow-btn flex items-center gap-1.5 px-2 sm:px-2.5 py-1 text-xs font-medium text-slate-300 hover:text-white border border-transparent rounded-md disabled:opacity-35 disabled:pointer-events-none whitespace-nowrap shrink-0"
+                    title="Select all clips on timeline (Ctrl/Cmd+A) — Drag to reorder"
+                  >
+                    <CheckSquare className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    <span className="hidden lg:inline">Select All</span>
+                  </button>
+                );
+                break;
+              case 'clear-selection':
+                node = (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onChangeSelection([]);
+                      onSelectTrack?.(null);
+                    }}
+                    disabled={selectedClipIds.length === 0 && !selectedTrackId}
+                    className="glow-btn flex items-center gap-1.5 px-2 py-1 text-xs font-medium text-slate-300 hover:text-white border border-transparent rounded-md disabled:opacity-35 disabled:pointer-events-none whitespace-nowrap shrink-0"
+                    title="Clear clip & track selection — Drag to reorder"
+                  >
+                    <XCircle className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    <span className="hidden lg:inline">Deselect</span>
+                  </button>
+                );
+                break;
+              case 'add-text':
+                node = (
+                  <button
+                    type="button"
+                    onClick={onAddQuickText}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      onOpenProperties({
+                        kind: 'tool',
+                        toolId: 'add-text',
+                        title: 'Add Text Overlay Tool',
+                        description:
+                          'Insert a new title overlay at the playhead (auto-expands to T2+ if needed).',
+                      });
+                    }}
+                    className="glow-btn flex items-center gap-1.5 px-2 sm:px-2.5 py-1 text-xs font-medium text-slate-200 hover:text-white border border-transparent rounded-md whitespace-nowrap shrink-0"
+                    title="Open Advanced Text Overlay Studio — Drag to reorder"
+                  >
+                    <Type className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                    <span className="hidden sm:inline">Add Text</span>
+                  </button>
+                );
+                break;
+              case 'captions':
+                if (!onOpenCaptions) break;
+                node = (
+                  <button
+                    type="button"
+                    onClick={onOpenCaptions}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      onOpenCaptions();
+                    }}
+                    className="glow-btn flex items-center gap-1.5 px-2 sm:px-2.5 py-1 text-xs font-medium text-slate-200 hover:text-white border border-transparent rounded-md whitespace-nowrap shrink-0"
+                    title="Open Advanced Captions Studio — Drag to reorder"
+                  >
+                    <Captions className="w-3.5 h-3.5 text-violet-300 shrink-0" />
+                    <span className="hidden sm:inline">Captions</span>
+                  </button>
+                );
+                break;
+              case 'autosync-cmd':
+                if (!onOpenAutoSyncCmd) break;
+                node = (
+                  <button
+                    type="button"
+                    onClick={onOpenAutoSyncCmd}
+                    className="glow-btn flex items-center gap-1.5 px-2 sm:px-2.5 py-1 text-xs font-medium text-teal-200 hover:text-white bg-teal-500/15 border border-teal-400/35 rounded-md whitespace-nowrap shrink-0"
+                    title="Open Auto-Sync Command Console (Folder Voiceover + Images) — Drag to reorder"
+                  >
+                    <Terminal className="w-3.5 h-3.5 text-teal-300 shrink-0" />
+                    <span className="hidden sm:inline">Auto-Sync CMD</span>
+                  </button>
+                );
+                break;
+              case 'sync-voice':
+                if (!onSyncImagesToVoice) break;
+                node = (
+                  <button
+                    type="button"
+                    onClick={onSyncImagesToVoice}
+                    disabled={!clips.some((c) => assets.find((a) => a.id === c.assetId)?.type === 'image')}
+                    className="glow-btn flex items-center gap-1.5 px-2 sm:px-2.5 py-1 text-xs font-medium text-amber-200 hover:text-white bg-amber-500/15 border border-amber-400/35 rounded-md whitespace-nowrap shrink-0 disabled:opacity-40 disabled:hover:text-amber-200"
+                    title="Auto-Sync Images to Voice — Drag to reorder"
+                  >
+                    <Wand2 className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                    <span className="hidden sm:inline">Sync to Voice</span>
+                  </button>
+                );
+                break;
+              case 'fonts':
+                if (!onOpenFonts) break;
+                node = (
+                  <button
+                    type="button"
+                    onClick={onOpenFonts}
+                    className="glow-btn flex items-center gap-1.5 px-2 sm:px-2.5 py-1 text-xs font-medium text-slate-200 hover:text-white bg-[#141822] border border-white/[0.1] rounded-md whitespace-nowrap shrink-0"
+                    title="Open Font Library — Drag to reorder"
+                  >
+                    <Type className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+                    <span className="hidden sm:inline">Fonts</span>
+                  </button>
+                );
+                break;
+              case 'export':
+                if (!onOpenExport) break;
+                node = (
+                  <button
+                    type="button"
+                    onClick={onOpenExport}
+                    className="glow-btn flex items-center gap-1.5 px-2 sm:px-2.5 py-1 text-xs font-medium text-teal-200 hover:text-white bg-teal-500/15 border border-teal-400/35 rounded-md whitespace-nowrap shrink-0"
+                    title="Open Export Dialog — Drag to reorder"
+                  >
+                    <Download className="w-3.5 h-3.5 text-teal-300 shrink-0" />
+                    <span className="hidden sm:inline">Export</span>
+                  </button>
+                );
+                break;
+              case 'mask':
+                node = (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (onFocusInspectorTool && selectedClipIds.length > 0) {
+                        onFocusInspectorTool('video mask');
+                      } else if (onOpenMaskModal) {
+                        onOpenMaskModal();
+                      } else {
+                        onFocusInspectorTool?.('video mask');
+                      }
+                    }}
+                    className="glow-btn flex items-center gap-1.5 px-2 sm:px-2.5 py-1 text-xs font-medium text-slate-200 hover:text-white bg-[#141822] border border-white/[0.1] rounded-md whitespace-nowrap shrink-0"
+                    title="Mask Tool & Custom Mask Designer — Drag to reorder"
+                  >
+                    <Shapes className="w-3.5 h-3.5 text-teal-300 shrink-0" />
+                    <span className="hidden sm:inline">Mask</span>
+                  </button>
+                );
+                break;
+              case 'crop':
+                if (!onFocusInspectorTool) break;
+                node = (
+                  <button
+                    type="button"
+                    onClick={() => onFocusInspectorTool('crop')}
+                    className="glow-btn flex items-center gap-1.5 px-2 sm:px-2.5 py-1 text-xs font-medium text-slate-200 hover:text-white bg-[#141822] border border-white/[0.1] rounded-md whitespace-nowrap shrink-0"
+                    title="Crop & Transform Framing Controls — Drag to reorder"
+                  >
+                    <Crop className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+                    <span className="hidden sm:inline">Crop</span>
+                  </button>
+                );
+                break;
+              case 'keyframes':
+                if (!onFocusInspectorTool) break;
+                node = (
+                  <button
+                    type="button"
+                    onClick={() => onFocusInspectorTool('keyframe animation')}
+                    className="glow-btn flex items-center gap-1.5 px-2 sm:px-2.5 py-1 text-xs font-medium text-slate-200 hover:text-white bg-[#141822] border border-white/[0.1] rounded-md whitespace-nowrap shrink-0"
+                    title="Keyframe Animation Controls — Drag to reorder"
+                  >
+                    <Diamond className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                    <span className="hidden sm:inline">Keyframes</span>
+                  </button>
+                );
+                break;
+              case 'animations':
+                if (!onFocusInspectorTool) break;
+                node = (
+                  <button
+                    type="button"
+                    onClick={() => onFocusInspectorTool('animations in out')}
+                    className="glow-btn flex items-center gap-1.5 px-2 sm:px-2.5 py-1 text-xs font-medium text-slate-200 hover:text-white bg-[#141822] border border-white/[0.1] rounded-md whitespace-nowrap shrink-0"
+                    title="Clip In / Out / Loop Animations — Drag to reorder"
+                  >
+                    <Sparkles className="w-3.5 h-3.5 text-violet-300 shrink-0" />
+                    <span className="hidden sm:inline">Animations</span>
+                  </button>
+                );
+                break;
+              case 'speed':
+                if (!onFocusInspectorTool) break;
+                node = (
+                  <button
+                    type="button"
+                    onClick={() => onFocusInspectorTool('playback speed')}
+                    className="glow-btn flex items-center gap-1.5 px-2 sm:px-2.5 py-1 text-xs font-medium text-slate-200 hover:text-white bg-[#141822] border border-white/[0.1] rounded-md whitespace-nowrap shrink-0"
+                    title="Playback Speed & Fades — Drag to reorder"
+                  >
+                    <Gauge className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+                    <span className="hidden sm:inline">Speed</span>
+                  </button>
+                );
+                break;
+              case 'blend':
+                if (!onFocusInspectorTool) break;
+                node = (
+                  <button
+                    type="button"
+                    onClick={() => onFocusInspectorTool('blending splice')}
+                    className="glow-btn flex items-center gap-1.5 px-2 sm:px-2.5 py-1 text-xs font-medium text-slate-200 hover:text-white bg-[#141822] border border-white/[0.1] rounded-md whitespace-nowrap shrink-0"
+                    title="Blend Mode & Opacity — Drag to reorder"
+                  >
+                    <Layers className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+                    <span className="hidden sm:inline">Blend</span>
+                  </button>
+                );
+                break;
+              case 'transitions':
+                if (!onFocusInspectorTool) break;
+                node = (
+                  <button
+                    type="button"
+                    onClick={() => onFocusInspectorTool('transitions')}
+                    className="glow-btn flex items-center gap-1.5 px-2 sm:px-2.5 py-1 text-xs font-medium text-slate-200 hover:text-white bg-[#141822] border border-white/[0.1] rounded-md whitespace-nowrap shrink-0"
+                    title="Transitions Controls — Drag to reorder"
+                  >
+                    <ArrowLeftRight className="w-3.5 h-3.5 text-teal-300 shrink-0" />
+                    <span className="hidden sm:inline">Transitions</span>
+                  </button>
+                );
+                break;
+              case 'effects':
+                if (!onFocusInspectorTool) break;
+                node = (
+                  <button
+                    type="button"
+                    onClick={() => onFocusInspectorTool('glow visual effects')}
+                    className="glow-btn flex items-center gap-1.5 px-2 sm:px-2.5 py-1 text-xs font-medium text-slate-200 hover:text-white bg-[#141822] border border-white/[0.1] rounded-md whitespace-nowrap shrink-0"
+                    title="Glow & Visual Effects — Drag to reorder"
+                  >
+                    <Wand2 className="w-3.5 h-3.5 text-violet-300 shrink-0" />
+                    <span className="hidden sm:inline">Effects</span>
+                  </button>
+                );
+                break;
+              case 'bg-remove':
+                if (!onFocusInspectorTool) break;
+                node = (
+                  <button
+                    type="button"
+                    onClick={() => onFocusInspectorTool('chroma key cutout')}
+                    className="glow-btn flex items-center gap-1.5 px-2 sm:px-2.5 py-1 text-xs font-medium text-slate-200 hover:text-white bg-[#141822] border border-white/[0.1] rounded-md whitespace-nowrap shrink-0"
+                    title="AI Cutout & Background Removal — Drag to reorder"
+                  >
+                    <Eraser className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+                    <span className="hidden sm:inline">Cutout</span>
+                  </button>
+                );
+                break;
+              case 'outline':
+                if (!onFocusInspectorTool) break;
+                node = (
+                  <button
+                    type="button"
+                    onClick={() => onFocusInspectorTool('border effect outline')}
+                    className="glow-btn flex items-center gap-1.5 px-2 sm:px-2.5 py-1 text-xs font-medium text-slate-200 hover:text-white bg-[#141822] border border-white/[0.1] rounded-md whitespace-nowrap shrink-0"
+                    title="Border & Outline Effect — Drag to reorder"
+                  >
+                    <Square className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                    <span className="hidden sm:inline">Outline</span>
+                  </button>
+                );
+                break;
+              case 'frames':
+                if (!onFocusInspectorTool) break;
+                node = (
+                  <button
+                    type="button"
+                    onClick={() => onFocusInspectorTool('frame overlay')}
+                    className="glow-btn flex items-center gap-1.5 px-2 sm:px-2.5 py-1 text-xs font-medium text-slate-200 hover:text-white bg-[#141822] border border-white/[0.1] rounded-md whitespace-nowrap shrink-0"
+                    title="Frame Overlay Controls — Drag to reorder"
+                  >
+                    <Frame className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+                    <span className="hidden sm:inline">Frames</span>
+                  </button>
+                );
+                break;
+              case 'color':
+                if (!onFocusInspectorTool) break;
+                node = (
+                  <button
+                    type="button"
+                    onClick={() => onFocusInspectorTool('color grade filter')}
+                    className="glow-btn flex items-center gap-1.5 px-2 sm:px-2.5 py-1 text-xs font-medium text-slate-200 hover:text-white bg-[#141822] border border-white/[0.1] rounded-md whitespace-nowrap shrink-0"
+                    title="Color Grading & Filters — Drag to reorder"
+                  >
+                    <Palette className="w-3.5 h-3.5 text-rose-300 shrink-0" />
+                    <span className="hidden sm:inline">Color</span>
+                  </button>
+                );
+                break;
+              case 'audio-mix':
+                if (!onFocusInspectorTool) break;
+                node = (
+                  <button
+                    type="button"
+                    onClick={() => onFocusInspectorTool('audio level mute')}
+                    className="glow-btn flex items-center gap-1.5 px-2 sm:px-2.5 py-1 text-xs font-medium text-slate-200 hover:text-white bg-[#141822] border border-white/[0.1] rounded-md whitespace-nowrap shrink-0"
+                    title="Audio Level & Volume Controls — Drag to reorder"
+                  >
+                    <Volume2 className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+                    <span className="hidden sm:inline">Audio</span>
+                  </button>
+                );
+                break;
+              case 'render':
+                if (!onManualRender) break;
+                node = (
+                  <button
+                    type="button"
+                    onClick={onManualRender}
+                    disabled={clips.length === 0}
+                    className={`relative overflow-hidden glow-btn flex items-center gap-1.5 px-2 sm:px-2.5 py-1 text-xs font-medium rounded-md border whitespace-nowrap shrink-0 disabled:opacity-40 ${
+                      prerenderStatus?.state === 'ready'
+                        ? 'bg-emerald-500/15 text-emerald-200 border-emerald-400/40 hover:text-white'
+                        : prerenderStatus?.state === 'rendering'
+                        ? 'bg-teal-500/15 text-teal-200 border-teal-400/40 hover:text-white'
+                        : 'bg-[#141822] text-slate-200 hover:text-white border-white/[0.12]'
+                    }`}
+                    title={
+                      prerenderStatus?.state === 'rendering'
+                        ? `${prerenderStatus.label || 'Rendering timeline data...'} (Click to stop)`
+                        : prerenderStatus?.state === 'ready'
+                        ? 'Timeline rendered (100%) — Click to re-check/render'
+                        : 'Render timeline clips & overlays now — Drag to reorder'
+                    }
+                  >
+                    {prerenderStatus?.state === 'rendering' ? (
+                      <Loader2 className="w-3.5 h-3.5 text-teal-300 animate-spin shrink-0" />
+                    ) : prerenderStatus?.state === 'ready' ? (
+                      <Check className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+                    ) : (
+                      <Cpu className="w-3.5 h-3.5 text-teal-400 shrink-0" />
+                    )}
+                    <span>
+                      {prerenderStatus?.state === 'rendering'
+                        ? `Rendering ${prerenderStatus.percent}%`
+                        : prerenderStatus?.state === 'ready'
+                        ? 'Rendered'
+                        : 'Render'}
+                    </span>
+                    {prerenderStatus && prerenderStatus.totalItems > 0 && prerenderStatus.state !== 'idle' && (
+                      <span
+                        className={`pointer-events-none absolute left-0 bottom-0 h-[2px] transition-[width] duration-200 ${
+                          prerenderStatus.state === 'ready' ? 'bg-emerald-400' : 'bg-teal-400'
+                        }`}
+                        style={{ width: `${prerenderStatus.percent}%` }}
+                      />
+                    )}
+                  </button>
+                );
+                break;
+              case 'snap':
+                node = (
+                  <button
+                    type="button"
+                    onClick={() => onChangeSnapEnabled(!snapEnabled)}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      onOpenProperties({
+                        kind: 'tool',
+                        toolId: 'snap',
+                        title: 'Magnetic Snapping Settings',
+                        description: 'Snap clip edges cleanly to playhead and adjacent clip boundaries.',
+                      });
+                    }}
+                    className={`glow-btn flex items-center gap-1.5 px-2 sm:px-2.5 py-1 text-xs font-medium rounded-md border whitespace-nowrap shrink-0 ${
+                      snapEnabled
+                        ? 'bg-teal-500/15 text-teal-200 border-teal-400/40'
+                        : 'text-slate-400 hover:text-white border-transparent'
+                    }`}
+                    title="Toggle magnetic clip snapping — Drag to reorder"
+                  >
+                    <Magnet className="w-3.5 h-3.5 shrink-0" />
+                    <span className="hidden sm:inline">Snap</span>
+                  </button>
+                );
+                break;
+              case 'jump-start':
+                node = (
+                  <button
+                    type="button"
+                    onClick={() => onSeek(0)}
+                    className="glow-btn flex items-center gap-1 px-2 py-1 text-xs font-medium text-slate-300 hover:text-white border border-transparent rounded-md whitespace-nowrap shrink-0"
+                    title="Jump playhead to start (0:00) — Drag to reorder"
+                  >
+                    <SkipBack className="w-3.5 h-3.5 shrink-0" />
+                    <span className="hidden lg:inline">Start</span>
+                  </button>
+                );
+                break;
+              case 'jump-end':
+                node = (
+                  <button
+                    type="button"
+                    onClick={() => onSeek(Math.max(0, totalDuration))}
+                    className="glow-btn flex items-center gap-1 px-2 py-1 text-xs font-medium text-slate-300 hover:text-white border border-transparent rounded-md whitespace-nowrap shrink-0"
+                    title="Jump playhead to end — Drag to reorder"
+                  >
+                    <SkipForward className="w-3.5 h-3.5 shrink-0" />
+                    <span className="hidden lg:inline">End</span>
+                  </button>
+                );
+                break;
+              case 'micro-zoom':
+                node = (
+                  <button
+                    type="button"
+                    onClick={() => onChangePixelsPerSecond(pixelsPerSecond <= 4 ? 68 : 2)}
+                    className={`glow-btn px-2 py-1 rounded-md text-[11px] font-mono font-medium border whitespace-nowrap shrink-0 ${
+                      pixelsPerSecond <= 4
+                        ? 'bg-teal-500/20 border-teal-400/50 text-teal-200'
+                        : 'bg-white/[0.04] border-white/[0.08] text-slate-300 hover:text-white'
+                    }`}
+                    title="Toggle ultra-compact micro zoom (2 px/s) — Drag to reorder"
+                  >
+                    Micro
+                  </button>
+                );
+                break;
+              case 'fit-zoom':
+                node = (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const fitVal = Math.max(
+                        1,
+                        Math.min(160, Math.floor((viewportWidth - 40) / Math.max(1, totalDuration || 10)))
+                      );
+                      onChangePixelsPerSecond(fitVal);
+                    }}
+                    className="glow-btn flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium border bg-white/[0.04] border-white/[0.08] text-slate-300 hover:text-white whitespace-nowrap shrink-0"
+                    title="Fit entire project onto screen — Drag to reorder"
+                  >
+                    <Maximize2 className="w-3 h-3 shrink-0" />
+                    <span className="hidden sm:inline">Fit</span>
+                  </button>
+                );
+                break;
+              case 'add-track-v':
+                if (!onAddTrack) break;
+                node = (
+                  <button
+                    type="button"
+                    onClick={() => onAddTrack('V')}
+                    className="glow-btn flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium bg-sky-500/10 hover:bg-sky-500/20 border border-sky-400/30 text-sky-200 whitespace-nowrap shrink-0"
+                    title="Add Video Track — Drag to reorder"
+                  >
+                    <Plus className="w-3 h-3 shrink-0" />
+                    <span>V Track</span>
+                  </button>
+                );
+                break;
+              case 'add-track-a':
+                if (!onAddTrack) break;
+                node = (
+                  <button
+                    type="button"
+                    onClick={() => onAddTrack('A')}
+                    className="glow-btn flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-400/30 text-emerald-200 whitespace-nowrap shrink-0"
+                    title="Add Audio Track — Drag to reorder"
+                  >
+                    <Plus className="w-3 h-3 shrink-0" />
+                    <span>A Track</span>
+                  </button>
+                );
+                break;
+              case 'add-track-t':
+                if (!onAddTrack) break;
+                node = (
+                  <button
+                    type="button"
+                    onClick={() => onAddTrack('T')}
+                    className="glow-btn flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium bg-violet-500/10 hover:bg-violet-500/20 border border-violet-400/30 text-violet-200 whitespace-nowrap shrink-0"
+                    title="Add Title Track — Drag to reorder"
+                  >
+                    <Plus className="w-3 h-3 shrink-0" />
+                    <span>T Track</span>
+                  </button>
+                );
+                break;
+            }
+
+            if (!node) return null;
+
+            return (
+              <div
+                key={toolId}
+                {...dragWrapProps}
+                className={`relative shrink-0 flex items-center rounded-md cursor-grab active:cursor-grabbing transition-opacity ${
+                  toolDragState?.sourceId === toolId ? 'opacity-45' : 'opacity-100'
+                }`}
+              >
+                {isOverBefore && (
+                  <span
+                    aria-hidden="true"
+                    className="w-[2px] h-5 mr-0.5 rounded-full bg-teal-400 shrink-0"
+                  />
+                )}
+                {node}
+                {isOverAfter && (
+                  <span
+                    aria-hidden="true"
+                    className="w-[2px] h-5 ml-0.5 rounded-full bg-teal-400 shrink-0"
+                  />
+                )}
+              </div>
+            );
+          })}
 
           {selectedTrackId ? (
-            <span className="ml-1 sm:ml-2 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-sky-500/15 border border-sky-400/40 text-[11px] font-mono text-sky-200 whitespace-nowrap">
+            <span className="ml-1 shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-teal-500/15 border border-teal-400/40 text-[11px] font-mono text-teal-200 whitespace-nowrap">
               <span>Track {selectedTrackId}</span>
               <button
                 type="button"
                 onClick={() => onSelectTrack?.(null)}
-                className="text-sky-300/80 hover:text-white"
+                className="text-teal-300/80 hover:text-white"
                 title="Clear track selection"
               >
                 <X className="w-3 h-3" />
@@ -1370,7 +2144,7 @@ export function Timeline({
             </span>
           ) : (
             selectedClipIds.length > 1 && (
-              <span className="ml-1 sm:ml-2 text-xs font-mono text-sky-300 whitespace-nowrap">
+              <span className="ml-1 shrink-0 text-xs font-mono text-teal-300 whitespace-nowrap">
                 {selectedClipIds.length} selected
               </span>
             )
@@ -1378,7 +2152,7 @@ export function Timeline({
 
           {selectedClipIds.length > 1 && onSetBatchDuration && (
             <div
-              className="ml-1 flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[#0B101B] border border-sky-400/35 shrink-0"
+              className="ml-1 flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[#0B101B] border border-teal-400/35 shrink-0"
               title="Set one manual duration for all selected clips/pictures in sequence"
             >
               <span className="text-[10.5px] text-slate-400 hidden md:inline">Dur</span>
@@ -1401,7 +2175,7 @@ export function Timeline({
                   }
                 }}
                 aria-label="Batch duration in seconds"
-                className="w-12 px-1 py-0.5 text-[11px] font-mono text-right text-slate-100 bg-[#07090F] border border-white/[0.12] rounded focus:outline-none focus:border-sky-400"
+                className="w-12 px-1 py-0.5 text-[11px] font-mono text-right text-slate-100 bg-[#07090F] border border-white/[0.12] rounded focus:outline-none focus:border-teal-400"
               />
               <span className="text-[10px] font-mono text-slate-500">s</span>
               <button
@@ -1421,33 +2195,20 @@ export function Timeline({
           )}
         </div>
 
-        <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+        {/* Pinned right controls — strictly separated so nothing ever overlaps */}
+        <div className="shrink-0 flex flex-nowrap items-center gap-1.5 sm:gap-2 pl-2 border-l border-white/[0.08] bg-[#0E1117]">
           <button
             type="button"
-            onClick={() => onChangeSnapEnabled(!snapEnabled)}
-            onContextMenu={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              onOpenProperties({
-                kind: 'tool',
-                toolId: 'snap',
-                title: 'Magnetic Snapping Settings',
-                description: 'Snap clip edges cleanly to playhead and adjacent clip boundaries.',
-              });
-            }}
-            className={`glow-btn flex items-center gap-1.5 px-2 sm:px-2.5 py-1 text-xs font-medium rounded-md border whitespace-nowrap ${
-              snapEnabled
-                ? 'bg-sky-500/15 text-sky-200 border-sky-400/40'
-                : 'text-slate-400 hover:text-white border-transparent'
-            }`}
-            title="Toggle magnetic clip snapping"
+            onClick={() => setIsToolbarEditorOpen(true)}
+            className="glow-btn flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium text-teal-200 hover:text-white bg-teal-500/12 hover:bg-teal-500/22 border border-teal-400/35 whitespace-nowrap shrink-0"
+            title="Add, remove, or reorder timeline toolbar tools"
           >
-            <Magnet className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Snap</span>
+            <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden sm:inline">Tools</span>
           </button>
 
           <div
-            className="flex items-center gap-1.5 sm:gap-2"
+            className="flex flex-nowrap items-center gap-1 sm:gap-1.5 shrink-0"
             onContextMenu={(e) => {
               e.preventDefault();
               e.stopPropagation();
@@ -1459,49 +2220,13 @@ export function Timeline({
               });
             }}
           >
-            {/* Micro Zoom Toggle Button */}
-            <button
-              type="button"
-              onClick={() => {
-                if (pixelsPerSecond <= 4) {
-                  onChangePixelsPerSecond(68);
-                } else {
-                  onChangePixelsPerSecond(2);
-                }
-              }}
-              className={`glow-btn px-1.5 py-0.5 rounded text-[10px] font-mono font-medium border transition-colors ${
-                pixelsPerSecond <= 4
-                  ? 'bg-cyan-500/25 border-cyan-400 text-cyan-200 shadow-[0_0_8px_rgba(34,211,238,0.3)]'
-                  : 'bg-white/[0.04] border-white/[0.08] text-slate-400 hover:text-white'
-              }`}
-              title="Toggle ultra-compact micro zoom (2 px/s)"
-            >
-              Micro
-            </button>
-
-            {/* Fit Timeline Button */}
-            <button
-              type="button"
-              onClick={() => {
-                const fitVal = Math.max(
-                  1,
-                  Math.min(160, Math.floor((viewportWidth - 40) / Math.max(1, totalDuration || 10)))
-                );
-                onChangePixelsPerSecond(fitVal);
-              }}
-              className="glow-btn px-1.5 py-0.5 rounded text-[10px] font-mono font-medium border bg-white/[0.04] border-white/[0.08] text-slate-400 hover:text-white transition-colors"
-              title="Fit entire project onto screen"
-            >
-              Fit
-            </button>
-
             <button
               type="button"
               onClick={() => {
                 const step = pixelsPerSecond <= 4 ? 1 : pixelsPerSecond <= 16 ? 2 : 10;
                 onChangePixelsPerSecond(Math.max(1, pixelsPerSecond - step));
               }}
-              className="glow-btn p-1 text-slate-400 hover:text-white rounded border border-transparent"
+              className="glow-btn p-1 text-slate-400 hover:text-white rounded border border-transparent shrink-0"
               title="Zoom out timeline (-)"
             >
               <ZoomOut className="w-3.5 h-3.5" />
@@ -1513,7 +2238,7 @@ export function Timeline({
               step={1}
               value={pixelsPerSecond}
               onChange={(e) => onChangePixelsPerSecond(Math.max(1, Number(e.target.value)))}
-              className="w-16 sm:w-20 md:w-24 studio-slider"
+              className="w-14 sm:w-20 md:w-24 studio-slider shrink-0"
               aria-label="Timeline zoom"
               title={`Timeline scale: ${pixelsPerSecond} px/s`}
             />
@@ -1523,22 +2248,260 @@ export function Timeline({
                 const step = pixelsPerSecond < 4 ? 1 : pixelsPerSecond < 16 ? 2 : 10;
                 onChangePixelsPerSecond(Math.min(200, pixelsPerSecond + step));
               }}
-              className="glow-btn p-1 text-slate-400 hover:text-white rounded border border-transparent"
+              className="glow-btn p-1 text-slate-400 hover:text-white rounded border border-transparent shrink-0"
               title="Zoom in timeline (+)"
             >
               <ZoomIn className="w-3.5 h-3.5" />
             </button>
-            <span className="hidden xl:inline-block text-[10px] font-mono text-slate-400 w-7 text-right">
+            <span className="hidden xl:inline-block text-[10px] font-mono text-slate-400 w-7 text-right shrink-0">
               {pixelsPerSecond}p
             </span>
           </div>
         </div>
       </div>
 
+      {/* Customize Timeline Toolbar Modal */}
+      {isToolbarEditorOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-3"
+          onClick={() => setIsToolbarEditorOpen(false)}
+        >
+          <div
+            className="w-full max-w-lg max-h-[85dvh] rounded-xl bg-[#0C101A] border border-white/[0.12] shadow-2xl flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 border-b border-white/[0.08] flex items-center justify-between gap-2 bg-[#070A11]">
+              <div>
+                <h3 className="font-display text-sm font-semibold text-white">
+                  Customize Timeline Toolbar
+                </h3>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  Add, remove, or move tools in any order. Saved automatically.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsToolbarEditorOpen(false)}
+                className="glow-btn w-7 h-7 rounded-md bg-white/[0.06] hover:bg-white/[0.12] text-slate-300 hover:text-white flex items-center justify-center shrink-0"
+                title="Close"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Search & Category Filter Bar */}
+            <div className="px-4 py-2.5 border-b border-white/[0.08] bg-[#0C0F16] space-y-2">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={toolbarSearch}
+                  onChange={(e) => setToolbarSearch(e.target.value)}
+                  placeholder="Search tools (mask, crop, keyframe, speed, color, text)..."
+                  className="w-full pl-8 pr-8 py-1.5 rounded-lg bg-[#07090F] border border-white/[0.12] text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-teal-400/60"
+                />
+                {toolbarSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setToolbarSearch('')}
+                    className="glow-btn absolute right-1.5 top-1/2 -translate-y-1/2 p-0.5 rounded text-slate-400 hover:text-white border border-transparent"
+                    title="Clear search"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+
+              <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+                {TIMELINE_TOOL_CATEGORIES.map((cat) => (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => setToolbarCategory(cat)}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors ${
+                      toolbarCategory === cat
+                        ? 'bg-teal-600 text-white'
+                        : 'bg-[#141822] text-slate-400 hover:text-slate-100 border border-white/[0.06]'
+                    }`}
+                  >
+                    {cat}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {(() => {
+              const q = toolbarSearch.trim().toLowerCase();
+              const matchesFilter = (meta: TimelineToolMeta) => {
+                if (toolbarCategory !== 'All' && meta.category !== toolbarCategory) return false;
+                if (!q) return true;
+                return (
+                  meta.label.toLowerCase().includes(q) ||
+                  meta.description.toLowerCase().includes(q) ||
+                  meta.category.toLowerCase().includes(q) ||
+                  (meta.shortcut ?? '').toLowerCase().includes(q)
+                );
+              };
+              const visibleActive = toolbarTools
+                .map((id, idx) => ({ id, idx, meta: TIMELINE_TOOL_CATALOG.find((t) => t.id === id) }))
+                .filter((x): x is { id: TimelineToolId; idx: number; meta: TimelineToolMeta } => Boolean(x.meta && matchesFilter(x.meta)));
+              const visibleAvailable = TIMELINE_TOOL_CATALOG.filter(
+                (t) => !toolbarTools.includes(t.id) && matchesFilter(t)
+              );
+
+              return (
+                <div className="flex-1 overflow-y-auto studio-scroll p-4 space-y-4">
+                  {/* Active ordered tools */}
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-semibold uppercase tracking-wider text-teal-300">
+                        Active Tools ({visibleActive.length}/{toolbarTools.length})
+                      </span>
+                      <span className="text-[10.5px] text-slate-500">
+                        Drag or use arrows to move
+                      </span>
+                    </div>
+
+                    {visibleActive.length === 0 ? (
+                      <div className="px-3 py-3 rounded-lg bg-[#0A0C10] border border-white/[0.06] text-[11px] text-slate-500">
+                        No active tools match your filter.
+                      </div>
+                    ) : (
+                      <div className="space-y-1.5">
+                        {visibleActive.map(({ id, idx, meta }) => (
+                          <div
+                            key={id}
+                            draggable
+                            onDragStart={(e) => {
+                              e.dataTransfer.setData('application/x-hbl-modal-tool', id);
+                              e.dataTransfer.effectAllowed = 'move';
+                            }}
+                            onDragOver={(e) => e.preventDefault()}
+                            onDrop={(e) => {
+                              const dragged = e.dataTransfer.getData('application/x-hbl-modal-tool') as TimelineToolId | '';
+                              if (!dragged || dragged === id) return;
+                              e.preventDefault();
+                              moveToolbarTool(dragged, id, 'before');
+                            }}
+                            className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-[#0A0C10] border border-white/[0.08] hover:border-teal-400/35"
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <GripVertical className="w-3.5 h-3.5 text-slate-500 shrink-0 cursor-grab" />
+                              <div className="min-w-0">
+                                <div className="text-xs font-medium text-slate-100 truncate">
+                                  {meta.label}
+                                  {meta.shortcut && (
+                                    <span className="ml-1.5 text-[10px] font-mono text-slate-500">
+                                      {meta.shortcut}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-[10.5px] text-slate-500 truncate">
+                                  {meta.category} · {meta.description}
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                disabled={idx === 0}
+                                onClick={() => stepToolbarTool(id, -1)}
+                                className="glow-btn w-6 h-6 rounded bg-white/[0.05] text-slate-300 hover:text-white flex items-center justify-center disabled:opacity-30"
+                                title="Move left"
+                              >
+                                <ChevronLeft className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={idx === toolbarTools.length - 1}
+                                onClick={() => stepToolbarTool(id, 1)}
+                                className="glow-btn w-6 h-6 rounded bg-white/[0.05] text-slate-300 hover:text-white flex items-center justify-center disabled:opacity-30"
+                                title="Move right"
+                              >
+                                <ChevronRight className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={toolbarTools.length <= 1}
+                                onClick={() => removeToolbarTool(id)}
+                                className="glow-btn w-6 h-6 rounded bg-white/[0.05] text-slate-400 hover:text-rose-400 flex items-center justify-center disabled:opacity-30"
+                                title="Remove from toolbar"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Available tools to add */}
+                  <div className="space-y-2 pt-2 border-t border-white/[0.08]">
+                    <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                      Available Tools ({visibleAvailable.length})
+                    </span>
+                    {visibleAvailable.length === 0 ? (
+                      <div className="px-3 py-3 rounded-lg bg-[#0A0C10] border border-white/[0.06] text-[11px] text-slate-500">
+                        {q || toolbarCategory !== 'All'
+                          ? 'No matching available tools found.'
+                          : 'All tools are currently active on your toolbar.'}
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                        {visibleAvailable.map((meta) => (
+                          <button
+                            key={meta.id}
+                            type="button"
+                            onClick={() => addToolbarTool(meta.id)}
+                            className="glow-card flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-[#141822] hover:bg-[#1B212F] border border-white/[0.07] text-left"
+                          >
+                            <div className="min-w-0">
+                              <div className="text-xs font-medium text-slate-200 truncate">
+                                {meta.label}
+                              </div>
+                              <div className="text-[10px] text-slate-500 truncate">
+                                {meta.category} · {meta.description}
+                              </div>
+                            </div>
+                            <span className="w-6 h-6 rounded bg-teal-500/18 border border-teal-400/35 text-teal-200 flex items-center justify-center shrink-0">
+                              <Plus className="w-3.5 h-3.5" />
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
+
+            <div className="px-4 py-2.5 border-t border-white/[0.08] bg-[#0E1117] flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => persistToolbarTools(DEFAULT_TIMELINE_TOOLS)}
+                className="glow-btn flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium text-slate-300 hover:text-white border border-white/[0.1]"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Reset Default</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsToolbarEditorOpen(false)}
+                className="glow-btn-prism px-4 py-1.5 rounded-md text-xs font-semibold text-white"
+              >
+                Done
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Sticky Header Row: Tracks Controls + Time Ruler */}
       <div className="h-7 shrink-0 flex border-b border-white/[0.08] bg-[#0B0E16]">
-        <div className="w-36 sm:w-48 lg:w-52 shrink-0 border-r border-white/[0.08] px-1.5 sm:px-2.5 flex items-center justify-between gap-1 text-[10px] font-mono text-slate-400">
-          <span className="truncate">Tracks ({orderedTracks.length})</span>
+        <div className="w-[216px] sm:w-[244px] lg:w-[260px] shrink-0 border-r border-white/[0.08] px-2 flex items-center justify-between gap-2 text-[10px] font-mono text-slate-400">
+          <span className="truncate font-semibold text-slate-300">Tracks ({orderedTracks.length})</span>
           {onAddTrack && (
             <div className="flex items-center gap-0.5 shrink-0">
               <button
@@ -1644,11 +2607,11 @@ export function Timeline({
 
       {/* Vertically & Horizontally Scrollable Tracks Area */}
       <div className="flex-1 min-h-0 flex overflow-hidden">
-        {/* Track Labels Column (Synced vertical scroll) */}
+        {/* Track Labels Column (Synced vertical scroll — Non-overlapping Two-Row Studio Cards) */}
         <div
           ref={labelsScrollRef}
           onScroll={handleLabelsScroll}
-          className="w-36 sm:w-48 lg:w-52 shrink-0 bg-[#0B0E16] border-r border-white/[0.08] overflow-y-auto overflow-x-hidden studio-scroll-thin"
+          className="w-[216px] sm:w-[244px] lg:w-[260px] shrink-0 bg-[#0B0E16] border-r border-white/[0.08] overflow-y-auto overflow-x-hidden studio-scroll-thin"
         >
           {orderedTracks.map((track) => {
             const { heightPx, badgeClass, accentClass, Icon: TrackIcon } =
@@ -1657,13 +2620,8 @@ export function Timeline({
             const isLocked = state.locked;
             const isHidden = state.hidden;
             const isAudio = track.kind === 'A';
-            const HideIcon = isAudio
-              ? isHidden
-                ? VolumeX
-                : Volume2
-              : isHidden
-              ? EyeOff
-              : Eye;
+            const isVideo = track.kind === 'V';
+            const isTitle = track.kind === 'T';
             const trackClipList = clips.filter((c) => c.track === track.id);
             const trackClipCount = trackClipList.length;
             const canRemove = track.index > 1 && trackClipCount === 0 && Boolean(onRemoveEmptyTrack);
@@ -1671,13 +2629,15 @@ export function Timeline({
 
             const audioCapableTrackClips = trackClipList.filter((c) => {
               if (isAudio) return true;
-              if (track.kind !== 'V') return false;
+              if (!isVideo) return false;
               const a = assetById.get(c.assetId);
               return a?.type === 'video';
             });
-            const showTrackVolControl =
-              Boolean(onChangeTrackVolume) &&
-              (isAudio || (track.kind === 'V' && audioCapableTrackClips.length > 0));
+            const isTrackMuted =
+              Boolean(state.muted) ||
+              (isAudio && isHidden) ||
+              (audioCapableTrackClips.length > 0 &&
+                audioCapableTrackClips.every((c) => c.muted));
             const computedTrackVol =
               audioCapableTrackClips.length > 0
                 ? Math.round(
@@ -1687,10 +2647,13 @@ export function Timeline({
                     ) / audioCapableTrackClips.length
                   )
                 : 100;
-            const displayTrackVol =
+            const rawTrackVol =
               draggingTrackVolume?.trackId === track.id
                 ? draggingTrackVolume.volume
                 : computedTrackVol;
+            const displayTrackVol = isTrackMuted ? 0 : rawTrackVol;
+            const sliderFillPct = clamp((displayTrackVol / 200) * 100, 0, 100);
+            const showAudioStrip = isAudio || isVideo;
 
             const sectionTracks = isAudio ? audioTracks : renderableTracks;
             const sectionIdx = sectionTracks.findIndex((t) => t.id === track.id);
@@ -1706,26 +2669,53 @@ export function Timeline({
                 ? sectionIdx === 0
                   ? 'Top Overlay'
                   : sectionIdx === renderableTracks.length - 1
-                  ? 'Base'
+                  ? 'Base Layer'
                   : `Layer ${renderableTracks.length - sectionIdx}`
-                : null;
+                : isTitle
+                ? 'Overlay'
+                : isVideo
+                ? 'Video'
+                : 'Audio';
+
+            const handleToggleMuteClick = (e: React.MouseEvent) => {
+              e.stopPropagation();
+              if (onToggleTrackMute) {
+                if (isAudio && isHidden) {
+                  onToggleTrackHide?.(track.id);
+                  if (state.muted) onToggleTrackMute(track.id);
+                } else {
+                  onToggleTrackMute(track.id);
+                }
+              } else if (isAudio && onToggleTrackHide) {
+                onToggleTrackHide(track.id);
+              } else if (onChangeTrackVolume) {
+                onChangeTrackVolume(track.id, isTrackMuted ? 100 : 0, true);
+              }
+            };
 
             return (
               <div
                 key={track.id}
                 style={{ height: heightPx }}
                 onClick={() => onSelectTrack?.(track.id)}
-                title={`${track.label}${layerBadgeText ? ` (${layerBadgeText})` : ''} — Drag grip or ▲/▼ to move track up/down`}
-                className={`relative border-b border-white/[0.06] px-1.5 sm:px-2 flex items-center justify-between gap-1 whitespace-nowrap overflow-hidden transition-colors cursor-pointer ${
+                title={`${track.label}${layerBadgeText ? ` · ${layerBadgeText}` : ''}`}
+                className={`relative border-b border-white/[0.08] pl-2.5 pr-2 py-1.5 flex flex-col justify-between gap-1 overflow-hidden transition-colors cursor-pointer select-none ${
                   isTrackSelected
-                    ? 'bg-sky-500/15 ring-1 ring-inset ring-sky-400/60'
+                    ? 'bg-sky-500/[0.14] ring-1 ring-inset ring-sky-400/55'
                     : isReorderSource
                     ? 'bg-sky-500/10 opacity-70'
-                    : isHidden
+                    : isHidden && !isAudio
                     ? 'bg-white/[0.015]'
-                    : 'hover:bg-white/[0.03]'
+                    : 'bg-[#0C101A] hover:bg-[#111624]'
                 }`}
               >
+                {/* Muted top indicator line */}
+                {showAudioStrip && isTrackMuted && (
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute top-0 left-0 right-0 h-[2px] bg-rose-500/90 z-20"
+                  />
+                )}
                 {isReorderTargetBefore && (
                   <span
                     aria-hidden="true"
@@ -1738,204 +2728,292 @@ export function Timeline({
                     className="pointer-events-none absolute bottom-0 left-0 right-0 h-[2px] bg-cyan-400 shadow-[0_0_8px_rgba(34,211,238,0.9)] z-30"
                   />
                 )}
+                {/* Left track color spine */}
                 <span
                   aria-hidden="true"
-                  className={`absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r ${
+                  className={`absolute left-0 top-1 bottom-1 w-[3px] rounded-r ${
                     isTrackSelected
                       ? 'bg-sky-400 shadow-[0_0_8px_rgba(56,189,248,0.85)]'
-                      : isHidden
+                      : isHidden && !isAudio
                       ? 'bg-slate-600/50'
                       : accentClass
                   }`}
                 />
-                <div
-                  className={`min-w-0 flex items-center gap-1 ${
-                    isHidden ? 'opacity-45' : ''
-                  }`}
-                >
-                  {onReorderTrack && sectionTracks.length > 1 && (
-                    <div
-                      className="flex items-center shrink-0"
-                      onPointerDown={(e) => e.stopPropagation()}
-                    >
-                      <span
-                        onPointerDown={(e) => startTrackHeaderReorderDrag(e, track)}
-                        title={`Drag ${track.code} track up or down to change overlay layer order`}
-                        className="w-3.5 h-6 flex items-center justify-center text-slate-500 hover:text-sky-300 cursor-ns-resize touch-none"
-                      >
-                        <GripVertical className="w-3 h-3" aria-hidden="true" />
-                      </span>
-                      <div className="flex flex-col -space-y-0.5">
-                        <button
-                          type="button"
-                          disabled={!canMoveUp}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onReorderTrack(track.id, 'up');
-                          }}
-                          title={`Move ${track.code} track up (render above lower tracks)`}
-                          className="w-3.5 h-3 flex items-center justify-center text-slate-500 hover:text-sky-300 disabled:opacity-25 disabled:pointer-events-none"
-                        >
-                          <ChevronUp className="w-2.5 h-2.5" aria-hidden="true" />
-                        </button>
-                        <button
-                          type="button"
-                          disabled={!canMoveDown}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onReorderTrack(track.id, 'down');
-                          }}
-                          title={`Move ${track.code} track down (render behind higher tracks)`}
-                          className="w-3.5 h-3 flex items-center justify-center text-slate-500 hover:text-sky-300 disabled:opacity-25 disabled:pointer-events-none"
-                        >
-                          <ChevronDown className="w-2.5 h-2.5" aria-hidden="true" />
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                  <span
-                    className={`w-5.5 h-5.5 rounded-md border flex items-center justify-center shrink-0 ${badgeClass}`}
+
+                {/* ROW 1: Track Identity + Primary Action Buttons (Never Wraps / Never Overlaps) */}
+                <div className="flex items-center justify-between gap-1.5 min-w-0 h-5.5">
+                  <div
+                    className={`min-w-0 flex-1 flex items-center gap-1.5 overflow-hidden ${
+                      isHidden && !isAudio ? 'opacity-45' : ''
+                    }`}
                   >
-                    <TrackIcon className="w-3 h-3" aria-hidden="true" />
-                  </span>
-                  <div className="min-w-0 flex flex-col leading-tight">
-                    <div className="flex items-center gap-1 text-[11px] font-medium">
-                      <span
-                        className={`font-mono font-semibold ${
-                          isTrackSelected ? 'text-sky-200' : 'text-slate-200'
+                    {onReorderTrack && sectionTracks.length > 1 && (
+                      <div
+                        className="flex items-center shrink-0"
+                        onPointerDown={(e) => e.stopPropagation()}
+                      >
+                        <span
+                          onPointerDown={(e) => startTrackHeaderReorderDrag(e, track)}
+                          title={`Drag ${track.code} track up or down`}
+                          className="w-3 h-5 flex items-center justify-center text-slate-500 hover:text-sky-300 cursor-ns-resize touch-none"
+                        >
+                          <GripVertical className="w-3 h-3" aria-hidden="true" />
+                        </span>
+                        <div className="flex flex-col leading-none">
+                          <button
+                            type="button"
+                            disabled={!canMoveUp}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onReorderTrack(track.id, 'up');
+                            }}
+                            title={`Move ${track.code} track up`}
+                            className="w-3 h-2.5 flex items-center justify-center text-slate-500 hover:text-sky-300 disabled:opacity-20 disabled:pointer-events-none"
+                          >
+                            <ChevronUp className="w-2.5 h-2.5" aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={!canMoveDown}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onReorderTrack(track.id, 'down');
+                            }}
+                            title={`Move ${track.code} track down`}
+                            className="w-3 h-2.5 flex items-center justify-center text-slate-500 hover:text-sky-300 disabled:opacity-20 disabled:pointer-events-none"
+                          >
+                            <ChevronDown className="w-2.5 h-2.5" aria-hidden="true" />
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                    <span
+                      className={`w-5 h-5 rounded border flex items-center justify-center shrink-0 ${badgeClass}`}
+                    >
+                      <TrackIcon className="w-2.5 h-2.5" aria-hidden="true" />
+                    </span>
+                    <span
+                      className={`text-[11px] font-mono font-bold shrink-0 ${
+                        isTrackSelected ? 'text-sky-200' : 'text-slate-100'
+                      }`}
+                    >
+                      {track.code}
+                    </span>
+                    <span className="min-w-0 truncate text-[10px] text-slate-400">
+                      {track.name}
+                    </span>
+                  </div>
+
+                  {/* Action Buttons Group */}
+                  <div
+                    className="flex items-center gap-1 shrink-0"
+                    onPointerDown={(e) => e.stopPropagation()}
+                  >
+                    {onDuplicateTrack && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onDuplicateTrack(track.id);
+                        }}
+                        title={`Duplicate ${track.code} track`}
+                        className={`w-5 h-5 rounded border flex items-center justify-center transition-colors ${
+                          isTrackSelected
+                            ? 'bg-sky-500/20 text-sky-200 border-sky-400/50 hover:bg-sky-500/35'
+                            : 'bg-white/[0.04] text-slate-400 border-white/[0.08] hover:text-sky-200 hover:border-sky-400/40'
                         }`}
                       >
-                        {track.code}
-                      </span>
-                      <span className="hidden sm:inline text-slate-500">·</span>
-                      <span className="hidden sm:inline text-slate-400 truncate max-w-[40px]">
-                        {track.name}
-                      </span>
-                    </div>
-                    {layerBadgeText && (
-                      <span className="hidden sm:inline text-[9px] font-mono text-slate-500 leading-none mt-0.5">
-                        {sectionIdx === 0 ? '▲ Top Overlay' : sectionIdx === renderableTracks.length - 1 ? '▼ Base Layer' : layerBadgeText}
-                      </span>
+                        <Copy className="w-2.5 h-2.5" aria-hidden="true" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onToggleTrackLock?.(track.id);
+                      }}
+                      aria-pressed={isLocked}
+                      title={isLocked ? `Unlock ${track.code} track` : `Lock ${track.code} track`}
+                      className={`w-5 h-5 rounded border flex items-center justify-center transition-colors ${
+                        isLocked
+                          ? 'bg-amber-500/20 text-amber-300 border-amber-400/55 shadow-[0_0_8px_rgba(251,191,36,0.2)]'
+                          : 'bg-white/[0.04] text-slate-400 border-white/[0.08] hover:text-slate-100 hover:border-white/[0.2]'
+                      }`}
+                    >
+                      {isLocked ? (
+                        <Lock className="w-2.5 h-2.5" aria-hidden="true" />
+                      ) : (
+                        <Unlock className="w-2.5 h-2.5" aria-hidden="true" />
+                      )}
+                    </button>
+                    {!isAudio && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onToggleTrackHide?.(track.id);
+                        }}
+                        aria-pressed={isHidden}
+                        title={isHidden ? `Show ${track.code} track` : `Hide ${track.code} track`}
+                        className={`w-5 h-5 rounded border flex items-center justify-center transition-colors ${
+                          isHidden
+                            ? 'bg-rose-500/25 text-rose-300 border-rose-400/60'
+                            : 'bg-white/[0.04] text-slate-400 border-white/[0.08] hover:text-slate-100 hover:border-white/[0.2]'
+                        }`}
+                      >
+                        {isHidden ? (
+                          <EyeOff className="w-2.5 h-2.5" aria-hidden="true" />
+                        ) : (
+                          <Eye className="w-2.5 h-2.5" aria-hidden="true" />
+                        )}
+                      </button>
+                    )}
+                    {canRemove && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onRemoveEmptyTrack?.(track.id);
+                        }}
+                        title={`Remove empty ${track.code} track`}
+                        className="w-5 h-5 rounded border border-white/[0.08] bg-white/[0.03] text-slate-500 hover:text-rose-300 hover:border-rose-400/50 flex items-center justify-center"
+                      >
+                        <X className="w-2.5 h-2.5" />
+                      </button>
                     )}
                   </div>
                 </div>
 
-                {/* Per-track Volume Drag, Duplicate, Lock, Hide & Optional Remove Controls */}
-                <div
-                  className="flex items-center gap-0.5 shrink-0"
-                  onPointerDown={(e) => e.stopPropagation()}
-                >
-                  {showTrackVolControl && (
-                    <div
-                      role="slider"
-                      aria-label={`${track.code} track volume`}
-                      aria-valuemin={0}
-                      aria-valuemax={200}
-                      aria-valuenow={displayTrackVol}
-                      onPointerDown={(e) => startTrackVolumeDrag(e, track.id, displayTrackVol)}
-                      onClick={(e) => e.stopPropagation()}
+                {/* ROW 2: Dedicated Audio Control Strip (Video & Audio Tracks) OR Info Strip (Title Tracks) */}
+                {showAudioStrip ? (
+                  <div
+                    className={`flex items-center gap-1.5 w-full h-5.5 px-1 rounded-md border transition-colors ${
+                      isTrackMuted
+                        ? 'bg-rose-950/35 border-rose-500/45'
+                        : 'bg-[#070A11] border-white/[0.08]'
+                    }`}
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    {/* Mute / Unmute Voice Toggle Button */}
+                    <button
+                      type="button"
+                      onClick={handleToggleMuteClick}
+                      aria-pressed={isTrackMuted}
+                      title={
+                        isTrackMuted
+                          ? `Unmute ${track.code} audio`
+                          : `Mute ${track.code} audio`
+                      }
+                      className={`relative w-6 h-4 rounded border flex items-center justify-center shrink-0 overflow-hidden transition-colors ${
+                        isTrackMuted
+                          ? 'bg-rose-500/25 text-rose-400 border-rose-400/80 shadow-[0_0_8px_rgba(244,63,94,0.3)] hover:bg-rose-500/35'
+                          : 'bg-emerald-500/15 text-emerald-300 border-emerald-400/45 hover:bg-emerald-500/25 hover:text-emerald-200'
+                      }`}
+                    >
+                      {isTrackMuted ? (
+                        <>
+                          <span
+                            aria-hidden="true"
+                            className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-rose-400"
+                          />
+                          <VolumeX className="w-3 h-3 text-rose-400" aria-hidden="true" />
+                          <span
+                            aria-hidden="true"
+                            className="pointer-events-none absolute w-4 h-[1.5px] bg-rose-400 -rotate-45 rounded-full"
+                          />
+                        </>
+                      ) : (
+                        <Volume2 className="w-3 h-3" aria-hidden="true" />
+                      )}
+                    </button>
+
+                    {/* Volume Up/Down Slider (0% - 200%) */}
+                    <input
+                      type="range"
+                      min={0}
+                      max={200}
+                      step={1}
+                      disabled={isLocked}
+                      value={displayTrackVol}
+                      aria-label={`${track.code} volume slider`}
+                      title={`Volume: ${isTrackMuted ? 'Muted (0%)' : `${displayTrackVol}%`} — Drag left/right to adjust, double-click to reset 100%`}
+                      onChange={(e) => {
+                        const nextVal = Number(e.target.value);
+                        setDraggingTrackVolume({ trackId: track.id, volume: nextVal });
+                        onChangeTrackVolume?.(track.id, nextVal, false);
+                      }}
+                      onPointerUp={(e) => {
+                        const nextVal = Number((e.currentTarget as HTMLInputElement).value);
+                        setDraggingTrackVolume(null);
+                        onChangeTrackVolume?.(track.id, nextVal, true);
+                      }}
+                      onKeyUp={(e) => {
+                        const nextVal = Number((e.currentTarget as HTMLInputElement).value);
+                        setDraggingTrackVolume(null);
+                        onChangeTrackVolume?.(track.id, nextVal, true);
+                      }}
+                      onDoubleClick={(e) => {
+                        e.stopPropagation();
+                        if (!isLocked) {
+                          setDraggingTrackVolume(null);
+                          onChangeTrackVolume?.(track.id, 100, true);
+                        }
+                      }}
+                      style={{
+                        background: isTrackMuted
+                          ? 'rgba(244, 63, 94, 0.25)'
+                          : `linear-gradient(to right, ${
+                              isAudio ? '#10b981' : '#38bdf8'
+                            } ${sliderFillPct}%, rgba(255,255,255,0.12) ${sliderFillPct}%)`,
+                      }}
+                      className={`flex-1 min-w-0 h-1 rounded-full appearance-none cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                        isTrackMuted
+                          ? 'accent-rose-500'
+                          : isAudio
+                          ? 'accent-emerald-400'
+                          : 'accent-sky-400'
+                      }`}
+                    />
+
+                    {/* Volume % / MUTE Readout */}
+                    <button
+                      type="button"
+                      disabled={isLocked}
                       onDoubleClick={(e) => {
                         e.stopPropagation();
                         if (!isLocked) onChangeTrackVolume?.(track.id, 100, true);
                       }}
-                      title={`Drag up/down to adjust ${track.code} volume (${displayTrackVol}%). Double-click to reset 100%.`}
-                      className={`relative h-5 sm:h-5.5 min-w-[26px] sm:min-w-[32px] px-0.5 sm:px-1 rounded-md border flex items-center justify-center overflow-hidden select-none touch-none text-[9.5px] sm:text-[10px] font-mono tabular-nums transition-colors ${
-                        isLocked
-                          ? 'opacity-40 cursor-not-allowed border-white/[0.06] bg-white/[0.02] text-slate-500'
-                          : draggingTrackVolume?.trackId === track.id
-                          ? 'cursor-ns-resize border-emerald-400/70 bg-emerald-500/20 text-emerald-200 shadow-[0_0_8px_rgba(16,185,129,0.28)]'
-                          : 'cursor-ns-resize border-white/[0.08] bg-white/[0.03] text-slate-300 hover:border-emerald-400/50 hover:text-emerald-200'
-                      }`}
-                    >
-                      <span
-                        aria-hidden="true"
-                        className={`absolute left-0 bottom-0 right-0 pointer-events-none transition-all ${
-                          isAudio ? 'bg-emerald-400/20' : 'bg-sky-400/20'
-                        }`}
-                        style={{ height: `${clamp((displayTrackVol / 200) * 100, 0, 100)}%` }}
-                      />
-                      <span className="relative z-10">{displayTrackVol}%</span>
-                    </div>
-                  )}
-                  {onDuplicateTrack && (
-                    <button
-                      type="button"
                       onClick={(e) => {
                         e.stopPropagation();
-                        onDuplicateTrack(track.id);
+                        if (!isLocked) handleToggleMuteClick(e);
                       }}
-                      title={`Duplicate ${track.code} track to a new track`}
-                      className={`w-5.5 h-5.5 rounded-md border flex items-center justify-center transition-colors ${
-                        isTrackSelected
-                          ? 'bg-sky-500/20 text-sky-200 border-sky-400/50 hover:bg-sky-500/35'
-                          : 'bg-white/[0.03] text-slate-400 border-white/[0.06] hover:text-sky-200 hover:border-sky-400/40'
+                      title={
+                        isTrackMuted
+                          ? 'Muted — Click to unmute or slide right'
+                          : 'Click to mute, double-click to reset 100%'
+                      }
+                      className={`w-8 text-right shrink-0 font-mono text-[9.5px] leading-none tabular-nums ${
+                        isTrackMuted
+                          ? 'font-bold text-rose-400'
+                          : isAudio
+                          ? 'text-emerald-300'
+                          : 'text-sky-300'
                       }`}
                     >
-                      <Copy className="w-3 h-3" aria-hidden="true" />
+                      {isTrackMuted ? 'MUTE' : `${displayTrackVol}%`}
                     </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onToggleTrackLock?.(track.id);
-                    }}
-                    aria-pressed={isLocked}
-                    title={
-                      isLocked
-                        ? `Unlock ${track.code} track`
-                        : `Lock ${track.code} track (prevent editing)`
-                    }
-                    className={`w-5.5 h-5.5 rounded-md border flex items-center justify-center transition-colors ${
-                      isLocked
-                        ? 'bg-amber-500/20 text-amber-300 border-amber-400/50 shadow-[0_0_8px_rgba(251,191,36,0.2)]'
-                        : 'bg-white/[0.03] text-slate-500 border-white/[0.06] hover:text-slate-200 hover:border-white/[0.15]'
-                    }`}
-                  >
-                    {isLocked ? (
-                      <Lock className="w-3 h-3" aria-hidden="true" />
-                    ) : (
-                      <Unlock className="w-3 h-3" aria-hidden="true" />
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onToggleTrackHide?.(track.id);
-                    }}
-                    aria-pressed={isHidden}
-                    title={
-                      isAudio
-                        ? isHidden
-                          ? `Unmute ${track.code} track`
-                          : `Mute / Hide ${track.code} track`
-                        : isHidden
-                        ? `Show ${track.code} track`
-                        : `Hide ${track.code} track`
-                    }
-                    className={`w-5.5 h-5.5 rounded-md border flex items-center justify-center transition-colors ${
-                      isHidden
-                        ? 'bg-rose-500/20 text-rose-300 border-rose-400/50 shadow-[0_0_8px_rgba(244,63,94,0.2)]'
-                        : 'bg-white/[0.03] text-slate-400 border-white/[0.06] hover:text-slate-100 hover:border-white/[0.15]'
-                    }`}
-                  >
-                    <HideIcon className="w-3 h-3" aria-hidden="true" />
-                  </button>
-                  {canRemove && (
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onRemoveEmptyTrack?.(track.id);
-                      }}
-                      title={`Remove empty ${track.code} track`}
-                      className="w-5 h-5 rounded border border-white/[0.06] bg-white/[0.02] text-slate-500 hover:text-rose-300 hover:border-rose-400/40 flex items-center justify-center"
-                    >
-                      <X className="w-2.5 h-2.5" />
-                    </button>
-                  )}
-                </div>
+                  </div>
+                ) : (
+                  <div className="flex items-center justify-between h-4.5 px-1.5 rounded bg-white/[0.025] border border-white/[0.05] text-[9.5px] font-mono text-slate-400">
+                    <span className="truncate">
+                      {trackClipCount} {trackClipCount === 1 ? 'clip' : 'clips'}
+                    </span>
+                    <span className="text-violet-300/80 shrink-0">
+                      {layerBadgeText}
+                    </span>
+                  </div>
+                )}
               </div>
             );
           })}
@@ -2075,6 +3153,7 @@ export function Timeline({
               const trackState = getTrackControl(effectiveTrackSettings, track.id);
               const isTrackLocked = trackState.locked;
               const isTrackHidden = trackState.hidden;
+              const isTrackMuted = Boolean(trackState.muted);
               const isTitle = track.kind === 'T';
               const isVisual = track.kind === 'V';
               const isAudio = track.kind === 'A';
@@ -2094,16 +3173,22 @@ export function Timeline({
                     trackRowRefs.current[track.id] = el;
                   }}
                   style={{ height: heightPx }}
-                  className={`shrink-0 border-b border-white/[0.06] relative transition-all ${
+                  className={`shrink-0 border-b border-white/[0.08] relative transition-all ${
                     isDragTarget
                       ? 'bg-sky-500/15 ring-1 ring-inset ring-sky-400/70'
                       : isTrackSelected
                       ? 'bg-sky-500/[0.08] ring-1 ring-inset ring-sky-400/25'
                       : ''
-                  } ${isTrackHidden ? 'opacity-40 bg-rose-950/10' : ''} ${
+                  } ${isTrackHidden || (isAudio && isTrackMuted) ? 'opacity-45 bg-rose-950/15' : ''} ${
                     isTrackLocked ? 'bg-amber-950/[0.06]' : ''
                   }`}
                 >
+                  {(isAudio || isVisual) && isTrackMuted && (
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute top-0 left-0 right-0 h-[2px] bg-rose-500/60 z-20"
+                    />
+                  )}
                   {isFirstRow && dragNewOverlayKind && (
                     <div
                       aria-hidden="true"
@@ -2403,7 +3488,9 @@ export function Timeline({
                                     }}
                                     title={`Drag up/down to adjust volume (${effectiveVol}%). Double-click to reset 100%.`}
                                     style={{ bottom: `${lineBottomPct}%` }}
-                                    className="group/vol absolute left-2 right-2 h-3 translate-y-1/2 cursor-ns-resize z-20 flex items-center touch-none"
+                                    className={`group/vol absolute left-2 right-2 h-3 translate-y-1/2 cursor-ns-resize z-20 flex items-center touch-none transition-opacity ${
+                                      isDraggingThisVol ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+                                    }`}
                                   >
                                     <div
                                       className={`w-full h-[2px] rounded-full transition-colors ${

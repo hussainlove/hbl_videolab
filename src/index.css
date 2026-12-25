@@ -10,7 +10,7 @@
 
   body {
     font-family: var(--font-sans);
-    background-color: #07090f;
+    background-color: #05070c;
     color: #f1f5f9;
   }
 
@@ -27,43 +27,63 @@
 @layer components {
   /* Precision dark NLE studio panel surfaces */
   .studio-panel {
-    background: #12151c;
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.035);
+    background: #0c101a;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
   }
 
   .studio-stage-aura {
     background:
-      radial-gradient(58% 52% at 50% 48%, rgba(20, 184, 166, 0.05) 0%, rgba(10, 12, 16, 0) 76%),
-      #0a0c10;
+      radial-gradient(56% 50% at 50% 46%, rgba(20, 184, 166, 0.065) 0%, rgba(5, 7, 12, 0) 76%),
+      #05070c;
   }
 
-  /* Clean hairline interactive cards & studio controls */
+  /* Clean hairline interactive cards & studio controls with restrained color hover glow */
   .glow-card {
     position: relative;
     transition:
-      transform 0.16s cubic-bezier(0.16, 1, 0.3, 1),
-      box-shadow 0.18s ease,
-      border-color 0.18s ease,
-      background-color 0.18s ease;
+      transform 0.18s cubic-bezier(0.16, 1, 0.3, 1),
+      box-shadow 0.2s cubic-bezier(0.16, 1, 0.3, 1),
+      border-color 0.2s ease,
+      background-color 0.2s ease;
   }
 
   .glow-card::before {
-    display: none;
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    pointer-events: none;
+    background: radial-gradient(
+      115% 85% at 50% 0%,
+      rgba(45, 212, 191, 0.085) 0%,
+      rgba(56, 189, 248, 0.03) 48%,
+      transparent 78%
+    );
+    opacity: 0;
+    transition: opacity 0.22s ease;
   }
 
   .glow-card:hover {
-    border-color: rgba(45, 212, 191, 0.42);
-    box-shadow: 0 8px 24px -10px rgba(0, 0, 0, 0.65);
+    border-color: rgba(45, 212, 191, 0.44);
+    background-color: rgba(24, 31, 44, 0.96);
+    box-shadow:
+      0 8px 22px -10px rgba(0, 0, 0, 0.72),
+      0 0 0 1px rgba(45, 212, 191, 0.12),
+      0 0 18px -6px rgba(20, 184, 166, 0.24);
+  }
+
+  .glow-card:hover::before {
+    opacity: 1;
   }
 
   .glow-btn {
     position: relative;
     transition:
-      transform 0.14s cubic-bezier(0.16, 1, 0.3, 1),
-      box-shadow 0.16s ease,
-      border-color 0.16s ease,
-      background-color 0.16s ease,
-      color 0.16s ease;
+      transform 0.15s cubic-bezier(0.16, 1, 0.3, 1),
+      box-shadow 0.18s ease,
+      border-color 0.18s ease,
+      background-color 0.18s ease,
+      color 0.18s ease;
   }
 
   .glow-btn::before {
@@ -71,27 +91,57 @@
   }
 
   .glow-btn:hover:not(:disabled) {
-    background-color: rgba(255, 255, 255, 0.07);
-    border-color: rgba(255, 255, 255, 0.14);
+    background-color: rgba(45, 212, 191, 0.09);
+    border-color: rgba(45, 212, 191, 0.34);
+    box-shadow:
+      0 0 0 1px rgba(45, 212, 191, 0.08),
+      0 4px 14px -6px rgba(20, 184, 166, 0.26);
+  }
+
+  .glow-btn[class*="text-rose"]:hover:not(:disabled) {
+    background-color: rgba(244, 63, 94, 0.12);
+    border-color: rgba(251, 113, 133, 0.38);
+    box-shadow:
+      0 0 0 1px rgba(244, 63, 94, 0.08),
+      0 4px 14px -6px rgba(244, 63, 94, 0.24);
+  }
+
+  .glow-btn[class*="text-sky"]:hover:not(:disabled) {
+    background-color: rgba(56, 189, 248, 0.11);
+    border-color: rgba(56, 189, 248, 0.38);
+    box-shadow:
+      0 0 0 1px rgba(56, 189, 248, 0.08),
+      0 4px 14px -6px rgba(56, 189, 248, 0.24);
+  }
+
+  .glow-btn[class*="text-amber"]:hover:not(:disabled) {
+    background-color: rgba(245, 158, 11, 0.11);
+    border-color: rgba(251, 191, 36, 0.38);
+    box-shadow:
+      0 0 0 1px rgba(245, 158, 11, 0.08),
+      0 4px 14px -6px rgba(245, 158, 11, 0.22);
   }
 
   .glow-btn-prism {
-    background: #0f766e;
+    background: linear-gradient(180deg, #0d9488 0%, #0f766e 100%);
     color: #f8fafc;
     font-weight: 600;
-    border: 1px solid rgba(45, 212, 191, 0.28);
-    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+    border: 1px solid rgba(45, 212, 191, 0.32);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.16);
     transition:
-      background-color 0.16s ease,
-      border-color 0.16s ease,
-      box-shadow 0.16s ease,
-      transform 0.14s cubic-bezier(0.16, 1, 0.3, 1);
+      background 0.18s ease,
+      border-color 0.18s ease,
+      box-shadow 0.2s ease,
+      transform 0.15s cubic-bezier(0.16, 1, 0.3, 1);
   }
 
   .glow-btn-prism:hover:not(:disabled) {
-    background: #0d9488;
-    border-color: rgba(45, 212, 191, 0.55);
-    box-shadow: 0 6px 18px -6px rgba(20, 184, 166, 0.45);
+    background: linear-gradient(180deg, #14b8a6 0%, #0d9488 100%);
+    border-color: rgba(94, 234, 212, 0.56);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.22),
+      0 6px 20px -6px rgba(20, 184, 166, 0.42),
+      0 0 14px -5px rgba(45, 212, 191, 0.24);
   }
 
   button:not(:disabled):active {
@@ -110,7 +160,8 @@
   input[type="text"]:hover,
   input[type="number"]:hover,
   textarea:hover {
-    border-color: rgba(148, 163, 184, 0.4);
+    border-color: rgba(45, 212, 191, 0.36);
+    box-shadow: 0 0 0 2px rgba(20, 184, 166, 0.08);
   }
 
   .fc-ambient-orb {
@@ -163,7 +214,10 @@
   }
 
   .fc-card-lift:hover {
-    transform: translateY(-3px);
+    transform: translateY(-2px);
+    box-shadow:
+      0 12px 26px -12px rgba(0, 0, 0, 0.72),
+      0 0 18px -8px rgba(20, 184, 166, 0.24);
   }
 
   .fc-card-lift:active {
@@ -269,6 +323,169 @@
   }
 }
 
+@layer components {
+  .hbl-welcome-ring {
+    stroke-dashoffset: 390;
+    animation: hbl-ring-draw 1.05s cubic-bezier(0.22, 1, 0.36, 1) 0.08s forwards;
+  }
+
+  .hbl-welcome-emblem {
+    animation: hbl-emblem-pop 0.72s cubic-bezier(0.16, 1, 0.3, 1) 0.14s both;
+  }
+
+  .hbl-welcome-sheen {
+    transform: translateX(-135%);
+    animation: hbl-sheen-sweep 1.1s cubic-bezier(0.16, 1, 0.3, 1) 0.72s forwards;
+  }
+
+  .hbl-welcome-mark-h {
+    stroke-dasharray: 48;
+    stroke-dashoffset: 48;
+    animation: hbl-stroke-in 0.65s cubic-bezier(0.22, 1, 0.36, 1) 0.34s forwards;
+  }
+
+  .hbl-welcome-mark-play {
+    transform-origin: 18px 12px;
+    animation: hbl-play-pop 0.52s cubic-bezier(0.34, 1.56, 0.64, 1) 0.58s both;
+  }
+
+  .hbl-welcome-title {
+    animation: hbl-wordmark-reveal 0.78s cubic-bezier(0.16, 1, 0.3, 1) 0.55s both;
+  }
+
+  .hbl-welcome-divider {
+    transform-origin: center;
+    animation: hbl-divider-grow 0.68s cubic-bezier(0.16, 1, 0.3, 1) 0.85s both;
+  }
+
+  .hbl-welcome-subtitle {
+    animation: fc-fade-up 0.62s cubic-bezier(0.16, 1, 0.3, 1) 0.98s both;
+  }
+
+  .hbl-welcome-bars {
+    animation: fc-fade-in 0.6s ease 1.08s both;
+  }
+
+  .hbl-welcome-wave {
+    transform-origin: center;
+    animation: hbl-wave-pulse 1.15s ease-in-out infinite alternate;
+  }
+
+  .hbl-welcome-aura {
+    animation: hbl-aura-pulse 2.2s ease-in-out infinite alternate;
+  }
+
+  .hbl-welcome-grid {
+    animation: hbl-grid-drift 6s linear infinite;
+  }
+
+  .hbl-corner {
+    animation: fc-fade-in 0.8s ease 0.25s both;
+  }
+
+  .hbl-welcome-footer {
+    animation: fc-fade-up 0.55s cubic-bezier(0.16, 1, 0.3, 1) 0.35s both;
+  }
+}
+
+@keyframes hbl-ring-draw {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes hbl-stroke-in {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes hbl-emblem-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.72) rotate(-6deg);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) rotate(0deg);
+  }
+}
+
+@keyframes hbl-play-pop {
+  from {
+    opacity: 0;
+    transform: translateX(-4px) scale(0.5);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
+
+@keyframes hbl-sheen-sweep {
+  from {
+    transform: translateX(-135%);
+  }
+  to {
+    transform: translateX(135%);
+  }
+}
+
+@keyframes hbl-wordmark-reveal {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 16px, 0) scale(0.96);
+    letter-spacing: 0.08em;
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+    letter-spacing: -0.025em;
+  }
+}
+
+@keyframes hbl-divider-grow {
+  from {
+    opacity: 0;
+    transform: scaleX(0);
+  }
+  to {
+    opacity: 1;
+    transform: scaleX(1);
+  }
+}
+
+@keyframes hbl-wave-pulse {
+  from {
+    transform: scaleY(0.42);
+    opacity: 0.55;
+  }
+  to {
+    transform: scaleY(1);
+    opacity: 1;
+  }
+}
+
+@keyframes hbl-aura-pulse {
+  from {
+    transform: scale(0.92);
+    opacity: 0.55;
+  }
+  to {
+    transform: scale(1.14);
+    opacity: 1;
+  }
+}
+
+@keyframes hbl-grid-drift {
+  from {
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    transform: translate3d(56px, 56px, 0);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .glow-card,
   .glow-card::before,
@@ -286,8 +503,24 @@
   .animate-fc-editor-enter,
   .animate-fc-pop-in,
   .animate-fc-float,
-  .fc-ambient-orb::after {
+  .fc-ambient-orb::after,
+  .hbl-welcome-ring,
+  .hbl-welcome-emblem,
+  .hbl-welcome-sheen,
+  .hbl-welcome-mark-h,
+  .hbl-welcome-mark-play,
+  .hbl-welcome-title,
+  .hbl-welcome-divider,
+  .hbl-welcome-subtitle,
+  .hbl-welcome-bars,
+  .hbl-welcome-wave,
+  .hbl-welcome-aura,
+  .hbl-welcome-grid,
+  .hbl-corner,
+  .hbl-welcome-footer {
     animation: none !important;
+    opacity: 1 !important;
+    stroke-dashoffset: 0 !important;
   }
 
   button:not(:disabled):active,
@@ -395,9 +628,32 @@ input[type="range"].studio-slider::-webkit-slider-thumb {
 }
 
 input[type="range"].studio-slider::-webkit-slider-thumb:hover {
-  transform: scale(1.18);
+  transform: scale(1.16);
   background: #ffffff;
   border-color: #2dd4bf;
+  box-shadow:
+    0 0 0 4px rgba(45, 212, 191, 0.16),
+    0 1px 4px rgba(0, 0, 0, 0.55);
+}
+
+input[type="range"].studio-slider::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #f8fafc;
+  border: 2px solid #14b8a6;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.6);
+  cursor: pointer;
+  transition: transform 0.12s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.12s ease, box-shadow 0.16s ease;
+}
+
+input[type="range"].studio-slider::-moz-range-thumb:hover {
+  transform: scale(1.16);
+  background: #ffffff;
+  border-color: #2dd4bf;
+  box-shadow:
+    0 0 0 4px rgba(45, 212, 191, 0.16),
+    0 1px 4px rgba(0, 0, 0, 0.55);
 }
 
 input[type="range"].studio-slider:focus-visible {

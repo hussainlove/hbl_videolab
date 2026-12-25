@@ -22,12 +22,14 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT) || 3000;
 const CAPTION_CHUNK_ROOT = path.resolve(os.tmpdir(), 'framecut-cap-chunks');
 const EXPORT_JOBS_ROOT = path.resolve(os.tmpdir(), 'framecut-direct-exports');
-const PROJECT_BACKUP_ROOT = path.resolve(__dirname, 'HBL-Projects-Backup');
+const PROJECT_BACKUP_ROOT = process.env.HBL_DATA_DIR?.trim()
+  ? path.resolve(process.env.HBL_DATA_DIR.trim(), 'HBL-Projects-Backup')
+  : path.resolve(__dirname, 'HBL-Projects-Backup');
 const PROJECT_BACKUP_MEDIA_ROOT = path.join(PROJECT_BACKUP_ROOT, '_media');
 const PROJECT_BACKUP_SNAPSHOTS_ROOT = path.join(PROJECT_BACKUP_ROOT, '_snapshots');
 const CHUNK_JOB_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours
-const EXPORT_JOB_TTL_MS = 4 * 60 * 60 * 1000; // 4 hours
-const PRERENDER_CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
+const EXPORT_JOB_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
+const PRERENDER_CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 const SHARED_CACHE_ROOT = path.join(EXPORT_JOBS_ROOT, 'shared-cache');
 const SHARED_MEDIA_DIR = path.join(SHARED_CACHE_ROOT, 'media');
 const SHARED_OVERLAY_DIR = path.join(SHARED_CACHE_ROOT, 'overlays');
@@ -42,16 +44,68 @@ const STOCK_FETCH_HEADERS = {
 };
 
 function resolveBinary(name: 'ffmpeg' | 'ffprobe'): string | null {
-  const candidates = [`/usr/bin/${name}`, `/usr/local/bin/${name}`, `/bin/${name}`];
+  const isWin = process.platform === 'win32';
+  const exeName = isWin ? `${name}.exe` : name;
+  const envOverride =
+    name === 'ffmpeg' ? process.env.FFMPEG_PATH?.trim() : process.env.FFPROBE_PATH?.trim();
+
+  const candidates: string[] = [];
+  if (envOverride) {
+    candidates.push(envOverride);
+  }
+  if (isWin) {
+    candidates.push(
+      path.join('C:\\ffmpeg\\bin', exeName),
+      path.join('C:\\Program Files\\ffmpeg\\bin', exeName),
+      path.join('C:\\ProgramData\\chocolatey\\bin', exeName)
+    );
+    if (process.env.LOCALAPPDATA) {
+      candidates.push(
+        path.join(process.env.LOCALAPPDATA, 'Microsoft', 'WinGet', 'Links', exeName)
+      );
+      const wingetPkgDir = path.join(
+        process.env.LOCALAPPDATA,
+        'Microsoft',
+        'WinGet',
+        'Packages'
+      );
+      try {
+        if (fs.existsSync(wingetPkgDir)) {
+          for (const entry of fs.readdirSync(wingetPkgDir)) {
+            if (!/ffmpeg/i.test(entry)) continue;
+            const pkgPath = path.join(wingetPkgDir, entry);
+            const directBin = path.join(pkgPath, 'bin', exeName);
+            if (fs.existsSync(directBin)) candidates.push(directBin);
+            for (const sub of fs.readdirSync(pkgPath)) {
+              const nestedBin = path.join(pkgPath, sub, 'bin', exeName);
+              if (fs.existsSync(nestedBin)) candidates.push(nestedBin);
+            }
+          }
+        }
+      } catch {
+        // ignore inaccessible directory
+      }
+    }
+  } else {
+    candidates.push(`/usr/bin/${name}`, `/usr/local/bin/${name}`, `/bin/${name}`);
+  }
+
   for (const candidate of candidates) {
-    if (fs.existsSync(candidate)) {
+    if (candidate && fs.existsSync(candidate)) {
       return candidate;
     }
   }
   try {
-    const found = execFileSync('which', [name], { encoding: 'utf8' }).trim().split(/\r?\n/)[0];
-    if (found && fs.existsSync(found)) {
-      return found;
+    const lookupCmd = isWin ? 'where' : 'which';
+    const raw = execFileSync(lookupCmd, [isWin ? exeName : name], {
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+    for (const line of raw.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (trimmed && fs.existsSync(trimmed)) {
+        return trimmed;
+      }
     }
   } catch {
     // binary not on PATH
@@ -1032,14 +1086,83 @@ async function startServer() {
   await fs.promises.mkdir(PROJECT_BACKUP_SNAPSHOTS_ROOT, { recursive: true }).catch(() => {});
 
   const app = express();
+  app.disable('x-powered-by');
   const httpServer = http.createServer(app);
-  httpServer.keepAliveTimeout = 65000;
-  httpServer.headersTimeout = 70000;
+  httpServer.keepAliveTimeout = 120000;
+  httpServer.headersTimeout = 0;
   httpServer.requestTimeout = 0;
   httpServer.timeout = 0;
   httpServer.setTimeout(0);
+  httpServer.on('connection', (socket) => {
+    socket.setNoDelay(true);
+    socket.setKeepAlive(true, 30000);
+  });
+
+  // Zero-dependency gzip compression for text/JS/CSS/JSON/SVG/WASM responses (skips media, streams & Range requests)
+  const COMPRESSIBLE_CONTENT_TYPE_RE =
+    /^(text\/|application\/(javascript|x-javascript|json|manifest\+json|xml|wasm)|image\/svg\+xml)/i;
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    if (req.method === 'HEAD' || req.headers.range) {
+      next();
+      return;
+    }
+    const acceptEncoding = String(req.headers['accept-encoding'] || '');
+    if (!/\bgzip\b/i.test(acceptEncoding)) {
+      next();
+      return;
+    }
+    const origSend = res.send.bind(res);
+    res.send = ((body?: unknown) => {
+      if (
+        res.headersSent ||
+        res.getHeader('Content-Encoding') ||
+        res.statusCode === 204 ||
+        res.statusCode === 304 ||
+        body === undefined ||
+        body === null
+      ) {
+        return origSend(body as never);
+      }
+      const contentType = String(res.getHeader('Content-Type') || '');
+      const isString = typeof body === 'string';
+      const isBuffer = Buffer.isBuffer(body);
+      const isJsonObject = !isString && !isBuffer && typeof body === 'object';
+      if (!isString && !isBuffer && !isJsonObject) {
+        return origSend(body as never);
+      }
+      const effectiveType = contentType || (isJsonObject ? 'application/json; charset=utf-8' : isString ? 'text/html; charset=utf-8' : '');
+      if (!COMPRESSIBLE_CONTENT_TYPE_RE.test(effectiveType)) {
+        return origSend(body as never);
+      }
+      const rawBuf = isBuffer
+        ? body
+        : Buffer.from(isJsonObject ? JSON.stringify(body) : (body as string), 'utf8');
+      if (rawBuf.length < 1024) {
+        return origSend(body as never);
+      }
+      try {
+        const compressed = zlib.gzipSync(rawBuf, { level: zlib.constants.Z_BEST_SPEED });
+        if (compressed.length < rawBuf.length) {
+          if (!contentType) {
+            res.setHeader('Content-Type', effectiveType);
+          }
+          res.setHeader('Content-Encoding', 'gzip');
+          res.setHeader('Vary', 'Accept-Encoding');
+          res.setHeader('Content-Length', String(compressed.length));
+          return origSend(compressed as never);
+        }
+      } catch {
+        // Fall through to uncompressed send on compression failure
+      }
+      return origSend(body as never);
+    }) as typeof res.send;
+    next();
+  });
+
   app.use(express.json({ limit: '64mb' }));
-  app.use('/api', (_req: Request, res: Response, next: NextFunction) => {
+  app.use('/api', (req: Request, res: Response, next: NextFunction) => {
+    req.setTimeout(0);
+    res.setTimeout(0);
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
     res.setHeader('Pragma', 'no-cache');
     res.setHeader('Expires', '0');
@@ -2895,6 +3018,12 @@ async function startServer() {
     sourceOffset?: number;
     speed?: number;
     kenBurns?: 'none' | 'zoom-in' | 'zoom-out' | 'pan-left' | 'pan-right' | 'pan-zoom';
+    panZoomStartScale?: number;
+    panZoomEndScale?: number;
+    panZoomStartX?: number;
+    panZoomStartY?: number;
+    panZoomEndX?: number;
+    panZoomEndY?: number;
     fadeIn?: number;
     fadeOut?: number;
     opacity?: number;
@@ -3068,7 +3197,7 @@ async function startServer() {
           'default=noprint_wrappers=1:nokey=1',
           filePath,
         ],
-        { timeout: 6000 }
+        { timeout: 30000 }
       );
       const dur = Number(stdout.trim());
       return Number.isFinite(dur) && dur > 0 ? dur : null;
@@ -3412,7 +3541,7 @@ async function startServer() {
             'libwebp',
             tmpPath,
           ],
-          { timeout: 10000 }
+          { timeout: 30000 }
         );
         await fs.promises.rename(tmpPath, sharedEmptyPath).catch(async () => {
           await fs.promises.copyFile(tmpPath, sharedEmptyPath);
@@ -3611,8 +3740,36 @@ async function startServer() {
             zExpr = '1.12';
             xExpr = `(iw-iw/zoom)*${pExpr}`;
           } else if (clip.kenBurns === 'pan-zoom') {
-            zExpr = `1+0.11*${pExpr}`;
-            xExpr = `(iw-iw/zoom)*(0.25+0.5*${pExpr})`;
+            const easeExpr = `(${pExpr}*${pExpr}*(3-2*${pExpr}))`;
+            const clampNum = (v: unknown, min: number, max: number, fallback: number): number => {
+              const n = Number(v);
+              return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fallback;
+            };
+            const hasCustomPanZoom =
+              clip.panZoomStartScale !== undefined ||
+              clip.panZoomEndScale !== undefined ||
+              clip.panZoomStartX !== undefined ||
+              clip.panZoomEndX !== undefined ||
+              clip.panZoomStartY !== undefined ||
+              clip.panZoomEndY !== undefined;
+            if (hasCustomPanZoom) {
+              const s0 = clampNum(clip.panZoomStartScale, 100, 180, 104) / 100;
+              const s1 = clampNum(clip.panZoomEndScale, 100, 180, 116) / 100;
+              const x0 = clampNum(clip.panZoomStartX, -8, 8, 0);
+              const x1 = clampNum(clip.panZoomEndX, -8, 8, 0);
+              const y0 = clampNum(clip.panZoomStartY, -8, 8, 0);
+              const y1 = clampNum(clip.panZoomEndY, -8, 8, 0);
+              const nx0 = (0.5 + x0 / 16).toFixed(4);
+              const nx1 = (0.5 + x1 / 16).toFixed(4);
+              const ny0 = (0.5 + y0 / 16).toFixed(4);
+              const ny1 = (0.5 + y1 / 16).toFixed(4);
+              zExpr = `${s0.toFixed(4)}+(${(s1 - s0).toFixed(4)})*${easeExpr}`;
+              xExpr = `max(0,min(iw-iw/zoom,(iw-iw/zoom)*(${nx0}+(${(Number(nx1) - Number(nx0)).toFixed(4)})*${easeExpr})))`;
+              yExpr = `max(0,min(ih-ih/zoom,(ih-ih/zoom)*(${ny0}+(${(Number(ny1) - Number(ny0)).toFixed(4)})*${easeExpr})))`;
+            } else {
+              zExpr = `1+0.11*${easeExpr}`;
+              xExpr = `(iw-iw/zoom)*(0.25+0.5*${easeExpr})`;
+            }
           }
           chain.push(
             `scale=w=${kbW}:h=${kbH}:flags=fast_bilinear:force_original_aspect_ratio=increase`,
@@ -3870,12 +4027,20 @@ async function startServer() {
 
     const maxrateK = Math.round(bitrateK * 1.35);
     const bufsizeK = Math.round(bitrateK * 2);
-    const preset = totalDuration > 30 || width >= 1920 || fps >= 60 ? 'ultrafast' : 'superfast';
+    const gopSize = Math.max(24, Math.round(fps * 2));
     args.push(
       '-c:v',
       'libx264',
       '-preset',
-      preset,
+      'ultrafast',
+      '-tune',
+      'fastdecode',
+      '-bf',
+      '0',
+      '-sc_threshold',
+      '0',
+      '-g',
+      String(gopSize),
       '-pix_fmt',
       'yuv420p',
       '-r',
@@ -4586,7 +4751,7 @@ async function startServer() {
           'csv=p=0',
           filePath,
         ],
-        { timeout: 10000 }
+        { timeout: 30000 }
       );
       return stdout.trim().length > 0;
     } catch {
@@ -4802,7 +4967,7 @@ async function startServer() {
                 'json',
                 vPath,
               ],
-              { timeout: 8000 }
+              { timeout: 30000 }
             );
             const parsed = JSON.parse(stdout) as {
               streams?: Array<{
@@ -5662,9 +5827,39 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distPath = path.resolve(__dirname, 'dist');
+    const distCandidates = [
+      path.resolve(__dirname, 'dist'),
+      path.resolve(__dirname, '..', 'dist'),
+    ];
+    const distPath = distCandidates.find((p) => fs.existsSync(p)) ?? distCandidates[0];
     if (fs.existsSync(distPath)) {
-      app.use(express.static(distPath));
+      const assetsDir = path.join(distPath, 'assets');
+      app.use(
+        express.static(distPath, {
+          etag: true,
+          lastModified: true,
+          setHeaders: (res, filePath) => {
+            const rel = path.relative(distPath, filePath).replace(/\\/g, '/');
+            const lower = rel.toLowerCase();
+            if (
+              lower === 'index.html' ||
+              lower === 'sw.js' ||
+              lower === 'registersw.js' ||
+              lower === 'manifest.webmanifest' ||
+              /^workbox-[^/]+\.js$/.test(lower)
+            ) {
+              res.setHeader('Cache-Control', 'no-cache');
+            } else if (filePath.startsWith(assetsDir + path.sep)) {
+              res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+            } else {
+              res.setHeader('Cache-Control', 'public, max-age=86400');
+            }
+            if (/\.(js|mjs|css|json|svg|html|wasm|webmanifest)$/i.test(lower)) {
+              res.setHeader('Vary', 'Accept-Encoding');
+            }
+          },
+        })
+      );
       app.get('*', (req: Request, res: Response) => {
         if (
           req.path === '/api' ||
@@ -5675,13 +5870,15 @@ async function startServer() {
           res.status(404).json({ error: `Endpoint not found: ${req.method} ${req.path}` });
           return;
         }
+        res.setHeader('Cache-Control', 'no-cache');
         res.sendFile(path.join(distPath, 'index.html'));
       });
     }
   }
 
-  httpServer.listen(PORT, '0.0.0.0', () => {
-    console.log(`Framecut server listening on http://0.0.0.0:${PORT}`);
+  const host = process.env.HOST?.trim() || '0.0.0.0';
+  httpServer.listen(PORT, host, () => {
+    console.log(`HBL VidEdit server listening on http://localhost:${PORT} (${host}:${PORT})`);
     void resumeInterruptedDirectExportsOnBoot();
   });
 }

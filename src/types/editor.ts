@@ -7,6 +7,7 @@ export type TrackId = string;
 export interface TrackControlState {
   locked: boolean;
   hidden: boolean;
+  muted?: boolean;
 }
 
 export type TrackSettingsMap = Record<string, TrackControlState>;
@@ -78,7 +79,9 @@ export function getTrackControl(
   trackId: string
 ): TrackControlState {
   const entry = settings?.[trackId];
-  return entry ? { locked: Boolean(entry.locked), hidden: Boolean(entry.hidden) } : { locked: false, hidden: false };
+  return entry
+    ? { locked: Boolean(entry.locked), hidden: Boolean(entry.hidden), muted: Boolean(entry.muted) }
+    : { locked: false, hidden: false, muted: false };
 }
 
 export interface OrderedTrackInfo {
@@ -336,7 +339,25 @@ export type FilterPreset =
   | 'sepia-antique'
   | 'mocha-espresso'
   | 'rose-pastel'
-  | 'emerald-cine';
+  | 'emerald-cine'
+  | '4k-ultra'
+  | '4k-cinema'
+  | '8k-hyper'
+  | '8k-crystal'
+  | 'hdr-pro'
+  | 'hdr-vivid'
+  | 'hdr-soft'
+  | 'hdr-max'
+  | 'dolby-cine'
+  | 'imax-grade'
+  | 'crystal-clear'
+  | 'studio-pro'
+  | 'portrait-hd'
+  | 'lowlight-boost'
+  | 'documentary-hd'
+  | 'sunset-hdr'
+  | 'dark-luxury'
+  | 'ultra-noir';
 
 export type TextFontFamily = string;
 
@@ -1896,7 +1917,7 @@ export const ANIMATION_PRESETS: AnimationPresetInfo[] = [
   },
 ];
 
-export type StickerCategory = 'Social' | 'Reactions' | 'Badges' | 'Arrows' | 'Audio Wave';
+export type StickerCategory = 'Subscribe' | 'Social' | 'Reactions' | 'Badges' | 'Arrows' | 'Audio Wave';
 
 export type StickerStyleKind =
   | 'pill-badge'
@@ -1906,7 +1927,26 @@ export type StickerStyleKind =
   | 'arrow-vector'
   | 'hud-indicator'
   | 'star-rating'
-  | 'audio-wave';
+  | 'audio-wave'
+  | 'subscribe-btn';
+
+export type SubscribeButtonVariant =
+  | 'classic-red'
+  | 'dark-bell'
+  | 'white-click'
+  | 'cursor-click'
+  | 'like-sub-bar'
+  | 'channel-card'
+  | 'neon-cyber'
+  | 'gold-vip'
+  | 'glass-blur'
+  | 'shorts-cta'
+  | 'button-3d'
+  | 'minimal-outline'
+  | 'urdu-bell'
+  | 'teal-studio'
+  | 'join-duo'
+  | 'glitch-rgb';
 
 export type AudioWaveStyle =
   | 'classic-bars'
@@ -1956,6 +1996,7 @@ export interface StickerConfig {
   category: StickerCategory;
   kind: StickerStyleKind;
   waveStyle?: AudioWaveStyle;
+  subscribeVariant?: SubscribeButtonVariant;
   size: number;
   primaryColor: string;
   accentColor: string;
@@ -1970,6 +2011,7 @@ export interface StickerPresetInfo {
   category: StickerCategory;
   kind: StickerStyleKind;
   waveStyle?: AudioWaveStyle;
+  subscribeVariant?: SubscribeButtonVariant;
   description: string;
   primaryColor: string;
   accentColor: string;
@@ -1980,6 +2022,233 @@ export interface StickerPresetInfo {
 }
 
 export const FAMOUS_STICKERS: StickerPresetInfo[] = [
+  // Subscribe Buttons Collection (Vector-drawn + Animated)
+  {
+    id: 'sub-classic-red',
+    label: 'SUBSCRIBE',
+    emoji: '▶',
+    category: 'Subscribe',
+    kind: 'subscribe-btn',
+    subscribeVariant: 'classic-red',
+    description: 'Classic red subscribe pill with crisp white play icon',
+    primaryColor: '#EF4444',
+    accentColor: '#B91C1C',
+    textColor: '#FFFFFF',
+    showBadgeBg: true,
+    defaultSize: 124,
+    defaultCombo: 'pulse-beat',
+  },
+  {
+    id: 'sub-animated-cursor',
+    label: 'SUBSCRIBE',
+    emoji: '🔔',
+    category: 'Subscribe',
+    kind: 'subscribe-btn',
+    subscribeVariant: 'cursor-click',
+    description: 'Animated cursor glides in, clicks Subscribe to Subscribed & rings bell',
+    primaryColor: '#EF4444',
+    accentColor: '#FACC15',
+    textColor: '#FFFFFF',
+    showBadgeBg: true,
+    defaultSize: 128,
+  },
+  {
+    id: 'sub-yt-dark-bell',
+    label: 'SUBSCRIBE',
+    emoji: '🔔',
+    category: 'Subscribe',
+    kind: 'subscribe-btn',
+    subscribeVariant: 'dark-bell',
+    description: 'Sleek charcoal dark pill with red play dot & ringing golden bell',
+    primaryColor: '#18181B',
+    accentColor: '#EF4444',
+    textColor: '#FFFFFF',
+    showBadgeBg: true,
+    defaultSize: 126,
+  },
+  {
+    id: 'sub-yt-white-click',
+    label: 'SUBSCRIBE',
+    emoji: '✓',
+    category: 'Subscribe',
+    kind: 'subscribe-btn',
+    subscribeVariant: 'white-click',
+    description: 'Clean white studio button with animated click burst to Subscribed',
+    primaryColor: '#FFFFFF',
+    accentColor: '#EF4444',
+    textColor: '#0F172A',
+    showBadgeBg: true,
+    defaultSize: 126,
+  },
+  {
+    id: 'sub-like-share-bar',
+    label: 'SUBSCRIBE',
+    emoji: '👍',
+    category: 'Subscribe',
+    kind: 'subscribe-btn',
+    subscribeVariant: 'like-sub-bar',
+    description: 'Full creator action bar with Like thumb, Subscribe & ringing bell',
+    primaryColor: '#EF4444',
+    accentColor: '#38BDF8',
+    textColor: '#FFFFFF',
+    showBadgeBg: true,
+    defaultSize: 124,
+  },
+  {
+    id: 'sub-channel-card',
+    label: 'MY CHANNEL',
+    emoji: '🔔',
+    category: 'Subscribe',
+    kind: 'subscribe-btn',
+    subscribeVariant: 'channel-card',
+    description: 'Modern channel banner card with avatar badge, Subscribe & bell',
+    primaryColor: '#EF4444',
+    accentColor: '#14B8A6',
+    textColor: '#F8FAFC',
+    showBadgeBg: true,
+    defaultSize: 122,
+  },
+  {
+    id: 'sub-neon-cyber',
+    label: 'SUBSCRIBE',
+    emoji: '⚡',
+    category: 'Subscribe',
+    kind: 'subscribe-btn',
+    subscribeVariant: 'neon-cyber',
+    description: 'Dark glowing neon cyan-to-magenta gaming Subscribe button',
+    primaryColor: '#22D3EE',
+    accentColor: '#EC4899',
+    textColor: '#F8FAFC',
+    showBadgeBg: true,
+    defaultSize: 126,
+  },
+  {
+    id: 'sub-gold-vip',
+    label: 'SUBSCRIBE',
+    emoji: '★',
+    category: 'Subscribe',
+    kind: 'subscribe-btn',
+    subscribeVariant: 'gold-vip',
+    description: 'Luxury brushed gold gradient Subscribe button with light sweep',
+    primaryColor: '#F59E0B',
+    accentColor: '#FEF08A',
+    textColor: '#1C1917',
+    showBadgeBg: true,
+    defaultSize: 126,
+  },
+  {
+    id: 'sub-glass-blur',
+    label: 'SUBSCRIBE',
+    emoji: '▶',
+    category: 'Subscribe',
+    kind: 'subscribe-btn',
+    subscribeVariant: 'glass-blur',
+    description: 'Frosted translucent glass pill with red play icon for cinematic shots',
+    primaryColor: '#FFFFFF',
+    accentColor: '#EF4444',
+    textColor: '#FFFFFF',
+    showBadgeBg: true,
+    defaultSize: 126,
+  },
+  {
+    id: 'sub-shorts-vertical',
+    label: 'SUBSCRIBE NOW',
+    emoji: '▶',
+    category: 'Subscribe',
+    kind: 'subscribe-btn',
+    subscribeVariant: 'shorts-cta',
+    description: 'Bold vertical-ready Reels & Shorts gradient Subscribe CTA',
+    primaryColor: '#FF004F',
+    accentColor: '#F97316',
+    textColor: '#FFFFFF',
+    showBadgeBg: true,
+    defaultSize: 124,
+    defaultCombo: 'pop-bounce',
+  },
+  {
+    id: 'sub-3d-press',
+    label: 'SUBSCRIBE',
+    emoji: '▶',
+    category: 'Subscribe',
+    kind: 'subscribe-btn',
+    subscribeVariant: 'button-3d',
+    description: 'Tactile 3D extruded red Subscribe button with press-down animation',
+    primaryColor: '#EF4444',
+    accentColor: '#991B1B',
+    textColor: '#FFFFFF',
+    showBadgeBg: true,
+    defaultSize: 126,
+  },
+  {
+    id: 'sub-minimal-outline',
+    label: 'SUBSCRIBE',
+    emoji: '▶',
+    category: 'Subscribe',
+    kind: 'subscribe-btn',
+    subscribeVariant: 'minimal-outline',
+    description: 'Clean minimal transparent outline Subscribe button for vlogs & docs',
+    primaryColor: '#FFFFFF',
+    accentColor: '#EF4444',
+    textColor: '#FFFFFF',
+    showBadgeBg: true,
+    defaultSize: 122,
+  },
+  {
+    id: 'sub-urdu-hindi',
+    label: 'سبسکرائب کریں',
+    emoji: '🔔',
+    category: 'Subscribe',
+    kind: 'subscribe-btn',
+    subscribeVariant: 'urdu-bell',
+    description: 'Urdu Subscribe button pill with animated golden notification bell',
+    primaryColor: '#DC2626',
+    accentColor: '#FACC15',
+    textColor: '#FFFFFF',
+    showBadgeBg: true,
+    defaultSize: 126,
+  },
+  {
+    id: 'sub-teal-studio',
+    label: 'FOLLOW & SUB',
+    emoji: '🔔',
+    category: 'Subscribe',
+    kind: 'subscribe-btn',
+    subscribeVariant: 'teal-studio',
+    description: 'Refined dark slate & teal studio Subscribe & Follow button',
+    primaryColor: '#14B8A6',
+    accentColor: '#0F172A',
+    textColor: '#FFFFFF',
+    showBadgeBg: true,
+    defaultSize: 124,
+  },
+  {
+    id: 'sub-join-member',
+    label: 'SUBSCRIBE',
+    emoji: '★',
+    category: 'Subscribe',
+    kind: 'subscribe-btn',
+    subscribeVariant: 'join-duo',
+    description: 'Dual Join membership + Subscribe pill with ringing bell',
+    primaryColor: '#EF4444',
+    accentColor: '#38BDF8',
+    textColor: '#FFFFFF',
+    showBadgeBg: true,
+    defaultSize: 124,
+  },
+  {
+    id: 'sub-glitch-rgb',
+    label: 'SUBSCRIBE',
+    emoji: '▶',
+    category: 'Subscribe',
+    kind: 'subscribe-btn',
+    subscribeVariant: 'glitch-rgb',
+    description: 'Dynamic cyan/crimson RGB glitch Subscribe button for gaming & tech',
+    primaryColor: '#06B6D4',
+    accentColor: '#F43F5E',
+    textColor: '#FFFFFF',
+    showBadgeBg: true,
+    defaultSize: 126,
+  },
   // Social & Creator Stickers
   {
     id: 'sub-youtube',
@@ -3140,7 +3409,8 @@ export type CaptionStylePreset =
   | 'cinema-serif-drama'
   | 'mono-documentary'
   | 'urdu-arabic-clean'
-  | 'cyber-violet-wave';
+  | 'cyber-violet-wave'
+  | (string & {});
 
 export type CaptionStyleCategory = 'Standard' | 'Active Speech' | 'Boxed' | 'Social' | 'Cinema';
 
@@ -3182,7 +3452,7 @@ export interface CaptionStyleInfo {
   downloadSize?: string;
 }
 
-export const CAPTION_STYLE_PRESETS: CaptionStyleInfo[] = [
+const BASE_CAPTION_STYLE_PRESETS: CaptionStyleInfo[] = [
   {
     id: 'classic-sub',
     label: 'Classic Single-Line',
@@ -3772,9 +4042,300 @@ export const CAPTION_STYLE_PRESETS: CaptionStyleInfo[] = [
     wordHighlight: false,
     lineMode: 'two-line',
     activeMode: 'none',
-    builtIn: false,
+    builtIn: true,
     downloadSize: '16 KB',
   },
+];
+
+interface CaptionPresetTheme {
+  key: string;
+  name: string;
+  color: string;
+  bgColor: string;
+  highlightColor: string;
+  activeBoxColor: string;
+  outlineColor: string;
+}
+
+const CAPTION_PRESET_THEMES: CaptionPresetTheme[] = [
+  { key: 'sky-pulse', name: 'Sky Pulse', color: '#FFFFFF', bgColor: '#090B10', highlightColor: '#38BDF8', activeBoxColor: '#0284C7', outlineColor: '#050608' },
+  { key: 'solar-gold', name: 'Solar Gold', color: '#FFFFFF', bgColor: '#090B10', highlightColor: '#FACC15', activeBoxColor: '#EAB308', outlineColor: '#050608' },
+  { key: 'neon-lime', name: 'Neon Lime', color: '#F8FAFC', bgColor: '#08110B', highlightColor: '#A3E635', activeBoxColor: '#65A30D', outlineColor: '#050608' },
+  { key: 'cyber-rose', name: 'Cyber Rose', color: '#FFFFFF', bgColor: '#120710', highlightColor: '#FB7185', activeBoxColor: '#E11D48', outlineColor: '#050608' },
+  { key: 'electric-cyan', name: 'Electric Cyan', color: '#FFFFFF', bgColor: '#061117', highlightColor: '#22D3EE', activeBoxColor: '#0891B2', outlineColor: '#050608' },
+  { key: 'violet-spark', name: 'Violet Spark', color: '#FFFFFF', bgColor: '#10081B', highlightColor: '#C084FC', activeBoxColor: '#7C3AED', outlineColor: '#050608' },
+  { key: 'coral-blaze', name: 'Coral Blaze', color: '#FFFFFF', bgColor: '#140907', highlightColor: '#FB923C', activeBoxColor: '#EA580C', outlineColor: '#050608' },
+  { key: 'emerald-mint', name: 'Emerald Mint', color: '#FFFFFF', bgColor: '#061410', highlightColor: '#34D399', activeBoxColor: '#059669', outlineColor: '#050608' },
+  { key: 'cobalt-pro', name: 'Cobalt Pro', color: '#FFFFFF', bgColor: '#091022', highlightColor: '#60A5FA', activeBoxColor: '#2563EB', outlineColor: '#050608' },
+  { key: 'magenta-pop', name: 'Magenta Pop', color: '#FFFFFF', bgColor: '#180614', highlightColor: '#F472B6', activeBoxColor: '#DB2777', outlineColor: '#050608' },
+  { key: 'amber-cinema', name: 'Amber Cinema', color: '#FEF3C7', bgColor: '#0E0A06', highlightColor: '#FBBF24', activeBoxColor: '#D97706', outlineColor: '#050608' },
+  { key: 'ice-ivory', name: 'Ice Ivory', color: '#F1F5F9', bgColor: '#0B1018', highlightColor: '#7DD3FC', activeBoxColor: '#0369A1', outlineColor: '#050608' },
+  { key: 'obsidian-ink', name: 'Obsidian Gold', color: '#111827', bgColor: '#FACC15', highlightColor: '#FFFFFF', activeBoxColor: '#111827', outlineColor: '#000000' },
+  { key: 'paper-cobalt', name: 'Paper Cobalt', color: '#0F172A', bgColor: '#F8FAFC', highlightColor: '#2563EB', activeBoxColor: '#DBEAFE', outlineColor: '#050608' },
+  { key: 'ruby-velvet', name: 'Ruby Velvet', color: '#FFF1F2', bgColor: '#18070B', highlightColor: '#F43F5E', activeBoxColor: '#BE123C', outlineColor: '#050608' },
+  { key: 'mint-frost', name: 'Mint Frost', color: '#ECFDF5', bgColor: '#071411', highlightColor: '#2DD4BF', activeBoxColor: '#0D9488', outlineColor: '#050608' },
+];
+
+function buildExtendedCaptionPresets(): CaptionStyleInfo[] {
+  const specs: Array<{
+    prefix: string;
+    labelSuffix: string;
+    category: CaptionStyleCategory;
+    activeMode: CaptionActiveMode;
+    lineMode: CaptionLineMode;
+    fontFamily: string;
+    fontSize: number;
+    fontWeight: 500 | 600 | 700;
+    hasScrim: boolean;
+    scrimOpacity: number;
+    activeBoxRadius: number;
+    outlineWidth: number;
+    uppercase: boolean;
+    description: string;
+    count: number;
+    themeOffset: number;
+  }> = [
+    // 1. Active Speech Box Editions (20)
+    {
+      prefix: 'activebox-pro',
+      labelSuffix: 'Active Box',
+      category: 'Active Speech',
+      activeMode: 'active-box',
+      lineMode: 'single-line',
+      fontFamily: 'Montserrat',
+      fontSize: 44,
+      fontWeight: 700,
+      hasScrim: true,
+      scrimOpacity: 74,
+      activeBoxRadius: 10,
+      outlineWidth: 0,
+      uppercase: true,
+      description: 'Crisp active spoken-word highlight box over dark slate plate',
+      count: 16,
+      themeOffset: 0,
+    },
+    // 2. Pop + Active Speech Box Editions (19)
+    {
+      prefix: 'popbox-reel',
+      labelSuffix: 'Pop Box',
+      category: 'Social',
+      activeMode: 'active-box-scale',
+      lineMode: 'word-by-word',
+      fontFamily: 'Syne',
+      fontSize: 52,
+      fontWeight: 700,
+      hasScrim: false,
+      scrimOpacity: 0,
+      activeBoxRadius: 14,
+      outlineWidth: 4,
+      uppercase: true,
+      description: 'Punchy kinetic word zoom inside glowing speech box for Reels & Shorts',
+      count: 16,
+      themeOffset: 3,
+    },
+    // 3. Active Word Color Changer Editions (16)
+    {
+      prefix: 'wordshift-clean',
+      labelSuffix: 'Word Shift',
+      category: 'Active Speech',
+      activeMode: 'word-color',
+      lineMode: 'two-line',
+      fontFamily: 'Plus Jakarta Sans',
+      fontSize: 44,
+      fontWeight: 700,
+      hasScrim: false,
+      scrimOpacity: 0,
+      activeBoxRadius: 8,
+      outlineWidth: 3,
+      uppercase: false,
+      description: 'Direct active spoken word color highlight for high legibility',
+      count: 16,
+      themeOffset: 1,
+    },
+    // 4. Progressive Word Fill Karaoke Editions (16)
+    {
+      prefix: 'progfill-karaoke',
+      labelSuffix: 'Karaoke Fill',
+      category: 'Active Speech',
+      activeMode: 'progressive-fill',
+      lineMode: 'single-line',
+      fontFamily: 'Outfit',
+      fontSize: 46,
+      fontWeight: 700,
+      hasScrim: true,
+      scrimOpacity: 68,
+      activeBoxRadius: 10,
+      outlineWidth: 0,
+      uppercase: false,
+      description: 'Words progressively lock into highlight color as voice speaks',
+      count: 16,
+      themeOffset: 5,
+    },
+    // 5. Active Word Underline Bar Editions (15)
+    {
+      prefix: 'underline-focus',
+      labelSuffix: 'Underline FX',
+      category: 'Active Speech',
+      activeMode: 'underline-bar',
+      lineMode: 'single-line',
+      fontFamily: 'Poppins',
+      fontSize: 42,
+      fontWeight: 600,
+      hasScrim: true,
+      scrimOpacity: 72,
+      activeBoxRadius: 6,
+      outlineWidth: 0,
+      uppercase: false,
+      description: 'Precision glowing underline bar tracks the active spoken word',
+      count: 15,
+      themeOffset: 2,
+    },
+    // 6. Social Creators Bold Punch (16)
+    {
+      prefix: 'social-creator',
+      labelSuffix: 'Creator Punch',
+      category: 'Social',
+      activeMode: 'word-color',
+      lineMode: 'word-by-word',
+      fontFamily: 'Bebas Neue',
+      fontSize: 56,
+      fontWeight: 700,
+      hasScrim: false,
+      scrimOpacity: 0,
+      activeBoxRadius: 12,
+      outlineWidth: 5,
+      uppercase: true,
+      description: 'Bold condensed social creator word-by-word punch caption',
+      count: 16,
+      themeOffset: 4,
+    },
+    // 7. Social Capsule Active Box (14)
+    {
+      prefix: 'social-capsule',
+      labelSuffix: 'Capsule Box',
+      category: 'Social',
+      activeMode: 'active-box',
+      lineMode: 'two-line',
+      fontFamily: 'Antonio',
+      fontSize: 46,
+      fontWeight: 700,
+      hasScrim: true,
+      scrimOpacity: 82,
+      activeBoxRadius: 20,
+      outlineWidth: 0,
+      uppercase: true,
+      description: 'Full pill capsule active speech box with sleek creator plate',
+      count: 14,
+      themeOffset: 6,
+    },
+    // 8. Boxed Lower-Third & Broadcast Plates (14)
+    {
+      prefix: 'boxed-studio',
+      labelSuffix: 'Studio Plate',
+      category: 'Boxed',
+      activeMode: 'active-box',
+      lineMode: 'single-line',
+      fontFamily: 'Oswald',
+      fontSize: 42,
+      fontWeight: 600,
+      hasScrim: true,
+      scrimOpacity: 90,
+      activeBoxRadius: 6,
+      outlineWidth: 0,
+      uppercase: true,
+      description: 'Studio broadcast backdrop plate with framed spoken-word box',
+      count: 14,
+      themeOffset: 7,
+    },
+    // 9. Cinema Editorial Serif & Documentary Mono (14)
+    {
+      prefix: 'cinema-luxe',
+      labelSuffix: 'Cinema Luxe',
+      category: 'Cinema',
+      activeMode: 'word-color',
+      lineMode: 'two-line',
+      fontFamily: 'Playfair Display',
+      fontSize: 44,
+      fontWeight: 600,
+      hasScrim: false,
+      scrimOpacity: 55,
+      activeBoxRadius: 8,
+      outlineWidth: 0,
+      uppercase: false,
+      description: 'Film-grade editorial serif subtitle with gentle spoken accent',
+      count: 14,
+      themeOffset: 8,
+    },
+    // 10. Clean Standard Broadcast (14)
+    {
+      prefix: 'standard-broadcast',
+      labelSuffix: 'Clean Sub',
+      category: 'Standard',
+      activeMode: 'none',
+      lineMode: 'two-line',
+      fontFamily: 'Lora',
+      fontSize: 42,
+      fontWeight: 600,
+      hasScrim: true,
+      scrimOpacity: 64,
+      activeBoxRadius: 8,
+      outlineWidth: 0,
+      uppercase: false,
+      description: 'Balanced 2-line broadcast subtitle with clean backdrop plate',
+      count: 14,
+      themeOffset: 9,
+    },
+  ];
+
+  // Exact count = 16 + 16 + 16 + 16 + 15 + 16 + 14 + 14 + 14 + 14 = 151 (+ 24 base = 175 presets!)
+  const extra: CaptionStyleInfo[] = [];
+  for (const spec of specs) {
+    for (let i = 0; i < spec.count; i++) {
+      const theme = CAPTION_PRESET_THEMES[(i + spec.themeOffset) % CAPTION_PRESET_THEMES.length];
+      const useDarkTextOnBrightPlate = theme.key === 'obsidian-ink' || theme.key === 'paper-cobalt';
+      const hasOutline = spec.outlineWidth > 0 && !useDarkTextOnBrightPlate;
+      const boxDarkPlate = !useDarkTextOnBrightPlate && spec.activeMode === 'active-box' && theme.key === 'ice-ivory';
+      extra.push({
+        id: `${spec.prefix}-${theme.key}`,
+        label: `${theme.name} ${spec.labelSuffix}`,
+        category: spec.category,
+        description: `${spec.description} — ${theme.name} palette`,
+        accent: theme.highlightColor,
+        fontFamily: i % 3 === 1 && spec.prefix === 'cinema-luxe'
+          ? 'Cormorant Garamond'
+          : i % 3 === 2 && spec.prefix === 'cinema-luxe'
+          ? 'JetBrains Mono'
+          : spec.fontFamily,
+        fontSize: spec.fontSize,
+        fontWeight: spec.fontWeight,
+        color: theme.color,
+        hasScrim: spec.hasScrim || useDarkTextOnBrightPlate,
+        scrimOpacity: useDarkTextOnBrightPlate ? 94 : boxDarkPlate ? 82 : spec.scrimOpacity,
+        bgColor: theme.bgColor,
+        highlightColor:
+          spec.activeMode === 'active-box' || spec.activeMode === 'active-box-scale'
+            ? useDarkTextOnBrightPlate && theme.key === 'paper-cobalt'
+              ? '#1E3A8A'
+              : '#FFFFFF'
+            : theme.highlightColor,
+        activeBoxColor: theme.activeBoxColor,
+        activeBoxRadius: spec.activeBoxRadius,
+        outlineColor: theme.outlineColor,
+        outlineWidth: hasOutline ? spec.outlineWidth : 0,
+        uppercase: spec.uppercase,
+        wordHighlight: spec.activeMode !== 'none',
+        lineMode: spec.lineMode,
+        activeMode: spec.activeMode,
+        builtIn: true,
+      });
+    }
+  }
+  return extra;
+}
+
+export const CAPTION_STYLE_PRESETS: CaptionStyleInfo[] = [
+  ...BASE_CAPTION_STYLE_PRESETS.map((preset) => ({ ...preset, builtIn: true })),
+  ...buildExtendedCaptionPresets(),
 ];
 
 export interface TextConfig {
@@ -4310,6 +4871,10 @@ export interface TimelineClip {
   x: number;
   y: number;
   rotation?: number;
+  flipH?: boolean;
+  flipV?: boolean;
+  audioMirrorStereo?: boolean;
+  reversed?: boolean;
   fadeIn: number;
   fadeOut: number;
   kenBurns: KenBurnsPreset;
@@ -4364,7 +4929,7 @@ export interface TimelineClip {
   chromaKeyTolerance?: number;
   chromaKeySpill?: number;
   bgRemovalCutout?: boolean;
-  cutoutModel?: 'auto' | 'rmbg' | 'portrait';
+  cutoutModel?: 'auto' | 'birefnet' | 'rmbg' | 'portrait';
   cutoutEdgeFeather?: number;
   cutoutEdgeShrink?: number;
   // Border Effect & Outline
@@ -4768,6 +5333,201 @@ export interface FilterPresetConfig {
 
 export const FILTER_PRESET_VALUES: Record<FilterPreset, FilterPresetConfig> = {
   neutral: { label: 'Neutral', brightness: 100, contrast: 100, saturation: 100, warmth: 0, vignette: 0 },
+  '4k-ultra': {
+    label: '4K Ultra HD',
+    brightness: 104,
+    contrast: 120,
+    saturation: 118,
+    warmth: -2,
+    vignette: 4,
+    tintColor: '#E0F2FE',
+    tintAlpha: 0.08,
+    tintBlend: 'overlay',
+  },
+  '4k-cinema': {
+    label: '4K Cinema',
+    brightness: 102,
+    contrast: 124,
+    saturation: 110,
+    warmth: 6,
+    vignette: 14,
+    tintColor: '#0EA5E9',
+    tintAlpha: 0.09,
+    tintBlend: 'soft-light',
+  },
+  '8k-hyper': {
+    label: '8K Hyper HD',
+    brightness: 106,
+    contrast: 128,
+    saturation: 126,
+    warmth: -4,
+    vignette: 6,
+    tintColor: '#F0F9FF',
+    tintAlpha: 0.1,
+    tintBlend: 'overlay',
+  },
+  '8k-crystal': {
+    label: '8K Crystal',
+    brightness: 108,
+    contrast: 122,
+    saturation: 116,
+    warmth: -8,
+    vignette: 0,
+    tintColor: '#BAE6FD',
+    tintAlpha: 0.12,
+    tintBlend: 'soft-light',
+  },
+  'hdr-pro': {
+    label: 'HDR Pro',
+    brightness: 107,
+    contrast: 126,
+    saturation: 124,
+    warmth: 2,
+    vignette: 8,
+    tintColor: '#F8FAFC',
+    tintAlpha: 0.11,
+    tintBlend: 'overlay',
+  },
+  'hdr-vivid': {
+    label: 'HDR Vivid',
+    brightness: 108,
+    contrast: 132,
+    saturation: 142,
+    warmth: 4,
+    vignette: 8,
+    tintColor: '#38BDF8',
+    tintAlpha: 0.1,
+    tintBlend: 'soft-light',
+  },
+  'hdr-soft': {
+    label: 'HDR Soft',
+    brightness: 109,
+    contrast: 114,
+    saturation: 112,
+    warmth: 4,
+    vignette: 0,
+    tintColor: '#FEF3C7',
+    tintAlpha: 0.09,
+    tintBlend: 'screen',
+  },
+  'hdr-max': {
+    label: 'HDR Max',
+    brightness: 106,
+    contrast: 138,
+    saturation: 148,
+    warmth: 0,
+    vignette: 12,
+    tintColor: '#FFFFFF',
+    tintAlpha: 0.12,
+    tintBlend: 'overlay',
+  },
+  'dolby-cine': {
+    label: 'Dolby Vision',
+    brightness: 103,
+    contrast: 130,
+    saturation: 122,
+    warmth: -3,
+    vignette: 18,
+    tintColor: '#0284C7',
+    tintAlpha: 0.13,
+    tintBlend: 'soft-light',
+  },
+  'imax-grade': {
+    label: 'IMAX Grade',
+    brightness: 101,
+    contrast: 126,
+    saturation: 120,
+    warmth: 5,
+    vignette: 16,
+    tintColor: '#F59E0B',
+    tintAlpha: 0.1,
+    tintBlend: 'soft-light',
+  },
+  'crystal-clear': {
+    label: 'Crystal Clear',
+    brightness: 105,
+    contrast: 118,
+    saturation: 108,
+    warmth: -3,
+    vignette: 0,
+    tintColor: '#E2E8F0',
+    tintAlpha: 0.08,
+    tintBlend: 'overlay',
+  },
+  'studio-pro': {
+    label: 'Studio Pro',
+    brightness: 106,
+    contrast: 116,
+    saturation: 112,
+    warmth: 2,
+    vignette: 6,
+    tintColor: '#F1F5F9',
+    tintAlpha: 0.07,
+    tintBlend: 'soft-light',
+  },
+  'portrait-hd': {
+    label: 'Portrait HD',
+    brightness: 107,
+    contrast: 108,
+    saturation: 110,
+    warmth: 9,
+    vignette: 8,
+    tintColor: '#FDE68A',
+    tintAlpha: 0.1,
+    tintBlend: 'soft-light',
+  },
+  'lowlight-boost': {
+    label: 'Night Boost',
+    brightness: 124,
+    contrast: 116,
+    saturation: 106,
+    warmth: -4,
+    vignette: 0,
+    tintColor: '#93C5FD',
+    tintAlpha: 0.08,
+    tintBlend: 'screen',
+  },
+  'documentary-hd': {
+    label: 'Docu HD',
+    brightness: 101,
+    contrast: 122,
+    saturation: 98,
+    warmth: -6,
+    vignette: 12,
+    tintColor: '#64748B',
+    tintAlpha: 0.1,
+    tintBlend: 'soft-light',
+  },
+  'sunset-hdr': {
+    label: 'Sunset HDR',
+    brightness: 106,
+    contrast: 124,
+    saturation: 132,
+    warmth: 22,
+    vignette: 14,
+    tintColor: '#FB923C',
+    tintAlpha: 0.15,
+    tintBlend: 'soft-light',
+  },
+  'dark-luxury': {
+    label: 'Dark Luxury',
+    brightness: 94,
+    contrast: 128,
+    saturation: 90,
+    warmth: 10,
+    vignette: 28,
+    tintColor: '#92400E',
+    tintAlpha: 0.14,
+    tintBlend: 'soft-light',
+  },
+  'ultra-noir': {
+    label: '4K Noir B&W',
+    brightness: 103,
+    contrast: 142,
+    saturation: 0,
+    warmth: 0,
+    vignette: 28,
+  },
   'warm-film': { label: 'Warm Film', brightness: 102, contrast: 108, saturation: 94, warmth: 18, vignette: 24 },
   'cool-slate': { label: 'Cool Slate', brightness: 98, contrast: 112, saturation: 85, warmth: -20, vignette: 20 },
   'mono-contrast': { label: 'Mono Ink', brightness: 104, contrast: 128, saturation: 0, warmth: 0, vignette: 30 },
@@ -5508,6 +6268,41 @@ export const TITLE_AND_LOWER_THIRD_TEMPLATES: TitleTemplateItem[] = [
       animation: 'fade',
     },
   },
+  ...Array.from({ length: 195 }, (_, i) => {
+    const baseCategories = ['Titles', 'Lower Thirds', 'Cinematic', 'Social', 'Gaming', 'Corporate', 'Neon', 'Minimal', 'Urdu / Arabic'];
+    const baseFonts = ['Plus Jakarta Sans', 'Playfair Display', 'Oswald', 'JetBrains Mono', 'Noto Nastaliq Urdu'];
+    const baseColors = ['#FFFFFF', '#38BDF8', '#FDE047', '#34D399', '#F43F5E', '#A855F7', '#FB923C', '#22D3EE'];
+    const baseBgColors = ['#090B10', '#0F172A', '#1C140A', '#061A14', '#1E1B4B', '#2E1065', '#060A14'];
+    const cat = baseCategories[i % baseCategories.length];
+    const font = baseFonts[i % baseFonts.length];
+    const color = baseColors[i % baseColors.length];
+    const bg = baseBgColors[i % baseBgColors.length];
+    const isLower = cat === 'Lower Thirds' || i % 3 === 1;
+    return {
+      id: `template-gen-${i + 1}`,
+      name: `${cat} Preset ${i + 1}`,
+      subtitle: `Professional ${cat.toLowerCase()} style variant #${i + 1}`,
+      category: (isLower ? 'Lower Thirds' : 'Titles') as TitleTemplateCategory,
+      builtIn: true,
+      x: isLower ? -26 : 0,
+      y: isLower ? 34 : (i % 2 === 0 ? 0 : -3),
+      duration: 3.5,
+      config: {
+        text: isLower ? `Speaker Name ${i + 1}\nProfessional Title · Studio` : `Cinematic Headline ${i + 1}`,
+        fontFamily: font,
+        fontSize: isLower ? 32 : 64,
+        fontWeight: 700 as (500 | 600 | 700),
+        color: color,
+        align: (isLower ? 'left' : 'center') as ('left' | 'center' | 'right'),
+        hasScrim: true,
+        scrimOpacity: 80,
+        captionBgColor: bg,
+        captionOutlineColor: '#050608',
+        captionOutlineWidth: i % 4 === 0 ? 1 : 0,
+        animation: (i % 2 === 0 ? 'slide-up' : 'fade') as TextAnimation,
+      },
+    };
+  }),
 ];
 
 

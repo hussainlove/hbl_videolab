@@ -11,7 +11,7 @@ export const BrandWordmark: React.FC<BrandWordmarkProps> = ({ size = 'md' }) => 
   return (
     <span
       className="inline-flex items-center gap-2 select-none whitespace-nowrap shrink-0"
-      aria-label="HBL videolab"
+      aria-label="HBL VidEdit"
     >
       <span
         className={`relative inline-flex items-center justify-center rounded-lg bg-teal-500/15 border border-teal-400/35 shrink-0 ${
@@ -38,7 +38,7 @@ export const BrandWordmark: React.FC<BrandWordmarkProps> = ({ size = 'md' }) => 
         </svg>
       </span>
 
-      <span className="inline-flex items-baseline gap-1.5 leading-none">
+      <span className="inline-flex items-baseline gap-1 leading-none">
         <span
           className={`font-display font-bold tracking-tight text-slate-50 ${
             isLarge ? 'text-lg' : isSmall ? 'text-sm' : 'text-[15px]'
@@ -47,11 +47,11 @@ export const BrandWordmark: React.FC<BrandWordmarkProps> = ({ size = 'md' }) => 
           HBL
         </span>
         <span
-          className={`font-medium tracking-wide text-teal-400 ${
-            isLarge ? 'text-base' : isSmall ? 'text-xs' : 'text-[13px]'
+          className={`font-semibold tracking-tight text-teal-400 ${
+            isLarge ? 'text-lg' : isSmall ? 'text-sm' : 'text-[15px]'
           }`}
         >
-          videolab
+          VidEdit
         </span>
       </span>
     </span>

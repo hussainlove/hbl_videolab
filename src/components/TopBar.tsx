@@ -66,14 +66,14 @@ export function TopBar({
     ? `${savedFolderPath}/${savedFileName}`
     : savedFileName || savedFolderPath || '';
   return (
-    <header className="min-h-12 sm:min-h-13 h-auto shrink-0 studio-panel border-b border-white/[0.08] px-2 sm:px-4 lg:px-5 py-1.5 flex flex-wrap md:flex-nowrap items-center justify-between gap-1.5 sm:gap-3 lg:gap-5">
+    <header className="min-h-12 sm:min-h-13 h-auto shrink-0 bg-[#0C101A] border-b border-white/[0.08] px-2.5 sm:px-4 lg:px-5 py-1.5 flex flex-wrap md:flex-nowrap items-center justify-between gap-2 sm:gap-3 lg:gap-5">
       {/* Zone 1: Home Return + Brand Identity */}
       <div className="order-1 flex items-center gap-2 sm:gap-3 shrink-0 min-w-0">
         {onGoHome && (
           <button
             type="button"
             onClick={onGoHome}
-            className="glow-btn flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-300 hover:text-white bg-[#181C24] border border-white/[0.08] rounded-lg whitespace-nowrap shrink-0"
+            className="glow-btn flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:text-white bg-[#070A11] border border-white/[0.09] rounded-lg whitespace-nowrap shrink-0"
             title="Save & return to Projects"
           >
             <Home className="w-3.5 h-3.5 text-teal-400" />
@@ -82,15 +82,15 @@ export function TopBar({
         )}
         <BrandWordmark size="md" />
         {projectName && (
-          <span className="hidden xl:inline text-xs font-medium text-slate-400 truncate max-w-[180px] border-l border-white/[0.1] pl-3">
+          <span className="hidden xl:inline text-xs font-medium text-slate-300 truncate max-w-[180px] border-l border-white/[0.1] pl-3">
             {projectName}
           </span>
         )}
       </div>
 
       {/* Zone 2: Clean workspace actions & aspect ratio selector */}
-      <div className="order-3 md:order-2 w-full md:w-auto flex items-center justify-between md:justify-start gap-2 sm:gap-4 lg:gap-6 min-w-0 overflow-x-auto studio-scroll-thin pt-1 md:pt-0 border-t border-white/[0.05] md:border-t-0">
-        <div className="flex items-center gap-0.5 sm:gap-1 bg-[#07090F] p-0.5 sm:p-1 rounded-lg border border-white/[0.06] shrink-0">
+      <div className="order-3 md:order-2 w-full md:w-auto flex items-center justify-between md:justify-start gap-2 sm:gap-3 lg:gap-4 min-w-0 overflow-x-auto no-scrollbar pt-1 md:pt-0 border-t border-white/[0.06] md:border-t-0">
+        <div className="flex items-center gap-0.5 bg-[#070A11] p-0.5 rounded-lg border border-white/[0.08] shrink-0">
           {ASPECT_OPTIONS.map((ratio) => {
             const active = aspectRatio === ratio;
             return (
@@ -109,10 +109,10 @@ export function TopBar({
                       'Configure output aspect ratio, sequence name, and frame rate for preview & export.',
                   });
                 }}
-                className={`glow-btn px-1.5 sm:px-2.5 py-1 text-[11px] sm:text-xs font-mono font-medium rounded-md border border-transparent whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-sky-400 ${
+                className={`glow-btn px-2 sm:px-2.5 py-1 text-[11px] font-mono font-semibold rounded-md border whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-teal-400 ${
                   active
-                    ? 'bg-[#1A2130] text-sky-100 shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]'
-                    : 'text-slate-400 hover:text-white'
+                    ? 'bg-teal-500/18 text-teal-200 border-teal-400/40'
+                    : 'text-slate-400 border-transparent hover:text-white'
                 }`}
                 title={`Switch canvas aspect ratio to ${ratio} (Right-click for settings)`}
               >
@@ -122,7 +122,7 @@ export function TopBar({
           })}
         </div>
 
-        <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
+        <div className="flex items-center gap-0.5 bg-[#070A11] p-0.5 rounded-lg border border-white/[0.08] shrink-0">
           <button
             type="button"
             onClick={onUndo}
@@ -210,8 +210,8 @@ export function TopBar({
             }}
             className={`glow-btn flex items-center gap-1.5 px-2 sm:px-3 py-1.5 sm:py-2 text-xs font-medium rounded-lg border whitespace-nowrap shrink-0 ${
               isProjectSavedFlash
-                ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300 shadow-[0_0_16px_rgba(16,185,129,0.25)]'
-                : 'bg-[#141822] border-white/[0.1] text-slate-200 hover:text-white'
+                ? 'bg-emerald-500/15 border-emerald-500/45 text-emerald-300 shadow-[0_0_16px_rgba(16,185,129,0.25)]'
+                : 'bg-[#070A11] border-white/[0.1] text-slate-200 hover:text-white'
             }`}
             title={
               hasSavedOnce
@@ -254,7 +254,7 @@ export function TopBar({
                     'Change the linked project folder in Local Storage or save a new project file location.',
                 });
               }}
-              className="glow-btn flex items-center gap-1.5 p-1.5 sm:px-2.5 sm:py-2 text-slate-300 hover:text-white bg-[#141822] border border-white/[0.1] rounded-lg shrink-0"
+              className="glow-btn flex items-center gap-1.5 p-1.5 sm:px-2.5 sm:py-2 text-slate-300 hover:text-white bg-[#070A11] border border-white/[0.1] rounded-lg shrink-0"
               title={
                 savedFolderPath
                   ? `Linked Folder: ${savedFolderPath} (Synced with Local Storage) · Click to change folder (Save As)`
@@ -285,10 +285,10 @@ export function TopBar({
             }
             className={`relative overflow-hidden glow-btn flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 text-xs font-medium rounded-lg border whitespace-nowrap shrink-0 disabled:opacity-40 disabled:pointer-events-none ${
               prerenderStatus?.state === 'ready'
-                ? 'bg-emerald-500/15 border-emerald-400/40 text-emerald-200 hover:text-white'
+                ? 'bg-emerald-500/15 border-emerald-400/45 text-emerald-200 hover:text-white'
                 : prerenderStatus?.state === 'rendering'
-                ? 'bg-sky-500/15 border-sky-400/40 text-sky-200 hover:text-white'
-                : 'bg-[#141822] border-white/[0.1] text-slate-200 hover:text-white'
+                ? 'bg-sky-500/15 border-sky-400/45 text-sky-200 hover:text-white'
+                : 'bg-[#070A11] border-white/[0.1] text-slate-200 hover:text-white'
             }`}
           >
             {prerenderStatus?.state === 'rendering' ? (

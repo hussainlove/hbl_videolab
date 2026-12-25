@@ -34,6 +34,7 @@ import {
   CaptionCue,
   getYForCaptionPosition,
   parseSrtOrVtt,
+  rechunkCaptionCuesByWords,
   splitScriptIntoCaptionCues,
 } from '../utils/captions';
 import { makeCaptionPresetStorageKey } from '../utils/effectsStorage';
@@ -44,6 +45,7 @@ import {
 } from '../utils/languageSupport';
 import { safeParseJsonText } from '../utils/safeJson';
 import { clamp, formatShortTime } from '../utils/time';
+import { CaptionPresetPreviewBox } from './CaptionPresetPreviewBox';
 
 interface CaptionStudioModalProps {
   isOpen: boolean;
@@ -62,7 +64,12 @@ interface CaptionStudioModalProps {
   defaultCaptionConfig: TextConfig;
   onChangeDefaultCaptionConfig: (patch: Partial<TextConfig>) => void;
   onApplyCaptionStyleToAll: (config: TextConfig) => void;
-  onGenerateCaptions: (cues: CaptionCue[], config: TextConfig, atPlayhead?: boolean) => void;
+  onGenerateCaptions: (
+    cues: CaptionCue[],
+    config: TextConfig,
+    atPlayhead?: boolean,
+    replaceExisting?: boolean
+  ) => void;
   onAddSingleCaptionCue: (text: string, duration: number, config: TextConfig) => void;
   onAutoDetectAudioCaptions: (targetLanguage: string, maxWordsPerCue: number) => Promise<void>;
   onOfflineWhisperCaptions: (targetLanguage: string, maxWordsPerCue: number) => Promise<void>;
@@ -253,7 +260,65 @@ export function CaptionStudioModal({
   const [customLanguageName, setCustomLanguageName] = useState<string>('');
   const [captionScript, setCaptionScript] = useState<string>('');
   const [cueSeconds, setCueSeconds] = useState<number>(2.5);
-  const [wordsPerCue, setWordsPerCue] = useState<number>(6);
+  const [wordsPerCue, setWordsPerCue] = useState<number>(() => {
+    try {
+      const saved = Number(window.localStorage.getItem('hblvidedit.captionWordsPerLine'));
+      if (Number.isFinite(saved) && saved >= 1 && saved <= 24) {
+        return Math.round(saved);
+      }
+    } catch {
+      // ignore storage failure
+    }
+    return 6;
+  });
+  const [autoSyncOnPaste, setAutoSyncOnPaste] = useState<boolean>(() => {
+    try {
+      const saved = window.localStorage.getItem('hblvidedit.autoSyncOnPaste');
+      return saved === 'false' ? false : true;
+    } catch {
+      return true;
+    }
+  });
+  const updateWordsPerCue = (next: number) => {
+    const safe = clamp(Math.round(next), 1, 24);
+    setWordsPerCue(safe);
+    try {
+      window.localStorage.setItem('hblvidedit.captionWordsPerLine', String(safe));
+    } catch {
+      // ignore storage failure
+    }
+  };
+  const toggleAutoSyncOnPaste = () => {
+    setAutoSyncOnPaste((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem('hblvidedit.autoSyncOnPaste', String(next));
+      } catch {
+        // ignore storage failure
+      }
+      return next;
+    });
+  };
+  const handleRewrapExistingCaptions = () => {
+    if (captionClips.length === 0) return;
+    const sourceCues: CaptionCue[] = captionClips.map((c) => ({
+      startTime: c.startTime,
+      endTime: c.startTime + c.duration,
+      text: (c.textConfig?.text ?? c.name ?? '').trim(),
+    }));
+    const rechunked = rechunkCaptionCuesByWords(sourceCues, wordsPerCue);
+    if (rechunked.length === 0) return;
+    onGenerateCaptions(
+      rechunked,
+      {
+        ...defaultCaptionConfig,
+        isCaption: true,
+      },
+      false,
+      true
+    );
+    setLocalNotice(`Updated captions to max ${wordsPerCue} word${wordsPerCue === 1 ? '' : 's'} per line (${rechunked.length} cues)`);
+  };
   const [singleCueText, setSingleCueText] = useState<string>('Type caption line here');
   const [singleCueDuration, setSingleCueDuration] = useState<number>(3.0);
   const [localNotice, setLocalNotice] = useState<string | null>(null);
@@ -763,12 +828,12 @@ export function CaptionStudioModal({
                     </select>
                   </div>
                   <ModalSlider
-                    label="Words / Cue"
+                    label="Words / Line (Max)"
                     value={wordsPerCue}
                     min={1}
-                    max={16}
+                    max={24}
                     step={1}
-                    onChange={setWordsPerCue}
+                    onChange={updateWordsPerCue}
                   />
                 </div>
 
@@ -921,29 +986,113 @@ export function CaptionStudioModal({
               </div>
               )}
 
-              {/* Script to Timed Captions */}
-              {showCapSection('script timed captions paste dialogue translate format') && (
+              {/* Script to Timed Captions — auto-syncs pasted plain text to audio */}
+              {showCapSection('script timed captions paste dialogue translate format words line') && (
               <div className="p-3.5 rounded-xl bg-[#090C13] border border-white/[0.08] space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-slate-200">
-                    Script to Timed Captions
-                  </span>
-                  {scriptDetected && (
-                    <span className="text-[10px] font-mono text-sky-300">
-                      {scriptDetected.languageName} · {scriptDetected.direction.toUpperCase()}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="text-xs font-semibold text-slate-200">
+                      Paste Plain Text (Auto-Sync to Audio)
                     </span>
-                  )}
+                    {scriptDetected && (
+                      <span className="text-[10px] font-mono text-teal-300">
+                        {scriptDetected.languageName} · {scriptDetected.direction.toUpperCase()}
+                      </span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={toggleAutoSyncOnPaste}
+                    aria-pressed={autoSyncOnPaste}
+                    className={`px-2 py-0.5 rounded-md text-[10px] font-medium border transition-colors shrink-0 ${
+                      autoSyncOnPaste
+                        ? 'bg-teal-500/20 border-teal-400/50 text-teal-200'
+                        : 'bg-[#07090F] border-white/[0.1] text-slate-400 hover:text-white'
+                    }`}
+                    title="Automatically sync plain text with audio timing immediately when pasted"
+                  >
+                    {autoSyncOnPaste ? 'Auto-Sync on Paste: ON' : 'Auto-Sync on Paste: OFF'}
+                  </button>
                 </div>
+
+                {/* Manual Words Per Line quick selector */}
+                <div className="flex flex-wrap items-center justify-between gap-2 p-2 rounded-lg bg-[#07090F] border border-white/[0.07]">
+                  <div className="flex items-center gap-1 flex-wrap">
+                    <span className="text-[10.5px] font-medium text-slate-400 mr-1">
+                      Words / Line:
+                    </span>
+                    {[1, 2, 3, 4, 5, 6, 8, 10].map((n) => (
+                      <button
+                        key={n}
+                        type="button"
+                        onClick={() => updateWordsPerCue(n)}
+                        className={`px-1.5 py-0.5 rounded text-[10.5px] font-mono border transition-colors ${
+                          wordsPerCue === n
+                            ? 'bg-teal-500/25 border-teal-400/60 text-teal-100 font-semibold'
+                            : 'bg-white/[0.04] border-white/[0.08] text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        {n}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <input
+                      type="number"
+                      min={1}
+                      max={24}
+                      step={1}
+                      value={wordsPerCue}
+                      onChange={(e) => {
+                        const val = parseInt(e.target.value, 10);
+                        if (Number.isFinite(val)) updateWordsPerCue(val);
+                      }}
+                      aria-label="Manual words per caption line"
+                      className="w-12 px-1.5 py-0.5 text-center text-[11px] font-mono text-slate-100 bg-[#0D1119] border border-white/[0.14] rounded focus:outline-none focus:border-teal-400"
+                    />
+                    {captionClips.length > 0 && (
+                      <button
+                        type="button"
+                        disabled={isAutoCaptionLoading}
+                        onClick={handleRewrapExistingCaptions}
+                        className="glow-btn px-2 py-0.5 rounded bg-teal-500/20 hover:bg-teal-500/35 border border-teal-400/40 text-[10px] font-semibold text-teal-100 whitespace-nowrap disabled:opacity-40"
+                        title={`Re-split all ${captionClips.length} existing captions to ${wordsPerCue} words per line`}
+                      >
+                        Apply ({captionClips.length})
+                      </button>
+                    )}
+                  </div>
+                </div>
+
                 <textarea
                   rows={3}
                   dir="auto"
                   value={captionScript}
                   onChange={(e) => setCaptionScript(e.target.value)}
-                  placeholder="Paste dialogue in any language (Urdu, English, Hindi, Arabic, CJK...) — RTL & fonts auto-detected..."
-                  className="w-full px-3 py-2 text-xs text-slate-100 bg-[#07090F] border border-white/[0.1] rounded-lg resize-none focus:outline-none focus:border-sky-400 placeholder:text-slate-500"
+                  onPaste={(e) => {
+                    if (!autoSyncOnPaste || isAutoCaptionLoading) return;
+                    const pasted = e.clipboardData?.getData('text/plain') ?? '';
+                    if (!pasted || pasted.trim().length < 2) return;
+                    const el = e.currentTarget;
+                    const selStart = el.selectionStart ?? captionScript.length;
+                    const selEnd = el.selectionEnd ?? captionScript.length;
+                    const combined =
+                      captionScript.slice(0, selStart) + pasted + captionScript.slice(selEnd);
+                    if (combined.trim().length < 2) return;
+                    e.preventDefault();
+                    setCaptionScript(combined);
+                    ensureScriptFontLoaded(combined);
+                    const detected = detectTextLanguage(combined);
+                    setLocalNotice(
+                      `Auto-syncing pasted ${detected.languageName} text (${wordsPerCue} words/line max) with audio...`
+                    );
+                    void onOfflineSyncAudioCaptions(combined, wordsPerCue);
+                  }}
+                  placeholder="Paste plain text here — it auto-syncs to your audio like professional captions (Urdu, English, Hindi, Arabic...)..."
+                  className="w-full px-3 py-2 text-xs text-slate-100 bg-[#07090F] border border-white/[0.1] rounded-lg resize-none focus:outline-none focus:border-teal-400 placeholder:text-slate-500"
                 />
                 <ModalSlider
-                  label="Manual Seconds / Cue"
+                  label="Manual Seconds / Cue (for Generate at Playhead)"
                   value={cueSeconds}
                   min={0.5}
                   max={30}
@@ -952,7 +1101,24 @@ export function CaptionStudioModal({
                   unit="s"
                   onChange={setCueSeconds}
                 />
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <button
+                    type="button"
+                    disabled={!captionScript.trim() || isAutoCaptionLoading}
+                    onClick={() => {
+                      const trimmed = captionScript.trim();
+                      if (!trimmed) return;
+                      ensureScriptFontLoaded(trimmed);
+                      const detected = detectTextLanguage(trimmed);
+                      setLocalNotice(
+                        `Syncing ${detected.languageName} script (${wordsPerCue} words/line max) with audio...`
+                      );
+                      void onOfflineSyncAudioCaptions(trimmed, wordsPerCue);
+                    }}
+                    className="glow-btn py-1.5 px-3 rounded-lg bg-teal-500/20 hover:bg-teal-500/30 border border-teal-400/45 text-xs font-semibold text-teal-100 disabled:opacity-40"
+                  >
+                    Sync Script to Audio
+                  </button>
                   <button
                     type="button"
                     disabled={!captionScript.trim()}
@@ -1335,7 +1501,7 @@ export function CaptionStudioModal({
                   )}
                 </div>
 
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 max-h-60 overflow-y-auto studio-scroll pr-1">
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 max-h-72 overflow-y-auto studio-scroll pr-1">
                   {filteredCaptionPresets.map((preset) => {
                     const storageKey = makeCaptionPresetStorageKey(preset.id);
                     const isReady = Boolean(preset.builtIn || installedPresetSet.has(storageKey));
@@ -1362,8 +1528,9 @@ export function CaptionStudioModal({
                               )
                             )
                           }
-                          className="text-left w-full disabled:opacity-65"
+                          className="text-left w-full space-y-1.5 disabled:opacity-65"
                         >
+                          <CaptionPresetPreviewBox preset={preset} />
                           <div className="flex items-center justify-between gap-1">
                             <span className="text-[11px] font-semibold text-slate-100 truncate">
                               {preset.label}
@@ -1373,7 +1540,7 @@ export function CaptionStudioModal({
                               style={{ backgroundColor: preset.accent }}
                             />
                           </div>
-                          <div className="text-[10px] text-slate-500 truncate mt-0.5">
+                          <div className="text-[10px] text-slate-500 truncate">
                             {preset.lineMode} ·{' '}
                             {preset.activeMode === 'none' ? preset.category : preset.activeMode}
                           </div>
@@ -1701,7 +1868,13 @@ export function CaptionStudioModal({
                       type="color"
                       value={defaultCaptionConfig.captionHighlightColor ?? '#FACC15'}
                       onChange={(e) =>
-                        onChangeDefaultCaptionConfig({ captionHighlightColor: e.target.value })
+                        onChangeDefaultCaptionConfig({
+                          captionHighlightColor: e.target.value,
+                          captionWordHighlight: true,
+                          ...(previewActiveMode === 'none'
+                            ? { captionActiveMode: 'word-color' }
+                            : {}),
+                        })
                       }
                       className="w-full h-8 rounded bg-[#07090F] border border-white/[0.1] cursor-pointer p-0.5"
                     />
@@ -1712,7 +1885,14 @@ export function CaptionStudioModal({
                       type="color"
                       value={defaultCaptionConfig.captionActiveBoxColor ?? '#0EA5E9'}
                       onChange={(e) =>
-                        onChangeDefaultCaptionConfig({ captionActiveBoxColor: e.target.value })
+                        onChangeDefaultCaptionConfig({
+                          captionActiveBoxColor: e.target.value,
+                          captionWordHighlight: true,
+                          ...(previewActiveMode !== 'active-box' &&
+                          previewActiveMode !== 'active-box-scale'
+                            ? { captionActiveMode: 'active-box' }
+                            : {}),
+                        })
                       }
                       className="w-full h-8 rounded bg-[#07090F] border border-white/[0.1] cursor-pointer p-0.5"
                     />
@@ -1738,8 +1918,16 @@ export function CaptionStudioModal({
                       type="button"
                       onClick={() =>
                         onChangeDefaultCaptionConfig({
-                          captionHighlightColor: sw,
+                          captionHighlightColor:
+                            previewActiveMode === 'active-box' ||
+                            previewActiveMode === 'active-box-scale'
+                              ? '#FFFFFF'
+                              : sw,
                           captionActiveBoxColor: sw,
+                          captionWordHighlight: true,
+                          ...(previewActiveMode === 'none'
+                            ? { captionActiveMode: 'active-box' }
+                            : {}),
                         })
                       }
                       style={{ backgroundColor: sw }}

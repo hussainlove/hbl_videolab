@@ -1,5 +1,20 @@
 import { useEffect, useRef, useState } from 'react';
-import { CheckCircle2, Download, Film, FolderOpen, FolderOutput, X } from 'lucide-react';
+import {
+  CheckCircle2,
+  Cpu,
+  Download,
+  Film,
+  FolderOpen,
+  FolderOutput,
+  Gauge,
+  HardDrive,
+  Loader2,
+  Play,
+  RotateCcw,
+  Sparkles,
+  X,
+  Zap,
+} from 'lucide-react';
 import {
   AspectRatio,
   ExportResult,
@@ -37,6 +52,7 @@ interface ExportModalProps {
   trackOrder?: TrackId[];
   onRenderingChange?: (rendering: boolean) => void;
   prerenderStatus?: DirectPrerenderStatus;
+  onManualRender?: () => void;
   resumeJob?: {
     settings: ExportSettings;
     serverJobId?: string;
@@ -52,12 +68,61 @@ interface ExportSaveDestination {
   fileHandle: SaveFileHandleLike | null;
 }
 
+interface QuickExportPreset {
+  id: 'turbo' | 'fast-hd' | 'smooth-60' | 'master-4k';
+  label: string;
+  hint: string;
+  resolution: '720p' | '1080p' | '4k';
+  fps: 24 | 30 | 60;
+  bitrateMbps: number;
+  quality: 'fast' | 'balanced' | 'master';
+}
+
 const DEFAULT_DESTINATION: ExportSaveDestination = {
   mode: 'default',
   folderName: '',
   dirHandle: null,
   fileHandle: null,
 };
+
+const QUICK_PRESETS: QuickExportPreset[] = [
+  {
+    id: 'turbo',
+    label: 'Turbo Draft',
+    hint: 'Fastest · 720p · 24fps',
+    resolution: '720p',
+    fps: 24,
+    bitrateMbps: 4,
+    quality: 'fast',
+  },
+  {
+    id: 'fast-hd',
+    label: 'Fast HD',
+    hint: 'Social · 1080p · 30fps',
+    resolution: '1080p',
+    fps: 30,
+    bitrateMbps: 8,
+    quality: 'fast',
+  },
+  {
+    id: 'smooth-60',
+    label: 'Smooth 60',
+    hint: 'Crisp · 1080p · 60fps',
+    resolution: '1080p',
+    fps: 60,
+    bitrateMbps: 14,
+    quality: 'balanced',
+  },
+  {
+    id: 'master-4k',
+    label: 'Master 4K',
+    hint: 'Ultra · 4K · 30fps',
+    resolution: '4k',
+    fps: 30,
+    bitrateMbps: 24,
+    quality: 'master',
+  },
+];
 
 const BITRATE_PRESETS = [4, 8, 12, 20] as const;
 
@@ -84,6 +149,7 @@ export function ExportModal({
   trackOrder,
   onRenderingChange,
   prerenderStatus,
+  onManualRender,
   resumeJob,
   onResumeConsumed,
 }: ExportModalProps) {
@@ -112,6 +178,7 @@ export function ExportModal({
     currentFrame: number;
     totalFrames: number;
   } | null>(null);
+
   const abortRef = useRef<AbortController | null>(null);
   const activeServerJobIdRef = useRef<string | null>(null);
   const activeSettingsRef = useRef<ExportSettings | null>(null);
@@ -163,13 +230,13 @@ export function ExportModal({
     }
     if (wasOpenRef.current || isExportingRef.current) return;
     wasOpenRef.current = true;
-    setOutputFileName((prev) => prev.trim() ? prev : buildSafeMp4FileName(projectName));
+    setOutputFileName((prev) => (prev.trim() ? prev : buildSafeMp4FileName(projectName)));
     setPickerNotice(null);
     if (resumeJob) {
       const jobSettings: ExportSettings = {
         ...resumeJob.settings,
         format: 'mp4',
-        quality: 'fast',
+        quality: resumeJob.settings.quality ?? 'fast',
         bitrateMbps:
           resumeJob.settings.bitrateMbps ?? getDefaultBitrateMbps(resumeJob.settings.resolution),
       };
@@ -192,14 +259,13 @@ export function ExportModal({
     setSettings((prev) => ({
       ...prev,
       format: 'mp4',
-      quality: 'fast',
+      quality: prev.quality ?? 'fast',
       fps: defaultFps,
       bitrateMbps: prev.bitrateMbps ?? getDefaultBitrateMbps(prev.resolution),
     }));
     setProgress(null);
     setErrorMsg(null);
     setResumedBanner(false);
-    // Keep any existing paused checkpoint visible when reopening the modal without a new resumeJob
     setResult((prev) => {
       if (prev?.url) URL.revokeObjectURL(prev.url);
       return null;
@@ -209,8 +275,6 @@ export function ExportModal({
   useEffect(() => {
     isUnmountingRef.current = false;
     return () => {
-      // Never cancel server job or mark user-cancelled on component unmount/reload;
-      // only abort local client polling/fetch handles cleanly.
       isUnmountingRef.current = true;
       abortRef.current?.abort();
     };
@@ -242,7 +306,7 @@ export function ExportModal({
     setLiveElapsedMs(progressElapsedRef.current);
     const id = window.setInterval(() => {
       setLiveElapsedMs(Math.max(0, performance.now() - startedAt));
-    }, 250);
+    }, 200);
     return () => window.clearInterval(id);
   }, [isExporting]);
 
@@ -255,7 +319,7 @@ export function ExportModal({
     const jobSettings: ExportSettings = {
       ...resumeJob.settings,
       format: 'mp4',
-      quality: 'fast',
+      quality: resumeJob.settings.quality ?? 'fast',
       bitrateMbps:
         resumeJob.settings.bitrateMbps ?? getDefaultBitrateMbps(resumeJob.settings.resolution),
     };
@@ -272,9 +336,32 @@ export function ExportModal({
   const dims = computeExportDimensions(aspectRatio, settings.resolution);
   const activeBitrateMbps = settings.bitrateMbps ?? getDefaultBitrateMbps(settings.resolution);
   const hasExportableClips = clips.length > 0 && totalDuration > 0;
+  const totalFramesEstimate = Math.max(
+    0,
+    Math.ceil(Math.max(0, totalDuration) * (settings.fps || 30))
+  );
   const estimatedOutputBytes = Math.round(
     Math.max(0, totalDuration) * ((activeBitrateMbps * 1_000_000) / 8 + 24_000)
   );
+  const activePresetId = QUICK_PRESETS.find(
+    (p) =>
+      p.resolution === settings.resolution &&
+      p.fps === settings.fps &&
+      activeBitrateMbps === p.bitrateMbps &&
+      !customBitrateMode
+  )?.id;
+
+  const applyQuickPreset = (preset: QuickExportPreset) => {
+    setCustomBitrateMode(false);
+    setBitrateDraft(String(preset.bitrateMbps));
+    setSettings((s) => ({
+      ...s,
+      resolution: preset.resolution,
+      fps: preset.fps,
+      bitrateMbps: preset.bitrateMbps,
+      quality: preset.quality,
+    }));
+  };
 
   const triggerVideoDownload = (exportResult: ExportResult) => {
     const link = document.createElement('a');
@@ -341,7 +428,6 @@ export function ExportModal({
         if (err instanceof DOMException && err.name === 'AbortError' && elapsed >= 180) {
           return 'cancelled';
         }
-        // Instant (<180ms) AbortError or SecurityError means browser/iframe blocked the picker
       }
     }
 
@@ -388,7 +474,7 @@ export function ExportModal({
     const outcome = await pickExportDestination(outputFileNameRef.current);
     if (outcome === 'blocked') {
       setPickerNotice(
-        'Direct folder picker is blocked inside embedded preview; video will save automatically via browser Downloads.'
+        'Direct folder picker is blocked inside embedded preview; video saves directly to browser Downloads.'
       );
     }
   };
@@ -401,7 +487,6 @@ export function ExportModal({
 
     const currentDest = saveDestinationRef.current;
     if (currentDest.dirHandle) {
-      // Refresh writable handle for the latest filename right inside user click gesture
       try {
         const fileHandle = await currentDest.dirHandle.getFileHandle(cleanName, { create: true });
         const refreshedDest: ExportSaveDestination = {
@@ -411,14 +496,13 @@ export function ExportModal({
         saveDestinationRef.current = refreshedDest;
         setSaveDestination(refreshedDest);
       } catch {
-        // Folder permission lapsed — fall back or re-prompt cleanly
         const outcome = await pickExportDestination(cleanName);
         if (outcome === 'cancelled') {
           skippedFolderPromptRef.current = true;
           saveDestinationRef.current = DEFAULT_DESTINATION;
           setSaveDestination(DEFAULT_DESTINATION);
           setPickerNotice(
-            'Folder access cancelled — click Export Video again to save to browser Downloads, or choose another folder.'
+            'Folder access cancelled — click Start Fast Export again to save to Downloads.'
           );
           return;
         }
@@ -439,13 +523,13 @@ export function ExportModal({
         if (outcome === 'cancelled') {
           skippedFolderPromptRef.current = true;
           setPickerNotice(
-            'Folder selection cancelled — click Export Video again to save directly to Downloads, or pick a folder above.'
+            'Folder selection cancelled — click Start Fast Export again to save directly to Downloads.'
           );
           return;
         }
         if (outcome === 'blocked') {
           setPickerNotice(
-            'Folder picker is restricted inside embedded preview; saving directly to browser Downloads.'
+            'Saving directly to browser Downloads folder.'
           );
         }
       }
@@ -498,7 +582,7 @@ export function ExportModal({
     const activeSettings: ExportSettings = {
       ...(overrideSettings ?? settings),
       format: 'mp4',
-      quality: 'fast',
+      quality: (overrideSettings ?? settings).quality ?? 'fast',
       bitrateMbps:
         (overrideSettings ?? settings).bitrateMbps ??
         getDefaultBitrateMbps((overrideSettings ?? settings).resolution),
@@ -522,7 +606,9 @@ export function ExportModal({
       elapsedMs: 0,
       fpsSpeed: 0,
       realtimeFactor: 0,
-      stageLabel: resumeServerJobId ? 'Resuming export from checkpoint...' : 'Starting export...',
+      stageLabel: resumeServerJobId
+        ? 'Resuming export from checkpoint...'
+        : 'Launching turbo render pipeline...',
     });
 
     const controller = new AbortController();
@@ -545,6 +631,13 @@ export function ExportModal({
       }
     };
 
+    const hiddenTracks = trackSettings
+      ? Object.fromEntries(Object.entries(trackSettings).map(([k, v]) => [k, Boolean(v.hidden)]))
+      : undefined;
+    const mutedTracks = trackSettings
+      ? Object.fromEntries(Object.entries(trackSettings).map(([k, v]) => [k, Boolean(v.muted)]))
+      : undefined;
+
     const runFreshDirectExport = async () =>
       await exportProjectDirect({
         projectName,
@@ -552,9 +645,8 @@ export function ExportModal({
         clips,
         assets,
         settings: activeSettings,
-        hiddenTracks: trackSettings
-          ? Object.fromEntries(Object.entries(trackSettings).map(([k, v]) => [k, v.hidden]))
-          : undefined,
+        hiddenTracks,
+        mutedTracks,
         trackOrder,
         signal: controller.signal,
         onJobCreated: (createdJobId) => {
@@ -593,7 +685,6 @@ export function ExportModal({
             throw resumeErr;
           }
           if (resumeErr instanceof ExportJobNotFoundError) {
-            // Reloaded before server FFmpeg started (e.g. during upload): restart smoothly from 0%
             exportResult = await runFreshDirectExport();
           } else {
             throw resumeErr;
@@ -655,7 +746,7 @@ export function ExportModal({
             ? 'Export was interrupted before completion. Please retry.'
             : formatFriendlyNetworkError(
                 err,
-                'Export connection was interrupted by a temporary server page. Please retry.'
+                'Export connection was interrupted. Please retry.'
               );
           setErrorMsg(message);
           setProgress(null);
@@ -741,63 +832,68 @@ export function ExportModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-2.5 sm:p-4">
-      <div className="w-full max-w-md max-h-[92dvh] bg-[#141821] border border-white/[0.1] rounded-xl overflow-hidden shadow-2xl flex flex-col">
-        {/* Header */}
-        <div className="px-4 sm:px-5 py-3.5 sm:py-4 border-b border-white/[0.08] flex items-center justify-between shrink-0">
-          <div>
-            <h2 className="font-display text-base font-semibold text-white">
-              Direct Export
-            </h2>
-            <p className="text-xs text-slate-400 mt-0.5 font-mono">
-              {dims.width} × {dims.height} · {formatShortTime(totalDuration)} · MP4
-            </p>
+    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-2.5 sm:p-4">
+      <div className="animate-fc-modal-pop w-full max-w-3xl max-h-[92dvh] bg-[#0C101A] border border-white/[0.12] rounded-2xl overflow-hidden shadow-[0_28px_80px_-16px_rgba(0,0,0,0.95)] flex flex-col">
+        {/* Studio Console Header */}
+        <div className="px-4 sm:px-6 py-3.5 bg-[#070A11] border-b border-white/[0.08] flex items-center justify-between gap-3 shrink-0">
+          <div className="flex items-center gap-3 min-w-0">
+            <span className="w-8 h-8 rounded-lg bg-teal-500/15 border border-teal-400/40 text-teal-300 flex items-center justify-center shrink-0">
+              <Zap className="w-4 h-4" aria-hidden="true" />
+            </span>
+            <div className="min-w-0">
+              <h2 className="font-display text-sm sm:text-base font-semibold text-white truncate">
+                Turbo Export &amp; Render
+              </h2>
+              <p className="text-[11px] text-slate-400 font-mono truncate">
+                {dims.width}×{dims.height} · {settings.fps} FPS · {formatShortTime(totalDuration)} · {aspectRatio}
+              </p>
+            </div>
           </div>
+
           <button
             type="button"
             onClick={handleClose}
             disabled={isExporting}
-            className={`glow-btn p-1.5 rounded-lg border border-transparent ${
+            className={`glow-btn w-8 h-8 rounded-lg border flex items-center justify-center shrink-0 ${
               isExporting
-                ? 'text-slate-600 opacity-40 cursor-not-allowed'
-                : 'text-slate-400 hover:text-white'
+                ? 'bg-white/[0.02] border-white/[0.06] text-slate-600 cursor-not-allowed'
+                : 'bg-white/[0.04] border-white/[0.09] text-slate-300 hover:text-white'
             }`}
             title={isExporting ? 'Use Cancel Export to stop' : 'Close'}
+            aria-label="Close export window"
           >
-            <X className="w-4 h-4" />
+            <X className="w-4 h-4" aria-hidden="true" />
           </button>
         </div>
 
         {/* Body */}
-        <div className="p-4 sm:p-5 space-y-4 overflow-y-auto studio-scroll min-h-0">
-          {/* Streamlined Direct Export Configuration */}
+        <div className="p-4 sm:p-6 overflow-y-auto studio-scroll min-h-0">
+          {/* CONFIGURATION MODE (Two-Column Studio Layout) */}
           {!isExporting && !result && (
-            <>
+            <div className="space-y-4">
               {pausedCheckpoint && (
-                <div className="p-3 rounded-lg bg-sky-500/12 border border-sky-400/35 space-y-2.5">
-                  <div className="flex items-center justify-between gap-2 text-xs">
-                    <span className="text-sky-100 font-medium">
-                      Export paused at {pausedCheckpoint.percent}%
-                    </span>
-                    <span className="font-mono text-[11px] text-sky-300 shrink-0">
-                      {pausedCheckpoint.currentFrame}/{pausedCheckpoint.totalFrames} frames
-                    </span>
+                <div className="p-3.5 rounded-xl bg-sky-500/12 border border-sky-400/35 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-sky-100">
+                      Export paused at {pausedCheckpoint.percent}% · {pausedCheckpoint.currentFrame}/{pausedCheckpoint.totalFrames} frames
+                    </div>
+                    <p className="text-[11px] text-slate-300 mt-0.5">
+                      Resume directly from the saved server checkpoint without restarting.
+                    </p>
                   </div>
-                  <p className="text-[11px] text-slate-300">
-                    Saved progress is ready. Resume to continue from where it stopped without restarting.
-                  </p>
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 shrink-0">
                     <button
                       type="button"
                       onClick={handleResumeCheckpoint}
-                      className="glow-btn-prism px-3 py-1.5 text-xs font-semibold text-white rounded-md"
+                      className="glow-btn-prism px-3.5 py-1.5 text-xs font-semibold text-white rounded-lg flex items-center gap-1.5"
                     >
-                      Resume Export
+                      <Play className="w-3 h-3" aria-hidden="true" />
+                      <span>Resume</span>
                     </button>
                     <button
                       type="button"
                       onClick={handleDiscardCheckpoint}
-                      className="glow-btn px-3 py-1.5 text-xs font-medium text-slate-300 hover:text-white bg-white/[0.04] border border-white/[0.1] rounded-md"
+                      className="glow-btn px-3 py-1.5 text-xs font-medium text-slate-300 hover:text-white bg-white/[0.04] border border-white/[0.1] rounded-lg"
                     >
                       Discard
                     </button>
@@ -806,280 +902,420 @@ export function ExportModal({
               )}
 
               {errorMsg && (
-                <div className="p-3 rounded-lg bg-rose-500/15 border border-rose-500/35 text-xs text-rose-200">
+                <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/35 text-xs text-rose-200">
                   {errorMsg}
                 </div>
               )}
 
               {!hasExportableClips && (
-                <div className="p-3 rounded-lg bg-amber-500/12 border border-amber-400/30 text-xs text-amber-200">
+                <div className="p-3 rounded-xl bg-amber-500/12 border border-amber-400/30 text-xs text-amber-200">
                   Add at least one clip to the timeline before exporting.
                 </div>
               )}
 
-              {prerenderStatus && prerenderStatus.totalItems > 0 && prerenderStatus.state !== 'idle' && (
-                <div className="p-2.5 rounded-lg bg-[#0B0D11] border border-white/[0.08] space-y-1.5">
-                  <div className="flex items-center justify-between text-[11px]">
-                    <span className="text-slate-300 truncate">
-                      {prerenderStatus.state === 'ready'
-                        ? 'Timeline pre-rendered & cached for fast export'
-                        : prerenderStatus.label || 'Auto pre-rendering timeline...'}
-                    </span>
-                    <span
-                      className={`font-mono font-semibold shrink-0 ${
-                        prerenderStatus.state === 'ready' ? 'text-emerald-300' : 'text-sky-300'
-                      }`}
-                    >
-                      {prerenderStatus.percent}%
-                    </span>
+              <div className="grid grid-cols-1 md:grid-cols-[1.2fr_1fr] gap-5">
+                {/* LEFT COLUMN: Fast Presets + Encoding Controls */}
+                <div className="space-y-4 min-w-0">
+                  {/* One-Click Speed Profiles */}
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                        Quick Profiles
+                      </span>
+                      <span className="text-[10.5px] font-mono text-teal-300">
+                        Ultrafast H.264
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      {QUICK_PRESETS.map((preset) => {
+                        const isActive = activePresetId === preset.id;
+                        return (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            onClick={() => applyQuickPreset(preset)}
+                            className={`glow-btn text-left px-3 py-2.5 rounded-xl border transition-colors ${
+                              isActive
+                                ? 'bg-teal-500/16 border-teal-400/55 text-white'
+                                : 'bg-[#070A11] border-white/[0.08] text-slate-300 hover:text-white'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-1.5">
+                              <span className="text-xs font-semibold truncate">{preset.label}</span>
+                              {preset.id === 'turbo' && (
+                                <Zap
+                                  className={`w-3.5 h-3.5 shrink-0 ${
+                                    isActive ? 'text-teal-300' : 'text-amber-400'
+                                  }`}
+                                  aria-hidden="true"
+                                />
+                              )}
+                              {preset.id === 'master-4k' && (
+                                <Sparkles
+                                  className={`w-3.5 h-3.5 shrink-0 ${
+                                    isActive ? 'text-teal-300' : 'text-sky-400'
+                                  }`}
+                                  aria-hidden="true"
+                                />
+                              )}
+                            </div>
+                            <div className="text-[10.5px] font-mono text-slate-400 mt-0.5 truncate">
+                              {preset.hint}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
-                  <div className="h-1 bg-white/[0.06] rounded-full overflow-hidden">
-                    <div
-                      className={`h-full transition-[width] duration-200 ${
-                        prerenderStatus.state === 'ready' ? 'bg-emerald-400' : 'bg-sky-400'
-                      }`}
-                      style={{ width: `${prerenderStatus.percent}%` }}
-                    />
+
+                  {/* Resolution + FPS */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="space-y-1.5">
+                      <label className="block text-[11px] font-medium text-slate-400">
+                        Resolution
+                      </label>
+                      <div className="grid grid-cols-3 gap-1 p-1 bg-[#070A11] rounded-lg border border-white/[0.08]">
+                        {(['720p', '1080p', '4k'] as const).map((res) => (
+                          <button
+                            key={res}
+                            type="button"
+                            onClick={() => {
+                              const nextBitrate = customBitrateMode
+                                ? settings.bitrateMbps
+                                : getDefaultBitrateMbps(res);
+                              if (!customBitrateMode && nextBitrate !== undefined) {
+                                setBitrateDraft(String(nextBitrate));
+                              }
+                              setSettings((s) => ({
+                                ...s,
+                                resolution: res,
+                                bitrateMbps: customBitrateMode
+                                  ? s.bitrateMbps
+                                  : getDefaultBitrateMbps(res),
+                              }));
+                            }}
+                            className={`glow-btn py-1.5 text-[11px] font-mono font-semibold uppercase rounded-md border ${
+                              settings.resolution === res
+                                ? 'bg-teal-500/20 text-teal-200 border-teal-400/45'
+                                : 'text-slate-400 border-transparent hover:text-white'
+                            }`}
+                          >
+                            {res}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label className="block text-[11px] font-medium text-slate-400">
+                        Frame Rate
+                      </label>
+                      <div className="grid grid-cols-3 gap-1 p-1 bg-[#070A11] rounded-lg border border-white/[0.08]">
+                        {([24, 30, 60] as const).map((rate) => (
+                          <button
+                            key={rate}
+                            type="button"
+                            onClick={() => setSettings((s) => ({ ...s, fps: rate }))}
+                            className={`glow-btn py-1.5 text-[11px] font-mono font-semibold rounded-md border ${
+                              settings.fps === rate
+                                ? 'bg-teal-500/20 text-teal-200 border-teal-400/45'
+                                : 'text-slate-400 border-transparent hover:text-white'
+                            }`}
+                          >
+                            {rate}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
                   </div>
-                </div>
-              )}
 
-              {/* 1. FPS */}
-              <div className="space-y-1.5">
-                <label className="block text-xs text-slate-400">Frame Rate (FPS)</label>
-                <div className="grid grid-cols-3 gap-1 p-1 bg-[#0B0D11] rounded-lg border border-white/[0.06]">
-                  {([24, 30, 60] as const).map((rate) => (
-                    <button
-                      key={rate}
-                      type="button"
-                      onClick={() => setSettings((s) => ({ ...s, fps: rate }))}
-                      className={`glow-btn py-2 text-xs font-mono rounded-md border border-transparent ${
-                        settings.fps === rate
-                          ? 'bg-[#1D2330] text-white'
-                          : 'text-slate-400 hover:text-white'
-                      }`}
-                    >
-                      {rate} FPS
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* 2. Resolution */}
-              <div className="space-y-1.5">
-                <label className="block text-xs text-slate-400">Resolution</label>
-                <div className="grid grid-cols-3 gap-1 p-1 bg-[#0B0D11] rounded-lg border border-white/[0.06]">
-                  {(['720p', '1080p', '4k'] as const).map((res) => (
-                    <button
-                      key={res}
-                      type="button"
-                      onClick={() => {
-                        const nextBitrate = customBitrateMode
-                          ? settings.bitrateMbps
-                          : getDefaultBitrateMbps(res);
-                        if (!customBitrateMode && nextBitrate !== undefined) {
-                          setBitrateDraft(String(nextBitrate));
-                        }
-                        setSettings((s) => ({
-                          ...s,
-                          resolution: res,
-                          bitrateMbps: customBitrateMode ? s.bitrateMbps : getDefaultBitrateMbps(res),
-                        }));
-                      }}
-                      className={`glow-btn py-2 text-xs font-mono uppercase rounded-md border border-transparent ${
-                        settings.resolution === res
-                          ? 'bg-[#1D2330] text-white'
-                          : 'text-slate-400 hover:text-white'
-                      }`}
-                    >
-                      {res}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* 3. Bitrate */}
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <label className="block text-xs text-slate-400">Bitrate (Mbps)</label>
-                  <span className="text-[11px] font-mono text-sky-300">
-                    {activeBitrateMbps} Mbps{hasExportableClips ? ` · ~${formatBytes(estimatedOutputBytes)}` : ''}
-                  </span>
-                </div>
-                <div className="grid grid-cols-4 gap-1 p-1 bg-[#0B0D11] rounded-lg border border-white/[0.06]">
-                  {BITRATE_PRESETS.map((mbps) => {
-                    const isSelected = !customBitrateMode && activeBitrateMbps === mbps;
-                    return (
-                      <button
-                        key={mbps}
-                        type="button"
-                        onClick={() => {
-                          setCustomBitrateMode(false);
-                          setBitrateDraft(String(mbps));
-                          setSettings((s) => ({ ...s, bitrateMbps: mbps }));
-                        }}
-                        className={`glow-btn py-2 text-xs font-mono rounded-md border border-transparent ${
-                          isSelected
-                            ? 'bg-[#1D2330] text-white'
-                            : 'text-slate-400 hover:text-white'
-                        }`}
+                  {/* Bitrate Control */}
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="block text-[11px] font-medium text-slate-400">
+                        Video Bitrate
+                      </label>
+                      <span className="text-[11px] font-mono font-semibold text-teal-300">
+                        {activeBitrateMbps} Mbps
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-4 gap-1 p-1 bg-[#070A11] rounded-lg border border-white/[0.08]">
+                      {BITRATE_PRESETS.map((mbps) => {
+                        const isSelected = !customBitrateMode && activeBitrateMbps === mbps;
+                        return (
+                          <button
+                            key={mbps}
+                            type="button"
+                            onClick={() => {
+                              setCustomBitrateMode(false);
+                              setBitrateDraft(String(mbps));
+                              setSettings((s) => ({ ...s, bitrateMbps: mbps }));
+                            }}
+                            className={`glow-btn py-1.5 text-[11px] font-mono font-semibold rounded-md border ${
+                              isSelected
+                                ? 'bg-teal-500/20 text-teal-200 border-teal-400/45'
+                                : 'text-slate-400 border-transparent hover:text-white'
+                            }`}
+                          >
+                            {mbps}M
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <label
+                        htmlFor="custom-bitrate-mbps"
+                        className="text-[11px] text-slate-400 shrink-0"
                       >
-                        {mbps} Mbps
+                        Custom Mbps
+                      </label>
+                      <input
+                        id="custom-bitrate-mbps"
+                        type="number"
+                        min={1}
+                        max={80}
+                        step={1}
+                        value={bitrateDraft}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          setBitrateDraft(raw);
+                          setCustomBitrateMode(true);
+                          if (raw.trim() === '') return;
+                          const val = Number(raw);
+                          if (Number.isFinite(val) && val > 0) {
+                            setSettings((s) => ({
+                              ...s,
+                              bitrateMbps: Math.max(1, Math.min(80, Math.round(val))),
+                            }));
+                          }
+                        }}
+                        onBlur={() => {
+                          const parsed = Number(bitrateDraft);
+                          const clamped =
+                            bitrateDraft.trim() !== '' && Number.isFinite(parsed)
+                              ? Math.max(1, Math.min(80, Math.round(parsed)))
+                              : activeBitrateMbps;
+                          setBitrateDraft(String(clamped));
+                          setSettings((s) => ({ ...s, bitrateMbps: clamped }));
+                        }}
+                        className="w-20 px-2.5 py-1 text-xs font-mono text-white bg-[#070A11] border border-white/[0.1] rounded-md focus:outline-none focus:border-teal-400"
+                      />
+                      <span className="text-[10.5px] text-slate-500">1 – 80 Mbps</span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* RIGHT COLUMN: Spec Summary, Pre-Render Cache & Save Destination */}
+                <div className="space-y-3.5 min-w-0">
+                  {/* Output Specification Card */}
+                  <div className="p-3.5 rounded-xl bg-[#070A11] border border-white/[0.08] space-y-2.5">
+                    <div className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                      <Gauge className="w-3.5 h-3.5 text-teal-400" aria-hidden="true" />
+                      <span>Output Summary</span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2 text-xs">
+                      <div className="bg-[#0C101A] border border-white/[0.06] rounded-lg px-2.5 py-2">
+                        <div className="text-[10px] text-slate-500">Format</div>
+                        <div className="font-mono font-semibold text-slate-100 mt-0.5">MP4 · H.264</div>
+                      </div>
+                      <div className="bg-[#0C101A] border border-white/[0.06] rounded-lg px-2.5 py-2">
+                        <div className="text-[10px] text-slate-500">Frames</div>
+                        <div className="font-mono font-semibold text-slate-100 mt-0.5">
+                          {totalFramesEstimate.toLocaleString()}
+                        </div>
+                      </div>
+                      <div className="bg-[#0C101A] border border-white/[0.06] rounded-lg px-2.5 py-2">
+                        <div className="text-[10px] text-slate-500">Duration</div>
+                        <div className="font-mono font-semibold text-slate-100 mt-0.5">
+                          {formatShortTime(totalDuration)}
+                        </div>
+                      </div>
+                      <div className="bg-[#0C101A] border border-white/[0.06] rounded-lg px-2.5 py-2">
+                        <div className="text-[10px] text-slate-500">Est. Size</div>
+                        <div className="font-mono font-semibold text-teal-300 mt-0.5">
+                          {hasExportableClips ? `~${formatBytes(estimatedOutputBytes)}` : '—'}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Turbo Pre-Render Cache Card */}
+                  <div className="p-3.5 rounded-xl bg-[#070A11] border border-white/[0.08] space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-200">
+                        {prerenderStatus?.state === 'rendering' ? (
+                          <Loader2 className="w-3.5 h-3.5 text-sky-400 animate-spin" aria-hidden="true" />
+                        ) : (
+                          <Cpu
+                            className={`w-3.5 h-3.5 ${
+                              prerenderStatus?.state === 'ready' ? 'text-emerald-400' : 'text-sky-400'
+                            }`}
+                            aria-hidden="true"
+                          />
+                        )}
+                        <span>Turbo Pre-Render</span>
+                      </span>
+                      {onManualRender && hasExportableClips && (
+                        <button
+                          type="button"
+                          onClick={onManualRender}
+                          className="glow-btn px-2 py-0.5 rounded-md text-[10.5px] font-medium bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.1] text-sky-300 hover:text-white shrink-0"
+                        >
+                          {prerenderStatus?.state === 'rendering'
+                            ? 'Stop'
+                            : prerenderStatus?.state === 'ready'
+                            ? 'Re-Render'
+                            : 'Pre-Render Now'}
+                        </button>
+                      )}
+                    </div>
+
+                    {prerenderStatus && prerenderStatus.totalItems > 0 && prerenderStatus.state !== 'idle' ? (
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between text-[10.5px]">
+                          <span className="text-slate-400 truncate">
+                            {prerenderStatus.state === 'ready'
+                              ? 'Cached & ready for fast export'
+                              : prerenderStatus.label || 'Pre-rendering...'}
+                          </span>
+                          <span
+                            className={`font-mono font-semibold shrink-0 ${
+                              prerenderStatus.state === 'ready' ? 'text-emerald-300' : 'text-sky-300'
+                            }`}
+                          >
+                            {prerenderStatus.percent}%
+                          </span>
+                        </div>
+                        <div className="h-1.5 bg-[#0C101A] rounded-full overflow-hidden border border-white/[0.06]">
+                          <div
+                            className={`h-full transition-[width] duration-200 ${
+                              prerenderStatus.state === 'ready' ? 'bg-emerald-400' : 'bg-sky-400'
+                            }`}
+                            style={{ width: `${prerenderStatus.percent}%` }}
+                          />
+                        </div>
+                      </div>
+                    ) : (
+                      <p className="text-[11px] text-slate-400">
+                        Pipelined cache speeds up overlays &amp; effects before encoding starts.
+                      </p>
+                    )}
+                  </div>
+
+                  {/* Save Destination Card */}
+                  <div className="p-3.5 rounded-xl bg-[#070A11] border border-white/[0.08] space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <label
+                        htmlFor="export-output-filename"
+                        className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-200"
+                      >
+                        <HardDrive className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
+                        <span>Save Location</span>
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => void handleChooseOutputFolder()}
+                        className="glow-btn flex items-center gap-1 px-2 py-0.5 text-[10.5px] font-medium text-sky-300 hover:text-white bg-sky-500/10 border border-sky-400/25 rounded-md shrink-0"
+                      >
+                        <FolderOutput className="w-3 h-3" aria-hidden="true" />
+                        <span>{saveDestination.folderName ? 'Change' : 'Folder...'}</span>
                       </button>
-                    );
-                  })}
-                </div>
-                <div className="flex items-center gap-2 pt-0.5">
-                  <label
-                    htmlFor="custom-bitrate-mbps"
-                    className="text-[11px] text-slate-400 shrink-0"
-                  >
-                    Custom Mbps:
-                  </label>
-                  <input
-                    id="custom-bitrate-mbps"
-                    type="number"
-                    min={1}
-                    max={80}
-                    step={1}
-                    value={bitrateDraft}
-                    onChange={(e) => {
-                      const raw = e.target.value;
-                      setBitrateDraft(raw);
-                      setCustomBitrateMode(true);
-                      if (raw.trim() === '') return;
-                      const val = Number(raw);
-                      if (Number.isFinite(val) && val > 0) {
-                        setSettings((s) => ({
-                          ...s,
-                          bitrateMbps: Math.max(1, Math.min(80, Math.round(val))),
-                        }));
-                      }
-                    }}
-                    onBlur={() => {
-                      const parsed = Number(bitrateDraft);
-                      const clamped =
-                        bitrateDraft.trim() !== '' && Number.isFinite(parsed)
-                          ? Math.max(1, Math.min(80, Math.round(parsed)))
-                          : activeBitrateMbps;
-                      setBitrateDraft(String(clamped));
-                      setSettings((s) => ({ ...s, bitrateMbps: clamped }));
-                    }}
-                    className="w-24 px-2.5 py-1.5 text-xs font-mono text-white bg-[#0B0D11] border border-white/[0.09] rounded-md focus:outline-none focus:border-sky-400"
-                  />
-                  <span className="text-[11px] text-slate-500">1 – 80 Mbps</span>
+                    </div>
+
+                    <input
+                      id="export-output-filename"
+                      type="text"
+                      value={outputFileName}
+                      onChange={(e) => setOutputFileName(e.target.value)}
+                      onBlur={() => setOutputFileName((prev) => buildSafeMp4FileName(prev))}
+                      placeholder="video_export.mp4"
+                      className="w-full px-2.5 py-1.5 text-xs font-mono text-white bg-[#0C101A] border border-white/[0.1] rounded-md focus:outline-none focus:border-teal-400"
+                    />
+
+                    <div className="flex items-center justify-between gap-2 text-[10.5px] text-slate-400">
+                      <span className="flex items-center gap-1.5 truncate">
+                        <FolderOpen className="w-3 h-3 text-teal-400 shrink-0" aria-hidden="true" />
+                        <span className="truncate">
+                          {saveDestination.mode === 'folder' && saveDestination.folderName
+                            ? saveDestination.folderName
+                            : saveDestination.mode === 'file' && saveDestination.fileHandle
+                            ? saveDestination.fileHandle.name
+                            : 'Browser Downloads (or pick folder)'}
+                        </span>
+                      </span>
+                      {saveDestination.mode !== 'default' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            saveDestinationRef.current = DEFAULT_DESTINATION;
+                            setSaveDestination(DEFAULT_DESTINATION);
+                          }}
+                          className="text-slate-400 hover:text-white underline shrink-0"
+                        >
+                          Reset
+                        </button>
+                      )}
+                    </div>
+
+                    {pickerNotice && (
+                      <p className="text-[10.5px] text-amber-200/90 bg-amber-500/10 border border-amber-400/25 rounded-md px-2.5 py-1.5">
+                        {pickerNotice}
+                      </p>
+                    )}
+                  </div>
                 </div>
               </div>
-
-              {/* 4. Save Location & Output Filename */}
-              <div className="space-y-2 pt-1 border-t border-white/[0.07]">
-                <div className="flex items-center justify-between gap-2">
-                  <label htmlFor="export-output-filename" className="block text-xs text-slate-400">
-                    Save Location &amp; File Name
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => void handleChooseOutputFolder()}
-                    className="glow-btn flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium text-sky-300 hover:text-white bg-sky-500/10 border border-sky-400/25 rounded-md shrink-0"
-                  >
-                    <FolderOutput className="w-3 h-3" />
-                    <span>
-                      {saveDestination.folderName ? 'Change Folder' : 'Choose Folder...'}
-                    </span>
-                  </button>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <input
-                    id="export-output-filename"
-                    type="text"
-                    value={outputFileName}
-                    onChange={(e) => setOutputFileName(e.target.value)}
-                    onBlur={() => setOutputFileName((prev) => buildSafeMp4FileName(prev))}
-                    placeholder="video_export.mp4"
-                    className="flex-1 min-w-0 px-2.5 py-1.5 text-xs font-mono text-white bg-[#0B0D11] border border-white/[0.09] rounded-md focus:outline-none focus:border-sky-400"
-                  />
-                </div>
-
-                <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400">
-                  <span className="flex items-center gap-1.5 truncate">
-                    <FolderOpen className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-                    <span className="truncate">
-                      {saveDestination.mode === 'folder' && saveDestination.folderName
-                        ? `Folder: ${saveDestination.folderName}`
-                        : saveDestination.mode === 'file' && saveDestination.fileHandle
-                        ? `Selected File: ${saveDestination.fileHandle.name}`
-                        : 'Asks folder when exporting (or saves to Downloads)'}
-                    </span>
-                  </span>
-                  {saveDestination.mode !== 'default' && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        saveDestinationRef.current = DEFAULT_DESTINATION;
-                        setSaveDestination(DEFAULT_DESTINATION);
-                      }}
-                      className="text-slate-500 hover:text-slate-200 underline shrink-0"
-                    >
-                      Reset
-                    </button>
-                  )}
-                </div>
-
-                {pickerNotice && (
-                  <p className="text-[11px] text-amber-200/90 bg-amber-500/10 border border-amber-400/25 rounded-md px-2.5 py-1.5">
-                    {pickerNotice}
-                  </p>
-                )}
-              </div>
-            </>
+            </div>
           )}
 
-          {/* Active Direct Export Progress */}
+          {/* LIVE EXPORT DASHBOARD */}
           {isExporting && progress && (
-            <div className="space-y-3.5">
+            <div className="space-y-5 max-w-2xl mx-auto py-2">
               {resumedBanner && (
                 <div className="px-3 py-2 rounded-lg bg-sky-500/12 border border-sky-400/30 text-[11px] text-sky-200">
-                  Resumed export after refresh
+                  Resumed export from saved checkpoint
                 </div>
               )}
 
-              <div className="space-y-2">
-                <div className="flex items-center justify-between text-xs gap-2">
-                  <span className="text-slate-200 font-medium truncate">
-                    {progress.stageLabel ||
-                      (progress.phase === 'preparing'
-                        ? 'Preparing media assets...'
-                        : progress.phase === 'audio'
-                        ? 'Mixing audio tracks...'
-                        : progress.phase === 'muxing'
-                        ? 'Finalizing MP4 file...'
-                        : 'Encoding video directly...')}
-                  </span>
-                  <span className="font-mono text-sky-300 font-semibold shrink-0">
+              <div className="p-4 rounded-xl bg-[#070A11] border border-white/[0.08] space-y-3">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <Loader2 className="w-4 h-4 text-teal-400 animate-spin shrink-0" aria-hidden="true" />
+                    <span className="text-sm font-medium text-slate-100 truncate">
+                      {progress.stageLabel ||
+                        (progress.phase === 'preparing'
+                          ? 'Preparing media assets...'
+                          : progress.phase === 'audio'
+                          ? 'Mixing audio tracks...'
+                          : progress.phase === 'muxing'
+                          ? 'Finalizing MP4 container...'
+                          : 'Encoding video with Turbo H.264...')}
+                    </span>
+                  </div>
+                  <span className="font-mono text-lg font-bold text-teal-300 tabular-nums shrink-0">
                     {progress.percent}%
                   </span>
                 </div>
 
-                <div className="h-2 bg-[#0A0C10] rounded-full overflow-hidden border border-white/[0.07]">
+                <div className="h-2.5 bg-[#0C101A] rounded-full overflow-hidden border border-white/[0.08]">
                   <div
-                    className="h-full bg-teal-400 transition-[width] duration-150"
+                    className="h-full bg-teal-400 transition-[width] duration-150 rounded-full"
                     style={{ width: `${progress.percent}%` }}
                   />
                 </div>
               </div>
 
-              <div className="grid grid-cols-3 gap-2">
-                <div className="bg-[#0B0D11] border border-white/[0.07] rounded-lg px-2.5 py-2">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                <div className="bg-[#070A11] border border-white/[0.08] rounded-xl px-3 py-2.5">
                   <div className="text-[10px] uppercase tracking-wider text-slate-500">Speed</div>
-                  <div className="text-xs font-mono font-semibold text-emerald-300 mt-0.5">
+                  <div className="text-sm font-mono font-semibold text-emerald-300 mt-1">
                     {progress.fpsSpeed > 0
                       ? `${Math.round(progress.fpsSpeed)} fps`
                       : progress.uploadMbps && progress.uploadMbps > 0
                       ? `${progress.uploadMbps.toFixed(1)} MB/s`
-                      : 'Starting...'}
+                      : 'Starting'}
                   </div>
-                  <div className="text-[10px] font-mono text-slate-400 mt-0.5">
+                  <div className="text-[10.5px] font-mono text-slate-400 mt-0.5">
                     {progress.realtimeFactor > 0
                       ? `${progress.realtimeFactor.toFixed(1)}x realtime`
                       : progress.phase === 'preparing'
@@ -1088,76 +1324,73 @@ export function ExportModal({
                   </div>
                 </div>
 
-                <div className="bg-[#0B0D11] border border-white/[0.07] rounded-lg px-2.5 py-2">
+                <div className="bg-[#070A11] border border-white/[0.08] rounded-xl px-3 py-2.5">
                   <div className="text-[10px] uppercase tracking-wider text-slate-500">Frames</div>
-                  <div className="text-xs font-mono font-semibold text-white mt-0.5">
-                    {progress.currentFrame}
+                  <div className="text-sm font-mono font-semibold text-white mt-1">
+                    {progress.currentFrame.toLocaleString()}
                   </div>
-                  <div className="text-[10px] font-mono text-slate-400 mt-0.5">
-                    of {progress.totalFrames}
+                  <div className="text-[10.5px] font-mono text-slate-400 mt-0.5">
+                    of {progress.totalFrames.toLocaleString()}
                   </div>
                 </div>
 
-                <div className="bg-[#0B0D11] border border-white/[0.07] rounded-lg px-2.5 py-2">
-                  <div className="text-[10px] uppercase tracking-wider text-slate-500">Time</div>
-                  <div className="text-xs font-mono font-semibold text-sky-200 mt-0.5">
+                <div className="bg-[#070A11] border border-white/[0.08] rounded-xl px-3 py-2.5">
+                  <div className="text-[10px] uppercase tracking-wider text-slate-500">Elapsed</div>
+                  <div className="text-sm font-mono font-semibold text-sky-200 mt-1">
                     {(Math.max(liveElapsedMs, progress.elapsedMs) / 1000).toFixed(1)}s
                   </div>
-                  <div className="text-[10px] font-mono text-slate-400 mt-0.5">
+                  <div className="text-[10.5px] font-mono text-slate-400 mt-0.5">
                     {progress.etaSeconds && progress.etaSeconds > 0
                       ? `~${formatShortTime(progress.etaSeconds)} left`
-                      : 'Elapsed'}
+                      : 'Estimating'}
+                  </div>
+                </div>
+
+                <div className="bg-[#070A11] border border-white/[0.08] rounded-xl px-3 py-2.5">
+                  <div className="text-[10px] uppercase tracking-wider text-slate-500">Output</div>
+                  <div className="text-sm font-mono font-semibold text-slate-100 mt-1">
+                    {progress.outputBytes && progress.outputBytes > 0
+                      ? formatBytes(progress.outputBytes)
+                      : 'Pending'}
+                  </div>
+                  <div className="text-[10.5px] font-mono text-slate-400 mt-0.5">
+                    {progress.bitrateKbps && progress.bitrateKbps > 0
+                      ? `${(progress.bitrateKbps / 1000).toFixed(1)} Mbps`
+                      : `${activeBitrateMbps}M target`}
                   </div>
                 </div>
               </div>
-
-              {(Boolean(progress.outputBytes && progress.outputBytes > 0) ||
-                Boolean(progress.bitrateKbps && progress.bitrateKbps > 0)) && (
-                <div className="flex items-center justify-between text-[11px] font-mono text-slate-400 px-0.5">
-                  <span>
-                    {progress.bitrateKbps && progress.bitrateKbps > 0
-                      ? `Live Bitrate: ${(progress.bitrateKbps / 1000).toFixed(1)} Mbps`
-                      : 'Live Output'}
-                  </span>
-                  <span>
-                    {progress.outputBytes && progress.outputBytes > 0
-                      ? formatBytes(progress.outputBytes)
-                      : ''}
-                  </span>
-                </div>
-              )}
             </div>
           )}
 
-          {/* Completed Export Output */}
+          {/* COMPLETED EXPORT RESULT */}
           {result && (
             <div className="space-y-4">
-              <div className="flex items-center justify-between gap-2 text-emerald-400 text-sm font-medium">
-                <div className="flex items-center gap-2 min-w-0">
-                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <div className="p-3.5 rounded-xl bg-emerald-500/12 border border-emerald-400/35 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-emerald-300 text-sm font-semibold min-w-0">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
                   <span className="truncate">
-                    Exported in {(result.renderTimeMs / 1000).toFixed(2)}s (
-                    {result.realtimeFactor.toFixed(1)}x realtime)
+                    Exported in {(result.renderTimeMs / 1000).toFixed(2)}s ({result.realtimeFactor.toFixed(1)}x realtime)
                   </span>
                 </div>
-                <span className="text-[11px] font-mono text-sky-300 bg-sky-500/15 border border-sky-400/30 px-2 py-0.5 rounded max-w-[180px] truncate shrink-0">
+                <span className="text-[11px] font-mono text-sky-200 bg-[#070A11] border border-sky-400/30 px-2.5 py-0.5 rounded-md max-w-[240px] truncate shrink-0">
                   {savedTargetLabel}
                 </span>
               </div>
 
-              <div className="w-full rounded-lg overflow-hidden bg-black border border-white/[0.1]">
+              <div className="w-full rounded-xl overflow-hidden bg-black border border-white/[0.12] shadow-xl">
                 <video
                   src={result.url}
                   controls
                   playsInline
-                  className="w-full max-h-56 mx-auto"
+                  className="w-full max-h-72 mx-auto"
                 />
               </div>
 
-              <div className="flex items-center justify-between text-xs text-slate-400 font-mono">
-                <span>{result.codecLabel}</span>
-                <span>
-                  {result.frameCount} frames · {formatBytes(result.fileSizeBytes)}
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300 font-mono bg-[#070A11] border border-white/[0.08] rounded-xl px-3.5 py-2.5">
+                <span className="truncate">{result.codecLabel}</span>
+                <span className="shrink-0">
+                  {result.frameCount.toLocaleString()} frames · {formatBytes(result.fileSizeBytes)}
                 </span>
               </div>
             </div>
@@ -1165,74 +1398,84 @@ export function ExportModal({
         </div>
 
         {/* Footer Actions */}
-        <div className="px-4 sm:px-5 py-3.5 sm:py-4 border-t border-white/[0.08] bg-[#10131A] flex flex-wrap items-center justify-end gap-2 sm:gap-3 shrink-0">
-          {!isExporting && !result && (
-            <>
-              <button
-                type="button"
-                onClick={handleClose}
-                className="glow-btn px-4 py-2 text-xs font-medium text-slate-300 hover:text-white rounded-lg border border-transparent"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={!hasExportableClips}
-                onClick={() => void handleExportButtonClick()}
-                className={`glow-btn-prism flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white rounded-lg ${
-                  !hasExportableClips ? 'opacity-45 cursor-not-allowed pointer-events-none' : ''
-                }`}
-              >
-                <Film className="w-3.5 h-3.5" />
-                <span>Export Video</span>
-              </button>
-            </>
-          )}
+        <div className="px-4 sm:px-6 py-3.5 bg-[#070A11] border-t border-white/[0.08] flex flex-wrap items-center justify-between gap-2 sm:gap-3 shrink-0">
+          <span className="hidden sm:inline text-[11px] font-mono text-slate-500">
+            {!isExporting && !result
+              ? `Output: ${buildSafeMp4FileName(outputFileName)}`
+              : isExporting
+              ? 'Keep tab open for live progress & auto-save'
+              : result?.fileName ?? ''}
+          </span>
 
-          {isExporting && (
-            <button
-              type="button"
-              onClick={handleCancel}
-              className="glow-btn px-4 py-2 text-xs font-medium text-rose-300 hover:text-white bg-rose-500/15 border border-rose-500/30 rounded-lg"
-            >
-              Cancel Export
-            </button>
-          )}
+          <div className="flex flex-wrap items-center justify-end gap-2 ml-auto">
+            {!isExporting && !result && (
+              <>
+                <button
+                  type="button"
+                  onClick={handleClose}
+                  className="glow-btn px-4 py-2 text-xs font-medium text-slate-300 hover:text-white bg-white/[0.04] rounded-lg border border-white/[0.08]"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={!hasExportableClips}
+                  onClick={() => void handleExportButtonClick()}
+                  className={`glow-btn-prism flex items-center gap-2 px-5 py-2 text-xs font-semibold text-white rounded-lg ${
+                    !hasExportableClips ? 'opacity-45 cursor-not-allowed pointer-events-none' : ''
+                  }`}
+                >
+                  <Film className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Start Fast Export</span>
+                </button>
+              </>
+            )}
 
-          {result && (
-            <>
+            {isExporting && (
               <button
                 type="button"
-                onClick={() => {
-                  if (result.url) URL.revokeObjectURL(result.url);
-                  setResult(null);
-                  setProgress(null);
-                }}
-                className="glow-btn px-3 py-2 text-xs font-medium text-slate-300 hover:text-white rounded-lg border border-transparent"
+                onClick={handleCancel}
+                className="glow-btn px-4 py-2 text-xs font-medium text-rose-300 hover:text-white bg-rose-500/15 border border-rose-500/35 rounded-lg"
               >
-                Export Again
+                Pause / Cancel Export
               </button>
-              <button
-                type="button"
-                onClick={() => void handleSaveResultToFolder()}
-                className="glow-btn flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-sky-300 hover:text-white bg-sky-500/10 border border-sky-400/25 rounded-lg"
-              >
-                <FolderOutput className="w-3.5 h-3.5" />
-                <span>Save to Folder...</span>
-              </button>
-              <a
-                href={result.url}
-                download={result.fileName}
-                className="glow-btn-prism flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white rounded-lg"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>Download {result.fileName.endsWith('.mp4') ? 'MP4' : 'WebM'}</span>
-              </a>
-            </>
-          )}
+            )}
+
+            {result && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (result.url) URL.revokeObjectURL(result.url);
+                    setResult(null);
+                    setProgress(null);
+                  }}
+                  className="glow-btn flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-300 hover:text-white bg-white/[0.04] border border-white/[0.08] rounded-lg"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Export Again</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleSaveResultToFolder()}
+                  className="glow-btn flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-sky-300 hover:text-white bg-sky-500/10 border border-sky-400/25 rounded-lg"
+                >
+                  <FolderOutput className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Save to Folder...</span>
+                </button>
+                <a
+                  href={result.url}
+                  download={result.fileName}
+                  className="glow-btn-prism flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white rounded-lg"
+                >
+                  <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Download {result.fileName.endsWith('.mp4') ? 'MP4' : 'WebM'}</span>
+                </a>
+              </>
+            )}
+          </div>
         </div>
       </div>
     </div>
   );
 }
-

@@ -2296,7 +2296,7 @@ export async function renderProjectVideo(params: {
         const url = URL.createObjectURL(blob);
         const renderTimeMs = performance.now() - startTimeMs;
         const averageFps = (totalFrames / Math.max(1, renderTimeMs)) * 1000;
-        const cleanName = (projectName || 'hbl-videolab-export')
+        const cleanName = (projectName || 'hbl-videdit-export')
           .toLowerCase()
           .replace(/[^a-z0-9-_]+/g, '-')
           .replace(/^-|-$/g, '');
@@ -2320,7 +2320,7 @@ export async function renderProjectVideo(params: {
         return {
           blob,
           url,
-          fileName: `${cleanName || 'hbl-videolab-export'}.${attempt.attemptContainer}`,
+          fileName: `${cleanName || 'hbl-videdit-export'}.${attempt.attemptContainer}`,
           mimeType,
           fileSizeBytes: blob.size,
           renderTimeMs,
@@ -2656,7 +2656,7 @@ async function renderWithMediaRecorderFallback(params: {
     const url = URL.createObjectURL(blob);
     const renderTimeMs = performance.now() - startTimeMs;
     const avgFps = (frame / Math.max(1, renderTimeMs)) * 1000;
-    const cleanName = (projectName || 'hbl-videolab-export')
+    const cleanName = (projectName || 'hbl-videdit-export')
       .toLowerCase()
       .replace(/[^a-z0-9-_]+/g, '-')
       .replace(/^-|-$/g, '');
@@ -2664,7 +2664,7 @@ async function renderWithMediaRecorderFallback(params: {
     return {
       blob,
       url,
-      fileName: `${cleanName || 'hbl-videolab-export'}.webm`,
+      fileName: `${cleanName || 'hbl-videdit-export'}.webm`,
       mimeType: 'video/webm',
       fileSizeBytes: blob.size,
       renderTimeMs,

@@ -1,14 +1,14 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
+  Grid3X3,
   Maximize2,
   Minimize2,
   Monitor,
   Pause,
   Play,
   SkipBack,
-  Volume1,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -114,6 +114,7 @@ export function PreviewCanvas({
   }
   const [stageSize, setStageSize] = useState({ width: 640, height: 360 });
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [showGuides, setShowGuides] = useState(false);
   const [internalPreviewScale, setInternalPreviewScale] = useState<'auto' | 'half'>('auto');
   const previewScale = controlledPreviewScale ?? internalPreviewScale;
   const handleToggleScale = () => {
@@ -685,47 +686,109 @@ export function PreviewCanvas({
   };
 
   const sliderTime = isPlaying && subscribePlaybackTime ? latestTimeRef.current : currentTime;
+  const isAudioMuted = isMuted || previewVolume === 0;
 
   return (
     <section
       ref={sectionRef}
       className={
         isFullscreen
-          ? '@container fixed inset-0 z-50 w-screen h-[100dvh] bg-[#05070B] flex flex-col'
-          : '@container flex-1 min-w-0 min-h-0 bg-[#07090F] flex flex-col h-full'
+          ? '@container fixed inset-0 z-50 w-screen h-[100dvh] bg-[#05070C] flex flex-col'
+          : '@container flex-1 min-w-0 min-h-0 bg-[#06090F] flex flex-col h-full'
       }
     >
-      {/* Player Header Strip */}
-      <div className="h-8 shrink-0 px-3 bg-[#12151C] border-b border-white/[0.06] flex items-center justify-between">
-        <span className="text-[11px] font-medium text-slate-300 tracking-wide">Player</span>
-        <span className="text-[11px] font-mono text-slate-500 tabular-nums">
-          {aspectRatio} · {fps}fps
-        </span>
+      {/* Top Monitor Header Bar — compact single strip, nothing overlaps the video */}
+      <div className="h-8 shrink-0 px-2.5 bg-[#0C101A] border-b border-white/[0.08] flex items-center justify-between gap-2 min-w-0">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <span className="w-4.5 h-4.5 rounded bg-teal-500/15 border border-teal-400/35 text-teal-300 flex items-center justify-center shrink-0">
+            <Monitor className="w-2.5 h-2.5" aria-hidden="true" />
+          </span>
+          <span className="text-[11px] font-semibold text-slate-100 tracking-wide whitespace-nowrap">
+            Program Monitor
+          </span>
+          <span className="hidden @[440px]:inline-flex items-center px-1.5 py-0.5 rounded bg-[#070A11] border border-white/[0.08] text-[9.5px] font-mono text-slate-400 tabular-nums whitespace-nowrap shrink-0">
+            {aspectRatio} · {fps}fps
+          </span>
+          <span className="hidden @[620px]:inline-flex items-center px-1.5 py-0.5 rounded bg-[#070A11] border border-white/[0.06] text-[9.5px] font-mono text-slate-500 tabular-nums whitespace-nowrap shrink-0">
+            {dims.width}×{dims.height}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-1 shrink-0">
+          {/* Safe Area & Rule-of-Thirds Grid Overlay Toggle */}
+          <button
+            type="button"
+            onClick={() => setShowGuides((prev) => !prev)}
+            aria-pressed={showGuides}
+            title={showGuides ? 'Hide safe guides & grid' : 'Show safe guides & grid'}
+            aria-label={showGuides ? 'Hide safe guides & grid' : 'Show safe guides & grid'}
+            className={`glow-btn h-5.5 px-1.5 rounded border text-[10px] font-medium flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors ${
+              showGuides
+                ? 'bg-sky-500/18 text-sky-300 border-sky-400/45'
+                : 'bg-white/[0.04] text-slate-400 border-white/[0.08] hover:text-slate-100 hover:border-white/[0.18]'
+            }`}
+          >
+            <Grid3X3 className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+            <span className="hidden @[560px]:inline">Guides</span>
+          </button>
+
+          {/* Preview Quality Toggle */}
+          <button
+            type="button"
+            onClick={handleToggleScale}
+            aria-pressed={previewScale === 'auto'}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              onOpenProperties({
+                kind: 'tool',
+                toolId: 'preview-quality',
+                title: 'Preview Render Resolution',
+                description:
+                  'Switch between HD Preview and 1/2 Res for faster scrubbing with heavy effects.',
+              });
+            }}
+            className={`glow-btn h-5.5 px-1.5 rounded text-[10px] font-medium border flex items-center gap-1 whitespace-nowrap shrink-0 ${
+              previewScale === 'half'
+                ? 'text-amber-300 bg-amber-500/14 border-amber-400/35'
+                : 'text-teal-300 bg-teal-500/14 border-teal-400/35'
+            }`}
+            title="Toggle preview render resolution (HD Preview / 1/2 Res)"
+          >
+            <span>{previewScale === 'half' ? '1/2 Res' : 'HD'}</span>
+          </button>
+
+          {/* Fullscreen Toggle */}
+          <button
+            type="button"
+            onClick={() => void handleToggleFullscreen()}
+            title={isFullscreen ? 'Exit Fullscreen (Esc)' : 'Fullscreen Preview'}
+            aria-label={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen Preview'}
+            className={`glow-btn h-5.5 px-1.5 rounded border flex items-center gap-1 whitespace-nowrap shrink-0 ${
+              isFullscreen
+                ? 'bg-teal-500/18 text-teal-200 border-teal-400/45'
+                : 'bg-white/[0.04] text-slate-300 border-white/[0.08] hover:text-white hover:border-white/[0.2]'
+            }`}
+          >
+            {isFullscreen ? (
+              <>
+                <Minimize2 className="w-2.5 h-2.5 text-teal-300 shrink-0" aria-hidden="true" />
+                <span className="text-[10px] font-medium">Exit</span>
+              </>
+            ) : (
+              <Maximize2 className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+            )}
+          </button>
+        </div>
       </div>
 
-      {/* Viewport Canvas Stage */}
+      {/* Unobstructed Viewport Canvas Stage */}
       <div
         ref={containerRef}
-        className="flex-1 min-h-0 min-w-0 flex items-center justify-center relative overflow-hidden p-2 @[420px]:p-3 studio-stage-aura"
+        className="flex-1 min-h-0 min-w-0 flex items-center justify-center relative overflow-hidden p-2.5 @[420px]:p-3.5 bg-[#05070C] studio-stage-aura"
       >
-        <button
-          type="button"
-          onClick={() => void handleToggleFullscreen()}
-          title={isFullscreen ? 'Exit Fullscreen (Esc)' : 'Fullscreen Preview'}
-          aria-label={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen Preview'}
-          className="glow-btn absolute top-2.5 right-2.5 z-20 h-7 px-2 rounded-md bg-[#12151C]/90 hover:bg-[#1B202B] backdrop-blur-sm border border-white/[0.1] text-slate-300 hover:text-white flex items-center gap-1.5"
-        >
-          {isFullscreen ? (
-            <>
-              <Minimize2 className="w-3.5 h-3.5 text-teal-400 shrink-0" />
-              <span className="text-[11px] font-medium">Exit Fullscreen</span>
-            </>
-          ) : (
-            <Maximize2 className="w-3.5 h-3.5 text-slate-300 shrink-0" />
-          )}
-        </button>
         <div
-          className="relative rounded-md overflow-hidden border border-white/[0.1] bg-black shadow-[0_20px_50px_-14px_rgba(0,0,0,0.85)] max-w-full max-h-full"
+          className="relative rounded-md overflow-hidden border border-white/[0.12] bg-black shadow-[0_24px_56px_-18px_rgba(0,0,0,0.92)] max-w-full max-h-full"
           style={{
             width: stageSize.width,
             height: stageSize.height,
@@ -798,23 +861,45 @@ export function PreviewCanvas({
             data-framecut-preview="true"
             className="w-full h-full block touch-none outline-none"
           />
+
+          {/* Optional Safe Guides & Rule-of-Thirds Overlay */}
+          {showGuides && (
+            <div aria-hidden="true" className="pointer-events-none absolute inset-0">
+              {/* Rule-of-thirds lines */}
+              <div className="absolute inset-y-0 left-1/3 w-px bg-sky-300/30" />
+              <div className="absolute inset-y-0 left-2/3 w-px bg-sky-300/30" />
+              <div className="absolute inset-x-0 top-1/3 h-px bg-sky-300/30" />
+              <div className="absolute inset-x-0 top-2/3 h-px bg-sky-300/30" />
+              {/* Action-safe frame (90%) */}
+              <div className="absolute inset-[5%] border border-white/25 border-dashed rounded-[2px]" />
+              {/* Title-safe frame (80%) */}
+              <div className="absolute inset-[10%] border border-teal-300/35 rounded-[2px]" />
+              {/* Center crosshair */}
+              <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-5 h-px bg-teal-300/60" />
+              <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 h-5 w-px bg-teal-300/60" />
+            </div>
+          )}
+
           {clips.length === 0 && (
-            <div className="absolute inset-0 flex flex-col items-center justify-center text-center px-6 pointer-events-none">
-              <p className="text-sm font-medium text-slate-300">
-                Timeline is empty
+            <div className="absolute inset-0 flex flex-col items-center justify-center text-center px-6 pointer-events-none bg-[#05070C]/70">
+              <div className="w-10 h-10 rounded-xl bg-white/[0.04] border border-white/[0.1] flex items-center justify-center mb-3">
+                <Monitor className="w-5 h-5 text-slate-400" aria-hidden="true" />
+              </div>
+              <p className="text-sm font-medium text-slate-200">
+                No media on the timeline
               </p>
-              <p className="text-xs text-slate-500 mt-1">
-                Import video, image, or audio from the Media panel or add a Title overlay
+              <p className="text-xs text-slate-500 mt-1 max-w-xs">
+                Import video, image, or audio from the Media panel or drop a Title overlay to preview
               </p>
             </div>
           )}
         </div>
       </div>
 
-      {/* Unified Single-Line Preview Controls: Play/Transport, Seek Slider & Audio Slider */}
-      <div className="h-10 shrink-0 studio-panel border-t border-white/[0.08] px-2 @[480px]:px-3 flex items-center flex-nowrap gap-1.5 @[520px]:gap-2 min-w-0">
-        {/* Playback Transport Controls */}
-        <div className="flex items-center gap-0.5 @[480px]:gap-1 shrink-0">
+      {/* Compact Single-Line Preview Transport Bar — Small Buttons + Slider in One Row */}
+      <div className="h-9 shrink-0 bg-[#0C101A] border-t border-white/[0.08] px-2 flex items-center flex-nowrap gap-1.5 min-w-0">
+        {/* Small Playback Transport Buttons */}
+        <div className="flex items-center gap-0.5 shrink-0 bg-[#070A11] border border-white/[0.08] rounded-md p-0.5">
           <button
             type="button"
             onClick={() => onSeek(0)}
@@ -829,10 +914,11 @@ export function PreviewCanvas({
                 shortcut: 'Home / Space',
               });
             }}
-            className="glow-btn w-6 h-6 @[520px]:w-7 @[520px]:h-7 rounded-md text-slate-400 hover:text-white border border-transparent flex items-center justify-center"
+            className="glow-btn w-5.5 h-5.5 rounded text-slate-400 hover:text-white border border-transparent flex items-center justify-center"
             title="Jump to start (Home)"
+            aria-label="Jump to start"
           >
-            <SkipBack className="w-3.5 h-3.5" />
+            <SkipBack className="w-3 h-3" aria-hidden="true" />
           </button>
           <button
             type="button"
@@ -848,10 +934,11 @@ export function PreviewCanvas({
                 shortcut: 'Left Arrow',
               });
             }}
-            className="hidden @[460px]:flex glow-btn w-6 h-6 @[520px]:w-7 @[520px]:h-7 rounded-md text-slate-400 hover:text-white border border-transparent items-center justify-center"
+            className="glow-btn w-5.5 h-5.5 rounded text-slate-400 hover:text-white border border-transparent flex items-center justify-center"
             title="Previous frame (Left Arrow)"
+            aria-label="Previous frame"
           >
-            <ChevronLeft className="w-3.5 h-3.5" />
+            <ChevronLeft className="w-3 h-3" aria-hidden="true" />
           </button>
           <button
             type="button"
@@ -867,10 +954,15 @@ export function PreviewCanvas({
                 shortcut: 'Space',
               });
             }}
-            className="glow-btn-prism w-7 h-6 @[480px]:w-8 @[480px]:h-7 rounded-md text-white flex items-center justify-center"
+            className="glow-btn-prism w-6.5 h-5.5 rounded text-white flex items-center justify-center"
             title="Play / Pause (Space)"
+            aria-label={isPlaying ? 'Pause playback' : 'Start playback'}
           >
-            {isPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5 ml-0.5" />}
+            {isPlaying ? (
+              <Pause className="w-3 h-3" aria-hidden="true" />
+            ) : (
+              <Play className="w-3 h-3 ml-0.5" aria-hidden="true" />
+            )}
           </button>
           <button
             type="button"
@@ -886,24 +978,25 @@ export function PreviewCanvas({
                 shortcut: 'Right Arrow',
               });
             }}
-            className="hidden @[460px]:flex glow-btn w-6 h-6 @[520px]:w-7 @[520px]:h-7 rounded-md text-slate-400 hover:text-white border border-transparent items-center justify-center"
+            className="glow-btn w-5.5 h-5.5 rounded text-slate-400 hover:text-white border border-transparent flex items-center justify-center"
             title="Next frame (Right Arrow)"
+            aria-label="Next frame"
           >
-            <ChevronRight className="w-3.5 h-3.5" />
+            <ChevronRight className="w-3 h-3" aria-hidden="true" />
           </button>
         </div>
 
         {/* Current Timecode */}
         <span
           ref={timecodePrimaryRef}
-          className="font-mono text-[10.5px] tabular-nums text-teal-400 shrink-0 min-w-[54px] @[520px]:min-w-[62px]"
+          className="font-mono text-[10px] font-medium tabular-nums text-teal-300 bg-[#070A11] border border-white/[0.08] rounded px-1.5 py-0.5 shrink-0 min-w-[60px] text-center"
         >
           {formatTimecode(sliderTime, fps)}
         </span>
 
-        {/* Preview Seek Slider */}
-        <div className="relative flex-1 min-w-[64px] flex items-center h-5 group">
-          <div className="pointer-events-none absolute inset-x-0 h-1 rounded-full bg-white/[0.08] overflow-hidden">
+        {/* Inline Seek Slider */}
+        <div className="relative flex-1 min-w-[54px] flex items-center h-5 group">
+          <div className="pointer-events-none absolute inset-x-0 h-1 rounded-full bg-[#070A11] border border-white/[0.08] overflow-hidden">
             <div
               ref={progressFillRef}
               className="h-full rounded-full bg-teal-400"
@@ -928,13 +1021,17 @@ export function PreviewCanvas({
         </div>
 
         {/* Total Duration */}
-        <span className="hidden @[500px]:inline font-mono text-[10px] @[520px]:text-[10.5px] tabular-nums text-slate-400 shrink-0">
+        <span className="hidden @[480px]:inline font-mono text-[10px] tabular-nums text-slate-400 bg-[#070A11] border border-white/[0.06] rounded px-1.5 py-0.5 shrink-0 min-w-[58px] text-center">
           {formatTimecode(totalDuration, fps)}
         </span>
 
-        {/* Audio Volume Slider + Mute */}
+        {/* Compact Master Mute & Volume Slider */}
         <div
-          className="flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-white/[0.03] border border-white/[0.08] shrink-0"
+          className={`flex items-center gap-1 h-6.5 px-1 rounded-md border transition-colors shrink-0 ${
+            isAudioMuted
+              ? 'bg-rose-950/35 border-rose-500/45'
+              : 'bg-[#070A11] border-white/[0.08]'
+          }`}
           onContextMenu={(e) => {
             e.preventDefault();
             e.stopPropagation();
@@ -949,21 +1046,29 @@ export function PreviewCanvas({
           <button
             type="button"
             onClick={onToggleMute}
-            aria-pressed={isMuted}
-            className={`glow-btn w-6 h-6 rounded border flex items-center justify-center ${
-              isMuted || previewVolume === 0
-                ? 'text-rose-300 bg-rose-500/12 border-rose-400/30'
-                : 'text-slate-200 bg-white/[0.04] border-white/[0.08] hover:text-white'
+            aria-pressed={isAudioMuted}
+            className={`relative w-5.5 h-4.5 rounded border flex items-center justify-center shrink-0 overflow-hidden transition-colors ${
+              isAudioMuted
+                ? 'bg-rose-500/25 text-rose-400 border-rose-400/80 shadow-[0_0_6px_rgba(244,63,94,0.3)] hover:bg-rose-500/35'
+                : 'bg-emerald-500/15 text-emerald-300 border-emerald-400/45 hover:bg-emerald-500/25 hover:text-emerald-200'
             }`}
-            title={isMuted ? 'Unmute preview audio' : 'Mute preview audio'}
-            aria-label={isMuted ? 'Unmute preview audio' : 'Mute preview audio'}
+            title={isAudioMuted ? 'Unmute preview audio' : 'Mute preview audio'}
+            aria-label={isAudioMuted ? 'Unmute preview audio' : 'Mute preview audio'}
           >
-            {isMuted || previewVolume === 0 ? (
-              <VolumeX className="w-3.5 h-3.5 text-rose-400 shrink-0" />
-            ) : previewVolume <= 50 ? (
-              <Volume1 className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+            {isAudioMuted ? (
+              <>
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-x-0 top-0 h-[1.5px] bg-rose-400"
+                />
+                <VolumeX className="w-2.5 h-2.5 text-rose-400" aria-hidden="true" />
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute w-3.5 h-[1.5px] bg-rose-400 -rotate-45 rounded-full"
+                />
+              </>
             ) : (
-              <Volume2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              <Volume2 className="w-2.5 h-2.5" aria-hidden="true" />
             )}
           </button>
 
@@ -973,44 +1078,19 @@ export function PreviewCanvas({
             max={100}
             value={isMuted ? 0 : previewVolume}
             onChange={(e) => onChangePreviewVolume?.(Number(e.target.value))}
-            className="w-12 @[440px]:w-16 @[640px]:w-20 studio-slider cursor-pointer"
+            className="w-12 @[520px]:w-16 @[680px]:w-20 studio-slider cursor-pointer"
             aria-label="Preview audio volume"
             title={`Preview audio volume: ${isMuted ? 0 : previewVolume}%`}
           />
-          <span className="hidden @[760px]:inline font-mono text-[10px] text-slate-400 w-7 text-right">
-            {isMuted ? 0 : previewVolume}%
+
+          <span
+            className={`hidden @[580px]:inline font-mono text-[9.5px] font-semibold tabular-nums w-8 text-right shrink-0 ${
+              isAudioMuted ? 'text-rose-400' : 'text-slate-300'
+            }`}
+          >
+            {isAudioMuted ? 'MUTE' : `${previewVolume}%`}
           </span>
         </div>
-
-        {/* Preview Quality Toggle */}
-        <button
-          type="button"
-          onClick={handleToggleScale}
-          aria-pressed={previewScale === 'auto'}
-          onContextMenu={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            onOpenProperties({
-              kind: 'tool',
-              toolId: 'preview-quality',
-              title: 'Preview Render Resolution',
-              description:
-                'Switch between HD Preview and 1/2 Res for faster scrubbing with heavy effects.',
-            });
-          }}
-          className={`glow-btn h-6 @[520px]:h-7 px-1.5 @[520px]:px-2 rounded-md text-[10.5px] font-medium border flex items-center gap-1 whitespace-nowrap shrink-0 ${
-            previewScale === 'half'
-              ? 'text-amber-300 bg-amber-500/12 border-amber-400/30'
-              : 'text-teal-300 bg-teal-500/12 border-teal-400/30'
-          }`}
-          title="Toggle preview render resolution (HD Preview / 1/2 Res)"
-        >
-          <Monitor className="w-3 h-3 shrink-0" />
-          <span className="@[620px]:hidden">{previewScale === 'half' ? '1/2' : 'HD'}</span>
-          <span className="hidden @[620px]:inline">
-            {previewScale === 'half' ? '1/2 Res' : 'HD'}
-          </span>
-        </button>
       </div>
     </section>
   );

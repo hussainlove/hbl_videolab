@@ -177,6 +177,7 @@ interface MediaBinProps {
   isImporting: boolean;
   defaultImageDuration?: number;
   onChangeDefaultImageDuration?: (sec: number) => void;
+  onDeleteAsset?: (assetId: string) => void;
   width?: number;
 }
 
@@ -231,6 +232,99 @@ function SectionSearchBar({
           <X className="w-3 h-3" />
         </button>
       )}
+    </div>
+  );
+}
+
+function BinViewControls({
+  viewMode,
+  onChangeViewMode,
+  tileSize,
+  onChangeTileSize,
+  minSize = 68,
+  maxSize = 240,
+}: {
+  viewMode: MediaViewMode;
+  onChangeViewMode: (mode: MediaViewMode) => void;
+  tileSize: number;
+  onChangeTileSize: (size: number) => void;
+  minSize?: number;
+  maxSize?: number;
+}) {
+  const pct = Math.round(((tileSize - minSize) / (maxSize - minSize)) * 100);
+  return (
+    <div className="flex items-center justify-between gap-2 pt-0.5">
+      <div
+        role="group"
+        aria-label="View mode"
+        className="flex items-center gap-0.5 p-0.5 rounded-md bg-[#0A0C10] border border-white/[0.08] shrink-0"
+      >
+        <button
+          type="button"
+          onClick={() => onChangeViewMode('list')}
+          aria-pressed={viewMode === 'list'}
+          title="List view"
+          aria-label="List view"
+          className={`glow-btn w-6 h-6 rounded border border-transparent flex items-center justify-center ${
+            viewMode === 'list'
+              ? 'bg-teal-500/20 text-teal-300'
+              : 'text-slate-400 hover:text-white'
+          }`}
+        >
+          <List className="w-3.5 h-3.5" />
+        </button>
+        <button
+          type="button"
+          onClick={() => onChangeViewMode('grid')}
+          aria-pressed={viewMode === 'grid'}
+          title="Grid view"
+          aria-label="Grid view"
+          className={`glow-btn w-6 h-6 rounded border border-transparent flex items-center justify-center ${
+            viewMode === 'grid'
+              ? 'bg-teal-500/20 text-teal-300'
+              : 'text-slate-400 hover:text-white'
+          }`}
+        >
+          <LayoutGrid className="w-3.5 h-3.5" />
+        </button>
+      </div>
+
+      <div
+        className="flex items-center gap-1.5 flex-1 min-w-0 max-w-[165px]"
+        title={`Tile / file size: ${tileSize}px (${pct}%)`}
+      >
+        <button
+          type="button"
+          onClick={() => onChangeTileSize(clamp(tileSize - 16, minSize, maxSize))}
+          className="text-slate-500 hover:text-teal-300 transition-colors shrink-0 p-0.5"
+          title="Smaller items"
+          aria-label="Decrease item size"
+        >
+          <Square className="w-2.5 h-2.5" />
+        </button>
+        <input
+          type="range"
+          min={minSize}
+          max={maxSize}
+          step={4}
+          value={tileSize}
+          onChange={(e) => onChangeTileSize(Number(e.target.value))}
+          aria-label="Item size"
+          className="w-full h-1 bg-white/[0.12] rounded-full appearance-none cursor-pointer accent-teal-400"
+        />
+        <button
+          type="button"
+          onClick={() => onChangeTileSize(clamp(tileSize + 16, minSize, maxSize))}
+          className="text-slate-400 hover:text-teal-300 transition-colors shrink-0 p-0.5"
+          title="Larger items"
+          aria-label="Increase item size"
+        >
+          <Square className="w-3.5 h-3.5" />
+        </button>
+        <span className="text-[9.5px] font-mono tabular-nums text-slate-500 w-7 text-right shrink-0">
+          {pct}%
+        </span>
+      </div>
     </div>
   );
 }
@@ -306,6 +400,7 @@ export function MediaBin({
   defaultImageDuration = 4,
   onChangeDefaultImageDuration,
   width = 272,
+  onDeleteAsset,
 }: MediaBinProps) {
   const [tab, setTab] = useState<BinTab>('media');
   const [titlesSubTab, setTitlesSubTab] = useState<TitlesSubTab>('titles');
@@ -322,14 +417,54 @@ export function MediaBin({
   const musicAudioRef = useRef<HTMLAudioElement | null>(null);
   const musicUrlCacheRef = useRef<Map<string, string>>(new Map());
 
-  const [mediaViewMode, setMediaViewMode] = useState<MediaViewMode>(() => {
+  const [viewModesByTab, setViewModesByTab] = useState<Record<BinTab, MediaViewMode>>(() => {
+    const defaults: Record<BinTab, MediaViewMode> = {
+      media: 'grid',
+      stock: 'grid',
+      music: 'list',
+      titles: 'list',
+      stickers: 'grid',
+      sfx: 'list',
+      transitions: 'list',
+      backdrops: 'grid',
+    };
     try {
-      const saved = window.localStorage.getItem('framecut.mediaViewMode');
-      return saved === 'list' ? 'list' : 'grid';
+      const legacyMedia = window.localStorage.getItem('framecut.mediaViewMode');
+      if (legacyMedia === 'list' || legacyMedia === 'grid') {
+        defaults.media = legacyMedia;
+      }
+      const raw = window.localStorage.getItem('framecut.binViewModes');
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<Record<BinTab, unknown>>;
+        (Object.keys(defaults) as BinTab[]).forEach((k) => {
+          if (parsed[k] === 'list' || parsed[k] === 'grid') {
+            defaults[k] = parsed[k] as MediaViewMode;
+          }
+        });
+      }
     } catch {
-      return 'grid';
+      // ignore storage failure
     }
+    return defaults;
   });
+  const [binTileSize, setBinTileSize] = useState<number>(() => {
+    try {
+      const saved = Number(window.localStorage.getItem('framecut.binTileSize'));
+      if (Number.isFinite(saved) && saved >= 68 && saved <= 240) {
+        return Math.round(saved);
+      }
+    } catch {
+      // ignore storage failure
+    }
+    return 124;
+  });
+  const mediaViewMode = viewModesByTab.media;
+  const isCompactTile = binTileSize < 102;
+  const isLargeTile = binTileSize >= 172;
+  const listThumbW = Math.round(clamp(binTileSize * 0.42, 30, 88));
+  const listThumbH = Math.round(clamp(binTileSize * 0.28, 22, 56));
+  const listPadPx = Math.round(clamp((binTileSize - 68) / 30 + 6, 6, 12));
+  const listIconBoxPx = Math.round(clamp(binTileSize * 0.27, 24, 48));
   const [fxSubTab, setFxSubTab] = useState<FxSubTab>('effects');
   const [fxCategory, setFxCategory] = useState<FxCategoryFilter>('All');
   const [animCategory, setAnimCategory] = useState<AnimCategoryFilter>('All');
@@ -552,10 +687,26 @@ export function MediaBin({
     void audio.play().catch(() => setPlayingMusicId(null));
   };
 
-  const handleSetMediaViewMode = (mode: MediaViewMode) => {
-    setMediaViewMode(mode);
+  const handleSetTabViewMode = (targetTab: BinTab, mode: MediaViewMode) => {
+    setViewModesByTab((prev) => {
+      const next = { ...prev, [targetTab]: mode };
+      try {
+        window.localStorage.setItem('framecut.binViewModes', JSON.stringify(next));
+        if (targetTab === 'media') {
+          window.localStorage.setItem('framecut.mediaViewMode', mode);
+        }
+      } catch {
+        // ignore storage failure
+      }
+      return next;
+    });
+  };
+
+  const handleSetBinTileSize = (nextSize: number) => {
+    const clamped = Math.round(clamp(nextSize, 68, 240));
+    setBinTileSize(clamped);
     try {
-      window.localStorage.setItem('framecut.mediaViewMode', mode);
+      window.localStorage.setItem('framecut.binTileSize', String(clamped));
     } catch {
       // ignore storage failure
     }
@@ -618,6 +769,20 @@ export function MediaBin({
     anchorAssetIdRef.current = asset.id;
   };
 
+  const handleDeleteAssetClick = (assetId: string) => {
+    if (onDeleteAsset) {
+      onDeleteAsset(assetId);
+      setSelectedAssetIds((prev) => prev.filter((id) => id !== assetId));
+    }
+  };
+
+  const handleBulkDeleteSelected = () => {
+    if (onDeleteAsset && validSelectedIds.length > 0) {
+      validSelectedIds.forEach((id) => onDeleteAsset(id));
+      setSelectedAssetIds([]);
+    }
+  };
+
   const handleDrop = async (e: React.DragEvent) => {
     e.preventDefault();
     setIsDragOver(false);
@@ -632,7 +797,7 @@ export function MediaBin({
       className="@container w-full lg:w-[var(--panel-w)] shrink-0 min-w-0 studio-panel lg:border-r border-white/[0.08] flex flex-col h-full select-none overflow-hidden"
     >
       {/* Studio Library Category Rail */}
-      <div className="shrink-0 bg-[#0E1117] border-b border-white/[0.08] px-1.5 pt-1.5 overflow-x-auto studio-scroll-thin">
+      <div className="shrink-0 bg-[#070A11] border-b border-white/[0.08] px-1.5 pt-1.5 overflow-x-auto no-scrollbar">
         <div className="flex items-stretch gap-0.5 min-w-max">
           {(
             [
@@ -653,18 +818,18 @@ export function MediaBin({
                 type="button"
                 onClick={() => setTab(id)}
                 title={title}
-                className={`relative flex flex-col items-center justify-center gap-1 min-w-[46px] px-2 py-2 rounded-t-md text-[10.5px] font-medium whitespace-nowrap shrink-0 transition-colors ${
+                className={`relative flex flex-col items-center justify-center gap-1 min-w-[48px] px-2 py-2 rounded-t-md text-[10.5px] font-medium whitespace-nowrap shrink-0 transition-colors border border-b-0 ${
                   active
-                    ? 'text-teal-300 bg-[#141820]'
-                    : 'text-slate-400 hover:text-slate-100 hover:bg-white/[0.04]'
+                    ? 'text-teal-200 bg-[#0C101A] border-white/[0.08]'
+                    : 'text-slate-400 border-transparent hover:text-slate-100 hover:bg-white/[0.04]'
                 }`}
               >
-                <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-teal-400' : 'text-slate-400'}`} />
+                <Icon className={`w-3.5 h-3.5 shrink-0 ${active ? 'text-teal-400' : 'text-slate-400'}`} />
                 <span className="leading-none">{label}</span>
                 {active && (
                   <span
                     aria-hidden="true"
-                    className="absolute inset-x-1.5 bottom-0 h-[2px] rounded-full bg-teal-400"
+                    className="absolute inset-x-1.5 top-0 h-[2px] rounded-full bg-teal-400"
                   />
                 )}
               </button>
@@ -677,10 +842,26 @@ export function MediaBin({
         <div
           tabIndex={0}
           onKeyDown={(e) => {
+            const target = e.target as HTMLElement | null;
+            const isTyping =
+              target &&
+              (target.tagName === 'INPUT' ||
+                target.tagName === 'TEXTAREA' ||
+                target.tagName === 'SELECT' ||
+                target.isContentEditable);
+            if (isTyping) return;
             if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'a') {
               e.preventDefault();
               e.stopPropagation();
               setSelectedAssetIds(filteredMediaAssets.map((a) => a.id));
+            } else if (
+              (e.key === 'Delete' || e.key === 'Backspace') &&
+              validSelectedIds.length > 0 &&
+              onDeleteAsset
+            ) {
+              e.preventDefault();
+              e.stopPropagation();
+              handleBulkDeleteSelected();
             }
           }}
           className="flex-1 flex flex-col min-h-0 outline-none"
@@ -728,41 +909,13 @@ export function MediaBin({
               >
                 <Globe className="w-3.5 h-3.5" />
               </button>
-              <div
-                role="group"
-                aria-label="Media view mode"
-                className="flex items-center gap-0.5 p-0.5 rounded-lg bg-[#07090F] border border-white/[0.08] shrink-0"
-              >
-                <button
-                  type="button"
-                  onClick={() => handleSetMediaViewMode('list')}
-                  aria-pressed={mediaViewMode === 'list'}
-                  title="List view"
-                  aria-label="List view"
-                  className={`glow-btn w-7 h-7 rounded-md border border-transparent flex items-center justify-center ${
-                    mediaViewMode === 'list'
-                      ? 'bg-[#1A2130] text-sky-300'
-                      : 'text-slate-400 hover:text-white'
-                  }`}
-                >
-                  <List className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleSetMediaViewMode('grid')}
-                  aria-pressed={mediaViewMode === 'grid'}
-                  title="Grid view"
-                  aria-label="Grid view"
-                  className={`glow-btn w-7 h-7 rounded-md border border-transparent flex items-center justify-center ${
-                    mediaViewMode === 'grid'
-                      ? 'bg-[#1A2130] text-sky-300'
-                      : 'text-slate-400 hover:text-white'
-                  }`}
-                >
-                  <LayoutGrid className="w-3.5 h-3.5" />
-                </button>
-              </div>
             </div>
+            <BinViewControls
+              viewMode={viewModesByTab.media}
+              onChangeViewMode={(mode) => handleSetTabViewMode('media', mode)}
+              tileSize={binTileSize}
+              onChangeTileSize={handleSetBinTileSize}
+            />
 
             <input
               ref={fileInputRef}
@@ -800,9 +953,22 @@ export function MediaBin({
                       : `Select All (${filteredMediaAssets.length})`}
                   </button>
                   {validSelectedIds.length > 0 && (
-                    <span className="text-[11px] font-mono text-sky-300 whitespace-nowrap">
-                      {validSelectedIds.length} sel
-                    </span>
+                    <>
+                      <span className="text-[11px] font-mono text-sky-300 whitespace-nowrap">
+                        {validSelectedIds.length} sel
+                      </span>
+                      {onDeleteAsset && (
+                        <button
+                          type="button"
+                          onClick={handleBulkDeleteSelected}
+                          className="glow-btn px-2 py-0.5 rounded text-[11px] font-medium text-rose-300 hover:text-white bg-rose-500/10 border border-rose-500/30 whitespace-nowrap flex items-center gap-1"
+                          title="Delete selected files from media bin"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          <span>Delete</span>
+                        </button>
+                      )}
+                    </>
                   )}
                 </div>
 
@@ -932,13 +1098,17 @@ export function MediaBin({
                         e.dataTransfer.effectAllowed = 'copy';
                       }}
                       title={`${asset.name} — Right-click for file properties & duration settings`}
-                      className={`glow-card group flex items-center gap-2.5 p-2 rounded-lg border cursor-grab active:cursor-grabbing ${
+                      style={{ padding: `${listPadPx}px` }}
+                      className={`glow-card group flex items-center gap-2.5 rounded-lg border cursor-grab active:cursor-grabbing ${
                         isSelected
                           ? 'bg-[#182338] border-sky-400/60 ring-1 ring-sky-400/30'
                           : 'bg-[#141822] hover:bg-[#1B212F] border-white/[0.06]'
                       }`}
                     >
-                      <div className="relative w-12 h-8 rounded bg-[#07090F] overflow-hidden shrink-0 flex items-center justify-center border border-white/[0.06]">
+                      <div
+                        style={{ width: `${listThumbW}px`, height: `${listThumbH}px` }}
+                        className="relative rounded bg-[#07090F] overflow-hidden shrink-0 flex items-center justify-center border border-white/[0.06]"
+                      >
                         {asset.thumbnailUrl ? (
                           <img
                             src={asset.thumbnailUrl}
@@ -961,7 +1131,7 @@ export function MediaBin({
                       </div>
 
                       <div className="min-w-0 flex-1">
-                        <div className="text-xs font-medium text-slate-200 truncate">
+                        <div className={`${isLargeTile ? 'text-[13px]' : isCompactTile ? 'text-[11px]' : 'text-xs'} font-medium text-slate-200 truncate`}>
                           {asset.name}
                         </div>
                         <div className="text-[11px] text-slate-500 font-mono tabular-nums flex items-center gap-1.5">
@@ -983,12 +1153,29 @@ export function MediaBin({
                       >
                         <Plus className="w-3.5 h-3.5" />
                       </button>
+
+                      {onDeleteAsset && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleDeleteAssetClick(asset.id);
+                          }}
+                          className="glow-btn w-7 h-7 rounded-md bg-white/[0.06] text-slate-400 hover:text-rose-400 border border-transparent hover:border-rose-500/30 flex items-center justify-center shrink-0"
+                          title="Delete file from media bin"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                     </div>
                   );
                 })}
               </div>
             ) : (
-              <div className="grid grid-cols-2 @[340px]:grid-cols-3 gap-2">
+              <div
+                className="grid gap-2"
+                style={{ gridTemplateColumns: `repeat(auto-fill, minmax(${binTileSize}px, 1fr))` }}
+              >
                 {renderedMediaAssets.map((asset, idx) => {
                   const isSelected = selectedAssetSet.has(asset.id);
                   return (
@@ -1063,19 +1250,44 @@ export function MediaBin({
                         >
                           <Plus className="w-3.5 h-3.5" />
                         </button>
+
+                        {onDeleteAsset && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleDeleteAssetClick(asset.id);
+                            }}
+                            className="glow-btn absolute bottom-1.5 right-1.5 w-6 h-6 rounded-md bg-black/75 text-rose-300 hover:text-white hover:bg-rose-600/90 border border-rose-400/35 flex items-center justify-center opacity-95 transition-colors"
+                            title="Delete file from media bin"
+                            aria-label={`Delete ${asset.name}`}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
 
-                      <div className="p-2 min-w-0">
+                      {!isCompactTile && (
+                        <div className={`${isLargeTile ? 'p-2.5' : 'p-1.5'} min-w-0`}>
+                          <div
+                            className={`${isLargeTile ? 'text-xs' : 'text-[11px]'} font-medium text-slate-200 truncate`}
+                            title={asset.name}
+                          >
+                            {asset.name}
+                          </div>
+                          <div className="text-[10px] text-slate-500 capitalize truncate mt-0.5">
+                            {asset.type}
+                          </div>
+                        </div>
+                      )}
+                      {isCompactTile && (
                         <div
-                          className="text-[11px] font-medium text-slate-200 truncate"
+                          className="px-1.5 py-1 text-[9.5px] text-slate-300 truncate"
                           title={asset.name}
                         >
                           {asset.name}
                         </div>
-                        <div className="text-[10px] text-slate-500 capitalize truncate mt-0.5">
-                          {asset.type}
-                        </div>
-                      </div>
+                      )}
                     </div>
                   );
                 })}
@@ -1208,6 +1420,12 @@ export function MediaBin({
                 );
               })}
             </div>
+            <BinViewControls
+              viewMode={viewModesByTab.stock}
+              onChangeViewMode={(mode) => handleSetTabViewMode('stock', mode)}
+              tileSize={binTileSize}
+              onChangeTileSize={handleSetBinTileSize}
+            />
           </div>
 
           <div className="flex-1 overflow-y-auto studio-scroll p-3 space-y-2.5">
@@ -1238,88 +1456,67 @@ export function MediaBin({
               </div>
             ) : (
               <>
-                <div className="grid grid-cols-1 @[235px]:grid-cols-2 gap-2">
-                  {stockItems.map((item) => {
-                    const isBusy = Boolean(busyStockIds[item.id]);
-                    const isAdded = Boolean(importedStockIds[item.id]);
-
-                    return (
-                      <div
-                        key={item.id}
-                        className="glow-card group rounded-lg bg-[#141822] hover:bg-[#191F2C] border border-white/[0.07] overflow-hidden flex flex-col"
-                      >
-                        <div className="relative aspect-video bg-[#07090F] overflow-hidden">
-                          {item.thumbUrl ? (
-                            <img
-                              src={item.thumbUrl}
-                              alt={item.title}
-                              loading="lazy"
-                              decoding="async"
-                              className="w-full h-full object-cover"
-                            />
-                          ) : (
-                            <div className="w-full h-full flex items-center justify-center">
-                              {item.type === 'video' ? (
-                                <Film className="w-5 h-5 text-sky-400" />
-                              ) : (
-                                <ImageIcon className="w-5 h-5 text-amber-400" />
-                              )}
-                            </div>
-                          )}
-
-                          <div className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-black/85 via-black/35 to-transparent" />
-
-                          <span
-                            className={`pointer-events-none absolute top-1 left-1 px-1 py-0.5 rounded text-[9px] font-mono leading-none ${
-                              item.type === 'video'
-                                ? 'bg-sky-500/85 text-white'
-                                : 'bg-amber-500/85 text-black font-semibold'
-                            }`}
+                {viewModesByTab.stock === 'list' ? (
+                  <div className="space-y-2">
+                    {stockItems.map((item) => {
+                      const isBusy = Boolean(busyStockIds[item.id]);
+                      const isAdded = Boolean(importedStockIds[item.id]);
+                      return (
+                        <div
+                          key={item.id}
+                          style={{ padding: `${listPadPx}px` }}
+                          className="glow-card group flex items-center gap-2.5 rounded-lg bg-[#141822] hover:bg-[#191F2C] border border-white/[0.07]"
+                        >
+                          <div
+                            style={{ width: `${listThumbW}px`, height: `${listThumbH}px` }}
+                            className="relative rounded bg-[#07090F] overflow-hidden shrink-0 border border-white/[0.08]"
                           >
-                            {item.type === 'video'
-                              ? item.duration
-                                ? `VID ${formatShortTime(item.duration)}`
-                                : 'VIDEO'
-                              : `${item.width}x${item.height}`}
-                          </span>
-
-                          <span
-                            className="pointer-events-none absolute bottom-1 left-1.5 px-1 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/35 text-[9px] font-medium text-emerald-200 leading-none"
-                            title={`${item.license} · ${item.source} · By ${item.author}`}
-                          >
-                            {item.license}
-                          </span>
-
-                          <button
-                            type="button"
-                            onClick={() => setPreviewStockItem(item)}
-                            title={item.type === 'video' ? 'Preview stock video' : 'Preview stock image'}
-                            className="glow-btn absolute top-1 right-1 w-6 h-6 rounded-md bg-black/70 hover:bg-black/90 text-white border border-white/[0.18] flex items-center justify-center"
-                          >
-                            <Play className="w-3 h-3" />
-                          </button>
-                        </div>
-
-                        <div className="p-2 space-y-1.5 flex-1 flex flex-col justify-between">
-                          <div>
+                            {item.thumbUrl ? (
+                              <img
+                                src={item.thumbUrl}
+                                alt={item.title}
+                                loading="lazy"
+                                decoding="async"
+                                className="w-full h-full object-cover"
+                              />
+                            ) : (
+                              <div className="w-full h-full flex items-center justify-center">
+                                {item.type === 'video' ? (
+                                  <Film className="w-4 h-4 text-sky-400" />
+                                ) : (
+                                  <ImageIcon className="w-4 h-4 text-amber-400" />
+                                )}
+                              </div>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => setPreviewStockItem(item)}
+                              title="Preview stock item"
+                              className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 flex items-center justify-center text-white transition-opacity"
+                            >
+                              <Play className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                          <div className="min-w-0 flex-1">
                             <div
-                              className="text-[11px] font-medium text-slate-200 truncate"
-                              title={`${item.title} (${item.source})`}
+                              className={`${isLargeTile ? 'text-[13px]' : isCompactTile ? 'text-[11px]' : 'text-xs'} font-medium text-slate-200 truncate`}
+                              title={item.title}
                             >
                               {item.title}
                             </div>
-                            <div className="text-[10px] text-slate-500 truncate">
-                              {item.source} · {item.author}
+                            <div className="text-[10px] text-slate-500 truncate mt-0.5">
+                              {item.type === 'video' && item.duration
+                                ? `${formatShortTime(item.duration)} · `
+                                : `${item.width}x${item.height} · `}
+                              {item.license} · {item.source}
                             </div>
                           </div>
-
-                          <div className="flex items-center gap-1">
+                          <div className="flex items-center gap-1 shrink-0">
                             <button
                               type="button"
                               disabled={isBusy}
                               onClick={() => void handleUseStockItem(item, true)}
-                              title="Download into project & add directly to timeline"
-                              className="glow-btn flex-1 py-1 px-1.5 rounded bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/40 text-[10px] font-semibold text-sky-100 flex items-center justify-center gap-1 disabled:opacity-50"
+                              className="glow-btn px-2 py-1 rounded bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/40 text-[10px] font-semibold text-sky-100 flex items-center gap-1 disabled:opacity-50"
                             >
                               {isBusy ? (
                                 <Loader2 className="w-3 h-3 animate-spin" />
@@ -1330,31 +1527,141 @@ export function MediaBin({
                               )}
                               <span>{isAdded ? 'Added' : 'Use'}</span>
                             </button>
-
-                            <button
-                              type="button"
-                              disabled={isBusy}
-                              onClick={() => void handleUseStockItem(item, false)}
-                              title="Save to Project Media library only"
-                              className="glow-btn py-1 px-1.5 rounded bg-[#07090F] hover:bg-white/[0.08] border border-white/[0.1] text-[10px] text-slate-300 hover:text-white flex items-center justify-center disabled:opacity-50"
-                            >
-                              <BookmarkPlus className="w-3 h-3" />
-                            </button>
-
-                            <button
-                              type="button"
-                              onClick={() => triggerBrowserStockDownload(item)}
-                              title="Download file to computer"
-                              className="glow-btn py-1 px-1.5 rounded bg-[#07090F] hover:bg-white/[0.08] border border-white/[0.1] text-[10px] text-emerald-300 hover:text-emerald-200 flex items-center justify-center"
-                            >
-                              <Download className="w-3 h-3" />
-                            </button>
                           </div>
                         </div>
-                      </div>
-                    );
-                  })}
-                </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div
+                    className="grid gap-2"
+                    style={{ gridTemplateColumns: `repeat(auto-fill, minmax(${binTileSize}px, 1fr))` }}
+                  >
+                    {stockItems.map((item) => {
+                      const isBusy = Boolean(busyStockIds[item.id]);
+                      const isAdded = Boolean(importedStockIds[item.id]);
+
+                      return (
+                        <div
+                          key={item.id}
+                          className="glow-card group rounded-lg bg-[#141822] hover:bg-[#191F2C] border border-white/[0.07] overflow-hidden flex flex-col"
+                        >
+                          <div className="relative aspect-video bg-[#07090F] overflow-hidden">
+                            {item.thumbUrl ? (
+                              <img
+                                src={item.thumbUrl}
+                                alt={item.title}
+                                loading="lazy"
+                                decoding="async"
+                                className="w-full h-full object-cover"
+                              />
+                            ) : (
+                              <div className="w-full h-full flex items-center justify-center">
+                                {item.type === 'video' ? (
+                                  <Film className="w-5 h-5 text-sky-400" />
+                                ) : (
+                                  <ImageIcon className="w-5 h-5 text-amber-400" />
+                                )}
+                              </div>
+                            )}
+
+                            <div className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-black/85 via-black/35 to-transparent" />
+
+                            <span
+                              className={`pointer-events-none absolute top-1 left-1 px-1 py-0.5 rounded text-[9px] font-mono leading-none ${
+                                item.type === 'video'
+                                  ? 'bg-sky-500/85 text-white'
+                                  : 'bg-amber-500/85 text-black font-semibold'
+                              }`}
+                            >
+                              {item.type === 'video'
+                                ? item.duration
+                                  ? `VID ${formatShortTime(item.duration)}`
+                                  : 'VIDEO'
+                                : `${item.width}x${item.height}`}
+                            </span>
+
+                            {!isCompactTile && (
+                              <span
+                                className="pointer-events-none absolute bottom-1 left-1.5 px-1 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/35 text-[9px] font-medium text-emerald-200 leading-none"
+                                title={`${item.license} · ${item.source} · By ${item.author}`}
+                              >
+                                {item.license}
+                              </span>
+                            )}
+
+                            <button
+                              type="button"
+                              onClick={() => setPreviewStockItem(item)}
+                              title={item.type === 'video' ? 'Preview stock video' : 'Preview stock image'}
+                              className="glow-btn absolute top-1 right-1 w-6 h-6 rounded-md bg-black/70 hover:bg-black/90 text-white border border-white/[0.18] flex items-center justify-center"
+                            >
+                              <Play className="w-3 h-3" />
+                            </button>
+                          </div>
+
+                          <div className={`${isCompactTile ? 'p-1.5 space-y-1' : 'p-2 space-y-1.5'} flex-1 flex flex-col justify-between`}>
+                            <div>
+                              <div
+                                className={`${isCompactTile ? 'text-[10px]' : 'text-[11px]'} font-medium text-slate-200 truncate`}
+                                title={`${item.title} (${item.source})`}
+                              >
+                                {item.title}
+                              </div>
+                              {!isCompactTile && (
+                                <div className="text-[10px] text-slate-500 truncate">
+                                  {item.source} · {item.author}
+                                </div>
+                              )}
+                            </div>
+
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => void handleUseStockItem(item, true)}
+                                title="Download into project & add directly to timeline"
+                                className="glow-btn flex-1 py-1 px-1.5 rounded bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/40 text-[10px] font-semibold text-sky-100 flex items-center justify-center gap-1 disabled:opacity-50"
+                              >
+                                {isBusy ? (
+                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                ) : isAdded ? (
+                                  <Check className="w-3 h-3 text-emerald-300" />
+                                ) : (
+                                  <Plus className="w-3 h-3" />
+                                )}
+                                <span>{isAdded ? 'Added' : 'Use'}</span>
+                              </button>
+
+                              {!isCompactTile && (
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => void handleUseStockItem(item, false)}
+                                    title="Save to Project Media library only"
+                                    className="glow-btn py-1 px-1.5 rounded bg-[#07090F] hover:bg-white/[0.08] border border-white/[0.1] text-[10px] text-slate-300 hover:text-white flex items-center justify-center disabled:opacity-50"
+                                  >
+                                    <BookmarkPlus className="w-3 h-3" />
+                                  </button>
+
+                                  <button
+                                    type="button"
+                                    onClick={() => triggerBrowserStockDownload(item)}
+                                    title="Download file to computer"
+                                    className="glow-btn py-1 px-1.5 rounded bg-[#07090F] hover:bg-white/[0.08] border border-white/[0.1] text-[10px] text-emerald-300 hover:text-emerald-200 flex items-center justify-center"
+                                  >
+                                    <Download className="w-3 h-3" />
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
 
                 {stockHasMore && (
                   <div className="pt-1 flex justify-center">
@@ -1537,6 +1844,12 @@ export function MediaBin({
                     </button>
                   ))}
                 </div>
+                <BinViewControls
+                  viewMode={viewModesByTab.titles}
+                  onChangeViewMode={(mode) => handleSetTabViewMode('titles', mode)}
+                  tileSize={binTileSize}
+                  onChangeTileSize={handleSetBinTileSize}
+                />
               </div>
             ) : (
               <div className="space-y-2">
@@ -1663,36 +1976,93 @@ export function MediaBin({
 
           <div className="flex-1 overflow-y-auto studio-scroll p-3 space-y-2.5">
             {titlesSubTab === 'titles' ? (
-              <div className="space-y-2">
+              <div
+                className={viewModesByTab.titles === 'grid' ? 'grid gap-2' : 'space-y-2'}
+                style={
+                  viewModesByTab.titles === 'grid'
+                    ? { gridTemplateColumns: `repeat(auto-fill, minmax(${binTileSize}px, 1fr))` }
+                    : undefined
+                }
+              >
                 {TITLE_AND_LOWER_THIRD_TEMPLATES.filter(
                   (tpl) =>
                     (titleCategory === 'All' || tpl.category === titleCategory) &&
                     (!titlesQuery ||
                       tpl.name.toLowerCase().includes(titlesQuery.toLowerCase()) ||
                       tpl.category.toLowerCase().includes(titlesQuery.toLowerCase()))
-                ).map((tpl) => (
-                  <div
-                    key={tpl.id}
-                    className="glow-card p-3 rounded-lg bg-[#141822] border border-white/[0.06] space-y-2.5"
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <div className="text-xs font-semibold text-slate-200">{tpl.name}</div>
-                        <div className="text-[11px] text-slate-500 mt-0.5">
-                          {tpl.category} · {tpl.config.text}
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => onAddTitleTemplate(tpl.name, tpl.config)}
-                        className="glow-btn px-2.5 py-1 rounded-md bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/45 text-[11px] font-semibold text-sky-100 flex items-center gap-1 shrink-0"
+                ).map((tpl) =>
+                  viewModesByTab.titles === 'grid' ? (
+                    <div
+                      key={tpl.id}
+                      onClick={() => onAddTitleTemplate(tpl.name, tpl.config)}
+                      className={`glow-card group rounded-lg bg-[#141822] hover:bg-[#1B212F] border border-white/[0.06] cursor-pointer flex flex-col justify-between overflow-hidden ${
+                        isCompactTile ? 'p-1.5 gap-1.5' : 'p-2 gap-2'
+                      }`}
+                      title={`${tpl.name} — Click to add`}
+                    >
+                      <div
+                        className="w-full rounded bg-[#0A0C10] border border-white/[0.06] flex items-center justify-center px-1.5 overflow-hidden text-center"
+                        style={{ height: `${Math.round(clamp(binTileSize * 0.44, 38, 92))}px` }}
                       >
-                        <Plus className="w-3 h-3" />
-                        <span>Add</span>
-                      </button>
+                        <span
+                          className="font-bold truncate leading-tight"
+                          style={{
+                            fontSize: `${Math.round(clamp(binTileSize * 0.11, 10, 17))}px`,
+                            color: tpl.config.color || '#FFFFFF',
+                          }}
+                        >
+                          {tpl.config.text || tpl.name}
+                        </span>
+                      </div>
+                      <div className="min-w-0 flex items-center justify-between gap-1">
+                        <div className="min-w-0">
+                          <div className={`${isCompactTile ? 'text-[10px]' : 'text-[11px]'} font-semibold text-slate-200 truncate`}>
+                            {tpl.name}
+                          </div>
+                          {!isCompactTile && (
+                            <div className="text-[9.5px] text-slate-500 truncate">{tpl.category}</div>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onAddTitleTemplate(tpl.name, tpl.config);
+                          }}
+                          className="glow-btn w-6 h-6 rounded bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/40 text-sky-100 flex items-center justify-center shrink-0"
+                          title="Add title"
+                        >
+                          <Plus className="w-3 h-3" />
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  ) : (
+                    <div
+                      key={tpl.id}
+                      style={{ padding: `${listPadPx + 2}px` }}
+                      className="glow-card rounded-lg bg-[#141822] border border-white/[0.06]"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className={`${isLargeTile ? 'text-[13px]' : isCompactTile ? 'text-[11px]' : 'text-xs'} font-semibold text-slate-200 truncate`}>
+                            {tpl.name}
+                          </div>
+                          <div className="text-[11px] text-slate-500 mt-0.5 truncate">
+                            {tpl.category} · {tpl.config.text}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => onAddTitleTemplate(tpl.name, tpl.config)}
+                          className="glow-btn px-2.5 py-1 rounded-md bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/45 text-[11px] font-semibold text-sky-100 flex items-center gap-1 shrink-0"
+                        >
+                          <Plus className="w-3 h-3" />
+                          <span>Add</span>
+                        </button>
+                      </div>
+                    </div>
+                  )
+                )}
               </div>
             ) : (
               <div className="space-y-2">
@@ -1752,13 +2122,12 @@ export function MediaBin({
               {(
                 [
                   'All',
+                  'Subscribe',
+                  'Social',
                   'Audio Wave',
                   'Badges',
-                  'Social',
                   'Reactions',
                   'Arrows',
-                  'Neon Shapes',
-                  'Gradients',
                 ] as StickerCategoryFilter[]
               ).map((cat) => (
                 <button
@@ -1767,53 +2136,203 @@ export function MediaBin({
                   onClick={() => setStickerCategory(cat)}
                   className={`glow-btn px-2 py-1 text-[10px] font-medium rounded-md border whitespace-nowrap shrink-0 ${
                     stickerCategory === cat
-                      ? 'bg-fuchsia-500/20 border-fuchsia-400/50 text-fuchsia-200'
-                      : 'bg-[#07090F] border-white/[0.07] text-slate-400 hover:text-white'
+                      ? 'bg-teal-500/20 border-teal-400/50 text-teal-200'
+                      : 'bg-[#0A0C10] border-white/[0.07] text-slate-400 hover:text-white'
                   }`}
                 >
                   {cat}
                 </button>
               ))}
             </div>
+            <BinViewControls
+              viewMode={viewModesByTab.stickers}
+              onChangeViewMode={(mode) => handleSetTabViewMode('stickers', mode)}
+              tileSize={binTileSize}
+              onChangeTileSize={handleSetBinTileSize}
+            />
           </div>
 
-          <div className="flex-1 overflow-y-auto studio-scroll p-3 space-y-2">
-            {FAMOUS_STICKERS.filter(
-              (s) =>
-                (stickerCategory === 'All' || s.category === stickerCategory) &&
-                (!stickersQuery ||
-                  s.label.toLowerCase().includes(stickersQuery.toLowerCase()) ||
-                  s.category.toLowerCase().includes(stickersQuery.toLowerCase()))
-            ).map((stk) => (
-              <div
-                key={stk.id}
-                className="glow-card group flex items-center justify-between p-2.5 rounded-lg bg-[#141822] hover:bg-[#1B212F] border border-white/[0.06]"
-              >
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <div
-                    className="w-8 h-8 rounded-md shrink-0 flex items-center justify-center text-base border border-white/[0.1]"
-                    style={{
-                      background: `radial-gradient(circle at 30% 30%, ${stk.accentColor}44, #090C14)`,
-                    }}
-                  >
-                    {stk.emoji}
-                  </div>
-                  <div className="min-w-0">
-                    <div className="text-xs font-semibold text-slate-200 truncate">{stk.label}</div>
-                    <div className="text-[11px] text-slate-500 truncate mt-0.5">{stk.category}</div>
-                  </div>
-                </div>
+          <div className="flex-1 overflow-y-auto studio-scroll p-3">
+            <div
+              className={viewModesByTab.stickers === 'grid' ? 'grid gap-2' : 'space-y-2'}
+              style={
+                viewModesByTab.stickers === 'grid'
+                  ? { gridTemplateColumns: `repeat(auto-fill, minmax(${binTileSize}px, 1fr))` }
+                  : undefined
+              }
+            >
+              {FAMOUS_STICKERS.filter((s) => {
+                if (stickerCategory !== 'All' && s.category !== stickerCategory) return false;
+                const q = stickersQuery.trim().toLowerCase();
+                if (!q) return true;
+                return (
+                  s.label.toLowerCase().includes(q) ||
+                  s.category.toLowerCase().includes(q) ||
+                  s.description.toLowerCase().includes(q) ||
+                  (s.subscribeVariant?.toLowerCase().includes(q) ?? false)
+                );
+              }).map((stk) => {
+                const isSub = stk.kind === 'subscribe-btn';
+                const previewBg =
+                  stk.subscribeVariant === 'minimal-outline' ||
+                  stk.subscribeVariant === 'glass-blur'
+                    ? 'rgba(255,255,255,0.08)'
+                    : stk.subscribeVariant === 'neon-cyber' ||
+                      stk.subscribeVariant === 'dark-bell' ||
+                      stk.subscribeVariant === 'channel-card' ||
+                      stk.subscribeVariant === 'glitch-rgb'
+                    ? '#111827'
+                    : `linear-gradient(135deg, ${stk.primaryColor}, ${stk.accentColor})`;
+                const previewBorder =
+                  stk.subscribeVariant === 'minimal-outline'
+                    ? 'rgba(255,255,255,0.65)'
+                    : stk.subscribeVariant === 'neon-cyber'
+                    ? '#22D3EE'
+                    : stk.subscribeVariant === 'teal-studio'
+                    ? '#14B8A6'
+                    : 'rgba(255,255,255,0.18)';
+                const previewColor =
+                  stk.subscribeVariant === 'white-click' ||
+                  stk.subscribeVariant === 'gold-vip'
+                    ? '#0F172A'
+                    : '#FFFFFF';
 
-                <button
-                  type="button"
-                  onClick={() => onAddSticker(stk)}
-                  className="glow-btn px-2.5 py-1 rounded bg-fuchsia-500/20 hover:bg-fuchsia-500/35 border border-fuchsia-400/40 text-[11px] font-semibold text-fuchsia-100 flex items-center gap-1 shrink-0"
-                >
-                  <Plus className="w-3 h-3" />
-                  <span>Add</span>
-                </button>
-              </div>
-            ))}
+                if (viewModesByTab.stickers === 'grid') {
+                  return (
+                    <div
+                      key={stk.id}
+                      onClick={() => onAddSticker(stk)}
+                      title={`${stk.label} — ${stk.description}`}
+                      className={`glow-card group relative rounded-lg bg-[#141822] hover:bg-[#1B212F] border border-white/[0.06] cursor-pointer flex flex-col justify-between overflow-hidden ${
+                        isCompactTile ? 'p-1.5 gap-1' : 'p-2 gap-1.5'
+                      }`}
+                    >
+                      <div
+                        className="w-full rounded-md bg-[#0A0C10] border border-white/[0.06] flex items-center justify-center overflow-hidden px-1"
+                        style={{ height: `${Math.round(clamp(binTileSize * 0.56, 44, 118))}px` }}
+                      >
+                        {isSub ? (
+                          <div
+                            className="rounded-full flex items-center justify-center font-bold tracking-wide border max-w-full truncate"
+                            style={{
+                              background: previewBg,
+                              borderColor: previewBorder,
+                              color: previewColor,
+                              padding: `${Math.round(clamp(binTileSize * 0.04, 3, 8))}px ${Math.round(clamp(binTileSize * 0.08, 6, 16))}px`,
+                              fontSize: `${Math.round(clamp(binTileSize * 0.085, 8, 13))}px`,
+                            }}
+                          >
+                            <span className="truncate">
+                              {stk.subscribeVariant === 'urdu-bell' ? 'سبسکرائب' : 'SUBSCRIBE'}
+                            </span>
+                          </div>
+                        ) : (
+                          <span
+                            style={{
+                              fontSize: `${Math.round(clamp(binTileSize * 0.28, 18, 48))}px`,
+                              lineHeight: 1,
+                            }}
+                          >
+                            {stk.emoji}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="min-w-0 flex items-center justify-between gap-1">
+                        <div className="min-w-0">
+                          <div className={`${isCompactTile ? 'text-[9.5px]' : 'text-[11px]'} font-semibold text-slate-200 truncate`}>
+                            {stk.label}
+                          </div>
+                          {!isCompactTile && (
+                            <div className="text-[9.5px] text-slate-500 truncate mt-0.5">
+                              {isSub ? stk.description : stk.category}
+                            </div>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onAddSticker(stk);
+                          }}
+                          className={`glow-btn w-6 h-6 rounded border flex items-center justify-center shrink-0 ${
+                            isSub
+                              ? 'bg-teal-500/18 hover:bg-teal-500/30 border-teal-400/40 text-teal-100'
+                              : 'bg-white/[0.06] hover:bg-white/[0.12] border-white/[0.14] text-slate-100'
+                          }`}
+                          title="Add sticker"
+                        >
+                          <Plus className="w-3 h-3" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                }
+
+                return (
+                  <div
+                    key={stk.id}
+                    style={{ padding: `${listPadPx + 1}px` }}
+                    className="glow-card group flex items-center justify-between gap-2 rounded-lg bg-[#141822] hover:bg-[#1B212F] border border-white/[0.06]"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      {isSub ? (
+                        <div
+                          className="rounded-full shrink-0 flex items-center justify-center gap-1 font-bold tracking-wide border truncate"
+                          style={{
+                            height: `${Math.round(clamp(binTileSize * 0.25, 24, 42))}px`,
+                            minWidth: `${Math.round(clamp(binTileSize * 0.52, 52, 92))}px`,
+                            paddingLeft: '8px',
+                            paddingRight: '8px',
+                            fontSize: `${Math.round(clamp(binTileSize * 0.075, 8, 12))}px`,
+                            background: previewBg,
+                            borderColor: previewBorder,
+                            color: previewColor,
+                          }}
+                        >
+                          <span className="truncate">
+                            {stk.subscribeVariant === 'urdu-bell' ? 'سبسکرائب' : 'SUB'}
+                          </span>
+                        </div>
+                      ) : (
+                        <div
+                          className="rounded-md shrink-0 flex items-center justify-center border border-white/[0.1]"
+                          style={{
+                            width: `${listIconBoxPx}px`,
+                            height: `${listIconBoxPx}px`,
+                            fontSize: `${Math.round(clamp(listIconBoxPx * 0.5, 13, 24))}px`,
+                            background: `radial-gradient(circle at 30% 30%, ${stk.accentColor}44, #090C14)`,
+                          }}
+                        >
+                          {stk.emoji}
+                        </div>
+                      )}
+                      <div className="min-w-0">
+                        <div className={`${isLargeTile ? 'text-[13px]' : isCompactTile ? 'text-[11px]' : 'text-xs'} font-semibold text-slate-200 truncate`}>
+                          {stk.label}
+                        </div>
+                        <div className="text-[10.5px] text-slate-400 truncate mt-0.5">
+                          {isSub ? stk.description : stk.category}
+                        </div>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => onAddSticker(stk)}
+                      className={`glow-btn px-2.5 py-1 rounded border text-[11px] font-semibold flex items-center gap-1 shrink-0 ${
+                        isSub
+                          ? 'bg-teal-500/18 hover:bg-teal-500/30 border-teal-400/40 text-teal-100'
+                          : 'bg-white/[0.06] hover:bg-white/[0.12] border-white/[0.14] text-slate-100'
+                      }`}
+                    >
+                      <Plus className="w-3 h-3" />
+                      <span>Add</span>
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
           </div>
         </div>
       )}
@@ -1844,60 +2363,126 @@ export function MediaBin({
                 )
               )}
             </div>
+            <BinViewControls
+              viewMode={viewModesByTab.sfx}
+              onChangeViewMode={(mode) => handleSetTabViewMode('sfx', mode)}
+              tileSize={binTileSize}
+              onChangeTileSize={handleSetBinTileSize}
+            />
           </div>
 
-          <div className="flex-1 overflow-y-auto studio-scroll p-3 space-y-2">
-            {FAMOUS_SFX_CATALOG.filter(
-              (sfx) =>
-                (sfxCategory === 'All' || sfx.category === sfxCategory) &&
-                (!sfxQuery ||
-                  sfx.label.toLowerCase().includes(sfxQuery.toLowerCase()) ||
-                  sfx.category.toLowerCase().includes(sfxQuery.toLowerCase()))
-            ).map((sfx) => {
-              const isPlaying = playingSfxId === sfx.id;
-              return (
-                <div
-                  key={sfx.id}
-                  className="glow-card group flex items-center justify-between p-2.5 rounded-lg bg-[#141822] hover:bg-[#1B212F] border border-white/[0.06]"
-                >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <button
-                      type="button"
-                      onClick={() => handleToggleSfxPreview(sfx)}
-                      className={`w-7 h-7 rounded-md shrink-0 flex items-center justify-center border transition-colors ${
-                        isPlaying
-                          ? 'bg-emerald-500 text-black border-emerald-400'
-                          : 'bg-[#07090F] text-emerald-400 border-white/[0.1] hover:border-emerald-400/50'
+          <div className="flex-1 overflow-y-auto studio-scroll p-3">
+            <div
+              className={viewModesByTab.sfx === 'grid' ? 'grid gap-2' : 'space-y-2'}
+              style={
+                viewModesByTab.sfx === 'grid'
+                  ? { gridTemplateColumns: `repeat(auto-fill, minmax(${binTileSize}px, 1fr))` }
+                  : undefined
+              }
+            >
+              {FAMOUS_SFX_CATALOG.filter(
+                (sfx) =>
+                  (sfxCategory === 'All' || sfx.category === sfxCategory) &&
+                  (!sfxQuery ||
+                    sfx.label.toLowerCase().includes(sfxQuery.toLowerCase()) ||
+                    sfx.category.toLowerCase().includes(sfxQuery.toLowerCase()))
+              ).map((sfx) => {
+                const isPlaying = playingSfxId === sfx.id;
+                if (viewModesByTab.sfx === 'grid') {
+                  return (
+                    <div
+                      key={sfx.id}
+                      className={`glow-card group rounded-lg bg-[#141822] hover:bg-[#1B212F] border border-white/[0.06] flex flex-col justify-between ${
+                        isCompactTile ? 'p-1.5 gap-1.5' : 'p-2.5 gap-2'
                       }`}
-                      title={isPlaying ? 'Stop preview' : 'Preview audio effect'}
                     >
-                      {isPlaying ? <Square className="w-3 h-3 fill-current" /> : <Play className="w-3 h-3 ml-0.5 fill-current" />}
-                    </button>
-                    <div className="min-w-0">
-                      <div className="text-xs font-semibold text-slate-200 truncate">{sfx.label}</div>
-                      <div className="text-[11px] text-slate-500 truncate mt-0.5">
-                        {sfx.category} · {formatShortTime(sfx.duration)}
+                      <div className="flex items-center justify-between gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => handleToggleSfxPreview(sfx)}
+                          className={`rounded-md shrink-0 flex items-center justify-center border transition-colors ${
+                            isPlaying
+                              ? 'bg-emerald-500 text-black border-emerald-400'
+                              : 'bg-[#07090F] text-emerald-400 border-white/[0.1] hover:border-emerald-400/50'
+                          }`}
+                          style={{
+                            width: `${Math.round(clamp(binTileSize * 0.24, 24, 38))}px`,
+                            height: `${Math.round(clamp(binTileSize * 0.24, 24, 38))}px`,
+                          }}
+                          title={isPlaying ? 'Stop preview' : 'Preview audio effect'}
+                        >
+                          {isPlaying ? <Square className="w-3 h-3 fill-current" /> : <Play className="w-3 h-3 ml-0.5 fill-current" />}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onAddSfxToTimeline?.(sfx.id)}
+                          disabled={!hasRenderableClips}
+                          className="glow-btn w-6 h-6 rounded bg-emerald-500/20 hover:bg-emerald-500/35 border border-emerald-400/40 text-emerald-100 flex items-center justify-center shrink-0 disabled:opacity-40"
+                          title="Add sound effect to audio track"
+                        >
+                          <Plus className="w-3 h-3" />
+                        </button>
+                      </div>
+                      <div className="min-w-0">
+                        <div className={`${isCompactTile ? 'text-[10px]' : 'text-xs'} font-semibold text-slate-200 truncate`}>
+                          {sfx.label}
+                        </div>
+                        <div className="text-[10px] text-slate-500 truncate mt-0.5">
+                          {isCompactTile ? formatShortTime(sfx.duration) : `${sfx.category} · ${formatShortTime(sfx.duration)}`}
+                        </div>
                       </div>
                     </div>
-                  </div>
+                  );
+                }
 
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (onAddSfxToTimeline) {
-                        onAddSfxToTimeline(sfx.id);
-                      }
-                    }}
-                    disabled={!hasRenderableClips}
-                    className="glow-btn px-2.5 py-1 rounded bg-emerald-500/20 hover:bg-emerald-500/35 border border-emerald-400/40 text-[11px] font-semibold text-emerald-100 flex items-center gap-1 shrink-0 disabled:opacity-40"
-                    title="Add sound effect to audio track"
+                return (
+                  <div
+                    key={sfx.id}
+                    style={{ padding: `${listPadPx + 1}px` }}
+                    className="glow-card group flex items-center justify-between gap-2 rounded-lg bg-[#141822] hover:bg-[#1B212F] border border-white/[0.06]"
                   >
-                    <Plus className="w-3 h-3" />
-                    <span>Add</span>
-                  </button>
-                </div>
-              );
-            })}
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <button
+                        type="button"
+                        onClick={() => handleToggleSfxPreview(sfx)}
+                        style={{ width: `${listIconBoxPx}px`, height: `${listIconBoxPx}px` }}
+                        className={`rounded-md shrink-0 flex items-center justify-center border transition-colors ${
+                          isPlaying
+                            ? 'bg-emerald-500 text-black border-emerald-400'
+                            : 'bg-[#07090F] text-emerald-400 border-white/[0.1] hover:border-emerald-400/50'
+                        }`}
+                        title={isPlaying ? 'Stop preview' : 'Preview audio effect'}
+                      >
+                        {isPlaying ? <Square className="w-3 h-3 fill-current" /> : <Play className="w-3 h-3 ml-0.5 fill-current" />}
+                      </button>
+                      <div className="min-w-0">
+                        <div className={`${isLargeTile ? 'text-[13px]' : isCompactTile ? 'text-[11px]' : 'text-xs'} font-semibold text-slate-200 truncate`}>
+                          {sfx.label}
+                        </div>
+                        <div className="text-[11px] text-slate-500 truncate mt-0.5">
+                          {sfx.category} · {formatShortTime(sfx.duration)}
+                        </div>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (onAddSfxToTimeline) {
+                          onAddSfxToTimeline(sfx.id);
+                        }
+                      }}
+                      disabled={!hasRenderableClips}
+                      className="glow-btn px-2.5 py-1 rounded bg-emerald-500/20 hover:bg-emerald-500/35 border border-emerald-400/40 text-[11px] font-semibold text-emerald-100 flex items-center gap-1 shrink-0 disabled:opacity-40"
+                      title="Add sound effect to audio track"
+                    >
+                      <Plus className="w-3 h-3" />
+                      <span>Add</span>
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
           </div>
         </div>
       )}
@@ -1948,9 +2533,23 @@ export function MediaBin({
                 Auto-Ducking
               </span>
             </div>
+            <BinViewControls
+              viewMode={viewModesByTab.music}
+              onChangeViewMode={(mode) => handleSetTabViewMode('music', mode)}
+              tileSize={binTileSize}
+              onChangeTileSize={handleSetBinTileSize}
+            />
           </div>
 
-          <div className="flex-1 overflow-y-auto studio-scroll p-3 space-y-2.5">
+          <div className="flex-1 overflow-y-auto studio-scroll p-3">
+            <div
+              className={viewModesByTab.music === 'grid' ? 'grid gap-2' : 'space-y-2.5'}
+              style={
+                viewModesByTab.music === 'grid'
+                  ? { gridTemplateColumns: `repeat(auto-fill, minmax(${binTileSize}px, 1fr))` }
+                  : undefined
+              }
+            >
             {FAMOUS_MUSIC_CATALOG.filter(
               (track) =>
                 (musicCategory === 'All' || track.category === musicCategory) &&
@@ -1962,11 +2561,66 @@ export function MediaBin({
             ).map((track) => {
               const isPlaying = playingMusicId === track.id;
               const selectedDuration = musicDurations[track.id] ?? track.defaultDuration;
-              return (
+              return viewModesByTab.music === 'grid' ? (
                 <div
                   key={track.id}
-                  className="glow-card group flex flex-col p-2.5 rounded-lg bg-[#141822] hover:bg-[#1B212F] border border-white/[0.07] transition-all"
+                  className={`glow-card group flex flex-col justify-between rounded-lg bg-[#141822] hover:bg-[#1B212F] border border-white/[0.07] transition-all ${
+                    isCompactTile ? 'p-1.5 gap-1.5' : 'p-2.5 gap-2'
+                  }`}
+                  style={{ borderTopWidth: '3px', borderTopColor: track.accent }}
+                >
+                  <div className="flex items-center justify-between gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => handleToggleMusicPreview(track)}
+                      style={{
+                        width: `${Math.round(clamp(binTileSize * 0.24, 24, 38))}px`,
+                        height: `${Math.round(clamp(binTileSize * 0.24, 24, 38))}px`,
+                      }}
+                      className={`rounded-md shrink-0 flex items-center justify-center border transition-colors ${
+                        isPlaying
+                          ? 'bg-violet-500 text-white border-violet-400 animate-pulse'
+                          : 'bg-[#07090F] text-violet-400 border-white/[0.1] hover:border-violet-400/50'
+                      }`}
+                      title={isPlaying ? 'Stop music preview' : 'Preview track (45s)'}
+                    >
+                      {isPlaying ? (
+                        <Square className="w-3 h-3 fill-current" />
+                      ) : (
+                        <Play className="w-3 h-3 ml-0.5 fill-current" />
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onAddMusicToTimeline?.(
+                          track.id,
+                          selectedDuration === 0 ? undefined : selectedDuration
+                        )
+                      }
+                      className="glow-btn w-6 h-6 rounded bg-violet-500/25 hover:bg-violet-500/40 border border-violet-400/40 text-violet-100 flex items-center justify-center shrink-0"
+                      title="Add BGM to timeline"
+                    >
+                      <Plus className="w-3 h-3" />
+                    </button>
+                  </div>
+                  <div className="min-w-0">
+                    <div className={`${isCompactTile ? 'text-[10px]' : 'text-xs'} font-semibold text-slate-100 truncate`}>
+                      {track.label}
+                    </div>
+                    {!isCompactTile && (
+                      <div className="text-[10px] text-slate-400 truncate mt-0.5">
+                        {track.category}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <div
+                  key={track.id}
+                  className="glow-card group flex flex-col rounded-lg bg-[#141822] hover:bg-[#1B212F] border border-white/[0.07] transition-all"
                   style={{
+                    padding: `${listPadPx + 2}px`,
                     borderLeftWidth: '3px',
                     borderLeftColor: track.accent,
                   }}
@@ -1976,7 +2630,8 @@ export function MediaBin({
                       <button
                         type="button"
                         onClick={() => handleToggleMusicPreview(track)}
-                        className={`w-7 h-7 rounded-md shrink-0 flex items-center justify-center border mt-0.5 transition-colors ${
+                        style={{ width: `${listIconBoxPx}px`, height: `${listIconBoxPx}px` }}
+                        className={`rounded-md shrink-0 flex items-center justify-center border mt-0.5 transition-colors ${
                           isPlaying
                             ? 'bg-violet-500 text-white border-violet-400 shadow-md shadow-violet-500/30 animate-pulse'
                             : 'bg-[#07090F] text-violet-400 border-white/[0.1] hover:border-violet-400/50'
@@ -1991,7 +2646,9 @@ export function MediaBin({
                       </button>
                       <div className="min-w-0">
                         <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className="text-xs font-semibold text-slate-100">{track.label}</span>
+                          <span className={`${isLargeTile ? 'text-[13px]' : isCompactTile ? 'text-[11px]' : 'text-xs'} font-semibold text-slate-100`}>
+                            {track.label}
+                          </span>
                           <span
                             className="px-1.5 py-0.2 rounded text-[9px] font-medium border"
                             style={{
@@ -2061,6 +2718,7 @@ export function MediaBin({
                 </div>
               );
             })}
+            </div>
           </div>
         </div>
       )}
@@ -2086,7 +2744,7 @@ export function MediaBin({
             </div>
           </div>
 
-          <div className="p-3 border-b border-white/[0.08]">
+          <div className="p-3 border-b border-white/[0.08] space-y-2">
             <SectionSearchBar
               value={
                 fxSubTab === 'effects'
@@ -2111,6 +2769,12 @@ export function MediaBin({
                   : setTransitionsQuery
               }
               placeholder={`Search ${fxSubTab}...`}
+            />
+            <BinViewControls
+              viewMode={viewModesByTab.transitions}
+              onChangeViewMode={(mode) => handleSetTabViewMode('transitions', mode)}
+              tileSize={binTileSize}
+              onChangeTileSize={handleSetBinTileSize}
             />
           </div>
 
@@ -2174,9 +2838,16 @@ export function MediaBin({
                   </div>
                 </div>
 
-                <div className="space-y-2 pt-0.5">
+                <div
+                  className={viewModesByTab.transitions === 'grid' ? 'grid gap-2 pt-0.5' : 'space-y-2 pt-0.5'}
+                  style={
+                    viewModesByTab.transitions === 'grid'
+                      ? { gridTemplateColumns: `repeat(auto-fill, minmax(${binTileSize}px, 1fr))` }
+                      : undefined
+                  }
+                >
                   {filteredEffects.length === 0 ? (
-                    <div className="py-8 text-center text-xs text-slate-500">
+                    <div className="py-8 text-center text-xs text-slate-500 col-span-full">
                       No matching effects found.
                     </div>
                   ) : (
@@ -2199,7 +2870,14 @@ export function MediaBin({
                             e.dataTransfer.effectAllowed = 'copy';
                           }}
                           title="Right-click for FX strength & glow settings"
-                          className={`glow-card p-2.5 rounded-lg bg-[#141822] border border-white/[0.06] space-y-2 ${
+                          style={viewModesByTab.transitions === 'list' ? { padding: `${listPadPx + 1}px` } : undefined}
+                          className={`glow-card rounded-lg bg-[#141822] border border-white/[0.06] ${
+                            viewModesByTab.transitions === 'grid'
+                              ? isCompactTile
+                                ? 'p-1.5 flex flex-col justify-between gap-1.5'
+                                : 'p-2 flex flex-col justify-between gap-2'
+                              : 'space-y-2'
+                          } ${
                             isReady ? 'cursor-grab active:cursor-grabbing' : ''
                           }`}
                         >
@@ -2292,9 +2970,16 @@ export function MediaBin({
                   </div>
                 </div>
 
-                <div className="space-y-2 pt-0.5">
+                <div
+                  className={viewModesByTab.transitions === 'grid' ? 'grid gap-2 pt-0.5' : 'space-y-2 pt-0.5'}
+                  style={
+                    viewModesByTab.transitions === 'grid'
+                      ? { gridTemplateColumns: `repeat(auto-fill, minmax(${binTileSize}px, 1fr))` }
+                      : undefined
+                  }
+                >
                   {filteredFrames.length === 0 ? (
-                    <div className="py-8 text-center text-xs text-slate-500">
+                    <div className="py-8 text-center text-xs text-slate-500 col-span-full">
                       No matching frames found.
                     </div>
                   ) : (
@@ -2317,7 +3002,14 @@ export function MediaBin({
                             e.dataTransfer.effectAllowed = 'copy';
                           }}
                           title="Right-click for frame thickness & color settings"
-                          className={`glow-card p-2.5 rounded-lg bg-[#141822] border border-white/[0.06] space-y-2 ${
+                          style={viewModesByTab.transitions === 'list' ? { padding: `${listPadPx + 1}px` } : undefined}
+                          className={`glow-card rounded-lg bg-[#141822] border border-white/[0.06] ${
+                            viewModesByTab.transitions === 'grid'
+                              ? isCompactTile
+                                ? 'p-1.5 flex flex-col justify-between gap-1.5'
+                                : 'p-2 flex flex-col justify-between gap-2'
+                              : 'space-y-2'
+                          } ${
                             isReady ? 'cursor-grab active:cursor-grabbing' : ''
                           }`}
                         >
@@ -2399,9 +3091,16 @@ export function MediaBin({
                   )}
                 </div>
 
-                <div className="space-y-2 pt-0.5">
+                <div
+                  className={viewModesByTab.transitions === 'grid' ? 'grid gap-2 pt-0.5' : 'space-y-2 pt-0.5'}
+                  style={
+                    viewModesByTab.transitions === 'grid'
+                      ? { gridTemplateColumns: `repeat(auto-fill, minmax(${binTileSize}px, 1fr))` }
+                      : undefined
+                  }
+                >
                   {customMasks.length > 0 && (
-                    <div className="space-y-1.5 pb-2 border-b border-white/[0.08]">
+                    <div className="space-y-1.5 pb-2 border-b border-white/[0.08] col-span-full">
                       <span className="text-[11px] font-medium text-sky-300">Your Custom PNG Masks</span>
                       {customMasks.map((cm) => (
                         <div
@@ -2498,7 +3197,14 @@ export function MediaBin({
                   </div>
                 </div>
 
-                <div className="space-y-2 pt-0.5">
+                <div
+                  className={viewModesByTab.transitions === 'grid' ? 'grid gap-2 pt-0.5' : 'space-y-2 pt-0.5'}
+                  style={
+                    viewModesByTab.transitions === 'grid'
+                      ? { gridTemplateColumns: `repeat(auto-fill, minmax(${binTileSize}px, 1fr))` }
+                      : undefined
+                  }
+                >
                   {ANIMATION_PRESETS.filter(
                     (anim) =>
                       (animCategory === 'All' || anim.category === animCategory) &&
@@ -2508,7 +3214,12 @@ export function MediaBin({
                   ).map((anim: AnimationPresetInfo) => (
                     <div
                       key={anim.id}
-                      className="glow-card p-2.5 rounded-lg bg-[#141822] border border-white/[0.06] flex items-center justify-between gap-2"
+                      style={viewModesByTab.transitions === 'list' ? { padding: `${listPadPx + 1}px` } : undefined}
+                      className={`glow-card rounded-lg bg-[#141822] border border-white/[0.06] ${
+                        viewModesByTab.transitions === 'grid'
+                          ? 'p-2 flex flex-col justify-between gap-2'
+                          : 'flex items-center justify-between gap-2'
+                      }`}
                     >
                       <div className="min-w-0">
                         <div className="text-xs font-semibold text-slate-200">{anim.label}</div>
@@ -2554,9 +3265,16 @@ export function MediaBin({
                   )}
                 </div>
 
-                <div className="space-y-2 pt-0.5">
+                <div
+                  className={viewModesByTab.transitions === 'grid' ? 'grid gap-2 pt-0.5' : 'space-y-2 pt-0.5'}
+                  style={
+                    viewModesByTab.transitions === 'grid'
+                      ? { gridTemplateColumns: `repeat(auto-fill, minmax(${binTileSize}px, 1fr))` }
+                      : undefined
+                  }
+                >
                   {filteredTransitions.length === 0 ? (
-                    <div className="py-8 text-center text-xs text-slate-500">
+                    <div className="py-8 text-center text-xs text-slate-500 col-span-full">
                       No matching transitions found.
                     </div>
                   ) : (
@@ -2667,77 +3385,155 @@ export function MediaBin({
         </div>
       )}
 
-      {tab === 'backdrops' && (
-        <div className="flex-1 flex flex-col min-h-0">
-          <div className="p-3 border-b border-white/[0.08]">
-            <SectionSearchBar
-              value={motionQuery}
-              onChange={setMotionQuery}
-              placeholder="Search motion backdrops..."
-            />
-          </div>
+      {tab === 'backdrops' && (() => {
+        const motionNeedle = motionQuery.trim().toLowerCase();
+        const filteredMotionAssets = motionNeedle
+          ? motionAssets.filter((a) => a.name.toLowerCase().includes(motionNeedle))
+          : motionAssets;
+        return (
+          <div className="flex-1 flex flex-col min-h-0">
+            <div className="p-3 border-b border-white/[0.08] space-y-2">
+              <SectionSearchBar
+                value={motionQuery}
+                onChange={setMotionQuery}
+                placeholder="Search motion backdrops..."
+              />
+              <BinViewControls
+                viewMode={viewModesByTab.backdrops}
+                onChangeViewMode={(mode) => handleSetTabViewMode('backdrops', mode)}
+                tileSize={binTileSize}
+                onChangeTileSize={handleSetBinTileSize}
+              />
+            </div>
 
-          <div className="flex-1 overflow-y-auto studio-scroll p-3 space-y-2">
-            <p className="text-xs text-slate-400 pb-1">
-              Procedural GPU motion backgrounds for fast intro cards and loops.
-            </p>
-            {motionAssets.length === 0 ? (
-              <div className="py-8 text-center text-xs text-slate-500">
-                No matching motion backdrops found.
-              </div>
-            ) : (
-              motionAssets.map((asset) => (
-                <div
-                  key={asset.id}
-                  draggable
-                  onContextMenu={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    onOpenProperties({ kind: 'asset', assetId: asset.id });
-                  }}
-                  onDragStart={(e) => {
-                    e.dataTransfer.setData('application/x-framecut-asset', asset.id);
-                    e.dataTransfer.setData('application/x-framecut-kind-v', '1');
-                    e.dataTransfer.effectAllowed = 'copy';
-                  }}
-                  title="Right-click for motion backdrop duration & look settings"
-                  className="glow-card group flex items-center gap-2.5 p-2.5 rounded-lg bg-[#141822] hover:bg-[#1B212F] border border-white/[0.06] cursor-grab"
-                >
-                  <div
-                    className="w-11 h-8 rounded shrink-0 border border-white/[0.08] flex items-center justify-center"
-                    style={{
-                      background:
-                        asset.motionVariant === 'amber-horizon'
-                          ? 'linear-gradient(135deg, #0F172A, #92400E, #F59E0B)'
-                          : asset.motionVariant === 'kinetic-grid'
-                          ? 'radial-gradient(circle, rgba(59,130,246,0.45), #090D14)'
-                          : 'linear-gradient(135deg, #0B1120, #1D4ED8, #0F172A)',
-                    }}
-                  >
-                    <Sparkles className="w-3.5 h-3.5 text-white/80" />
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <div className="text-xs font-medium text-slate-200 truncate">
-                      {asset.name}
-                    </div>
-                    <div className="text-[11px] text-slate-500 font-mono">
-                      Motion · {formatShortTime(asset.duration)}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => onAddAssetToTimeline(asset)}
-                    className="glow-btn w-7 h-7 rounded-md bg-white/[0.06] text-slate-300 hover:text-white border border-transparent flex items-center justify-center shrink-0"
-                    title="Add motion backdrop"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                  </button>
+            <div className="flex-1 overflow-y-auto studio-scroll p-3 space-y-2">
+              <p className="text-xs text-slate-400 pb-1">
+                Procedural GPU motion backgrounds for fast intro cards and loops.
+              </p>
+              {filteredMotionAssets.length === 0 ? (
+                <div className="py-8 text-center text-xs text-slate-500">
+                  No matching motion backdrops found.
                 </div>
-              ))
-            )}
+              ) : viewModesByTab.backdrops === 'grid' ? (
+                <div
+                  className="grid gap-2"
+                  style={{ gridTemplateColumns: `repeat(auto-fill, minmax(${binTileSize}px, 1fr))` }}
+                >
+                  {filteredMotionAssets.map((asset) => (
+                    <div
+                      key={asset.id}
+                      draggable
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        onOpenProperties({ kind: 'asset', assetId: asset.id });
+                      }}
+                      onDragStart={(e) => {
+                        e.dataTransfer.setData('application/x-framecut-asset', asset.id);
+                        e.dataTransfer.setData('application/x-framecut-kind-v', '1');
+                        e.dataTransfer.effectAllowed = 'copy';
+                      }}
+                      title="Right-click for motion backdrop duration & look settings"
+                      className="glow-card group rounded-lg bg-[#141822] hover:bg-[#1B212F] border border-white/[0.06] cursor-grab overflow-hidden flex flex-col"
+                    >
+                      <div
+                        className="relative aspect-video w-full border-b border-white/[0.06] flex items-center justify-center"
+                        style={{
+                          background:
+                            asset.motionVariant === 'amber-horizon'
+                              ? 'linear-gradient(135deg, #0F172A, #92400E, #F59E0B)'
+                              : asset.motionVariant === 'kinetic-grid'
+                              ? 'radial-gradient(circle, rgba(59,130,246,0.45), #090D14)'
+                              : 'linear-gradient(135deg, #0B1120, #1D4ED8, #0F172A)',
+                        }}
+                      >
+                        <Sparkles className="w-4 h-4 text-white/85" />
+                        <button
+                          type="button"
+                          onClick={() => onAddAssetToTimeline(asset)}
+                          className="glow-btn absolute top-1.5 right-1.5 w-6 h-6 rounded-md bg-black/65 text-slate-200 hover:text-white border border-white/[0.15] flex items-center justify-center"
+                          title="Add motion backdrop"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                        </button>
+                        <span className="pointer-events-none absolute bottom-1 left-1.5 text-[9.5px] font-mono text-white/85">
+                          {formatShortTime(asset.duration)}
+                        </span>
+                      </div>
+                      <div className={`${isCompactTile ? 'p-1.5' : 'p-2'} min-w-0`}>
+                        <div className={`${isCompactTile ? 'text-[10px]' : 'text-[11px]'} font-medium text-slate-200 truncate`}>
+                          {asset.name}
+                        </div>
+                        {!isCompactTile && (
+                          <div className="text-[10px] text-slate-500">Motion</div>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {filteredMotionAssets.map((asset) => (
+                    <div
+                      key={asset.id}
+                      draggable
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        onOpenProperties({ kind: 'asset', assetId: asset.id });
+                      }}
+                      onDragStart={(e) => {
+                        e.dataTransfer.setData('application/x-framecut-asset', asset.id);
+                        e.dataTransfer.setData('application/x-framecut-kind-v', '1');
+                        e.dataTransfer.effectAllowed = 'copy';
+                      }}
+                      title="Right-click for motion backdrop duration & look settings"
+                      style={{ padding: `${listPadPx}px` }}
+                      className="glow-card group flex items-center gap-2.5 rounded-lg bg-[#141822] hover:bg-[#1B212F] border border-white/[0.06] cursor-grab"
+                    >
+                      <div
+                        style={{ width: `${listThumbW}px`, height: `${listThumbH}px` }}
+                        className="rounded shrink-0 border border-white/[0.08] flex items-center justify-center"
+                        data-variant={asset.motionVariant}
+                      >
+                        <div
+                          className="w-full h-full rounded flex items-center justify-center"
+                          style={{
+                            background:
+                              asset.motionVariant === 'amber-horizon'
+                                ? 'linear-gradient(135deg, #0F172A, #92400E, #F59E0B)'
+                                : asset.motionVariant === 'kinetic-grid'
+                                ? 'radial-gradient(circle, rgba(59,130,246,0.45), #090D14)'
+                                : 'linear-gradient(135deg, #0B1120, #1D4ED8, #0F172A)',
+                          }}
+                        >
+                          <Sparkles className="w-3.5 h-3.5 text-white/80" />
+                        </div>
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className={`${isLargeTile ? 'text-[13px]' : isCompactTile ? 'text-[11px]' : 'text-xs'} font-medium text-slate-200 truncate`}>
+                          {asset.name}
+                        </div>
+                        <div className="text-[11px] text-slate-500 font-mono">
+                          Motion · {formatShortTime(asset.duration)}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onAddAssetToTimeline(asset)}
+                        className="glow-btn w-7 h-7 rounded-md bg-white/[0.06] text-slate-300 hover:text-white border border-transparent flex items-center justify-center shrink-0"
+                        title="Add motion backdrop"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
     </aside>
   );
 }

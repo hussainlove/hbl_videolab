@@ -122,6 +122,7 @@ interface InspectorProps {
   ) => void;
   onApplyTransitionToAll?: (transitionType: TransitionType, duration: number) => void;
   onSetBatchDuration?: (durationSeconds: number, rippleSequence?: boolean) => void;
+  externalToolFocus?: { query: string; nonce: number } | null;
   width?: number;
 }
 
@@ -288,6 +289,7 @@ export function Inspector({
   onApplySeamTransition,
   onApplyTransitionToAll,
   onSetBatchDuration,
+  externalToolFocus = null,
   width = 292,
 }: InspectorProps) {
   const fontInputRef = useRef<HTMLInputElement>(null);
@@ -310,6 +312,11 @@ export function Inspector({
   const [batchDurationInput, setBatchDurationInput] = useState('4');
   const [batchRippleSequence, setBatchRippleSequence] = useState(true);
   const [cutoutStatus, setCutoutStatus] = useState<CutoutStatusInfo>(() => getCutoutStatus());
+
+  useEffect(() => {
+    if (!externalToolFocus) return;
+    setClipSettingSearch(externalToolFocus.query);
+  }, [externalToolFocus]);
 
   useEffect(() => {
     return subscribeCutoutUpdates(() => {
@@ -452,25 +459,30 @@ export function Inspector({
         style={{ '--panel-w': `${width}px` } as React.CSSProperties}
         className="@container w-full lg:w-[var(--panel-w)] shrink-0 min-w-0 studio-panel lg:border-l border-white/[0.08] flex flex-col h-full overflow-y-auto overflow-x-hidden studio-scroll"
       >
-        <div className="px-3 @[260px]:px-4 py-3.5 border-b border-white/[0.08] flex items-center justify-between gap-2">
-          <div className="min-w-0">
-            <div className="text-xs font-semibold text-slate-100 truncate">
-              {selectedClips.length} Clips Selected
-            </div>
-            <div className="text-[11px] text-slate-500 font-mono mt-0.5 truncate">
-              {formatShortTime(earliest)} – {formatShortTime(latest)}
+        <div className="px-3 @[260px]:px-3.5 py-2.5 bg-[#070A11] border-b border-white/[0.08] flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="w-6 h-6 rounded-md bg-sky-500/15 border border-sky-400/35 text-sky-300 flex items-center justify-center shrink-0">
+              <Layers className="w-3.5 h-3.5" aria-hidden="true" />
+            </span>
+            <div className="min-w-0">
+              <div className="text-[11.5px] font-semibold text-slate-100 truncate">
+                {selectedClips.length} Clips Selected
+              </div>
+              <div className="text-[10px] text-slate-400 font-mono truncate">
+                {formatShortTime(earliest)} – {formatShortTime(latest)}
+              </div>
             </div>
           </div>
           <button
             type="button"
             onClick={onClearSelection}
-            className="glow-btn text-xs text-slate-400 hover:text-white px-2 py-1 rounded border border-transparent shrink-0"
+            className="glow-btn text-[11px] font-medium text-slate-300 hover:text-white px-2 py-1 bg-white/[0.04] rounded-md border border-white/[0.08] shrink-0"
           >
             Clear
           </button>
         </div>
 
-        <div className="px-3 @[260px]:px-4 py-2.5 border-b border-white/[0.08]">
+        <div className="px-3 @[260px]:px-3.5 py-2 bg-[#0C101A] border-b border-white/[0.08]">
           <InspectorSearchInput
             value={batchSearch}
             onChange={setBatchSearch}
@@ -914,11 +926,20 @@ export function Inspector({
         style={{ '--panel-w': `${width}px` } as React.CSSProperties}
         className="@container w-full lg:w-[var(--panel-w)] shrink-0 min-w-0 studio-panel lg:border-l border-white/[0.08] flex flex-col h-full overflow-y-auto overflow-x-hidden studio-scroll"
       >
-        <div className="px-3 @[260px]:px-4 py-3.5 border-b border-white/[0.08] space-y-2.5">
-          <h2 className="text-xs font-semibold text-slate-100 tracking-wide flex items-center justify-between">
-            <span>Details</span>
-            <span className="text-[11px] font-medium text-teal-400">Studio</span>
-          </h2>
+        <div className="px-3 @[260px]:px-3.5 py-2.5 bg-[#070A11] border-b border-white/[0.08] flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="w-6 h-6 rounded-md bg-teal-500/15 border border-teal-400/35 text-teal-300 flex items-center justify-center shrink-0">
+              <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+            </span>
+            <h2 className="text-[11.5px] font-semibold text-slate-100 tracking-wide truncate">
+              Inspector
+            </h2>
+          </div>
+          <span className="text-[10px] font-mono font-semibold text-teal-300 bg-teal-500/12 border border-teal-400/30 rounded px-1.5 py-0.5 shrink-0">
+            {aspectRatio}
+          </span>
+        </div>
+        <div className="px-3 @[260px]:px-3.5 py-2 bg-[#0C101A] border-b border-white/[0.08]">
           <InspectorSearchInput
             value={seqSearch}
             onChange={setSeqSearch}
@@ -1096,13 +1117,18 @@ export function Inspector({
       className="@container w-full lg:w-[var(--panel-w)] shrink-0 min-w-0 studio-panel lg:border-l border-white/[0.08] flex flex-col h-full overflow-y-auto overflow-x-hidden studio-scroll"
     >
       {/* Header */}
-      <div className="px-3 @[260px]:px-4 py-3.5 border-b border-white/[0.08] flex items-center justify-between gap-2">
-        <div className="min-w-0">
-          <div className="text-xs font-semibold text-slate-100 truncate">
-            {selectedClip.name}
-          </div>
-          <div className="text-[11px] text-slate-500 font-mono mt-0.5 truncate">
-            {selectedClip.track} · {formatShortTime(selectedClip.duration)}
+      <div className="px-3 @[260px]:px-3.5 py-2.5 bg-[#070A11] border-b border-white/[0.08] flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="w-6 h-6 rounded-md bg-teal-500/15 border border-teal-400/35 text-teal-300 flex items-center justify-center shrink-0">
+            <Crosshair className="w-3.5 h-3.5" aria-hidden="true" />
+          </span>
+          <div className="min-w-0">
+            <div className="text-[11.5px] font-semibold text-slate-100 truncate">
+              {selectedClip.name}
+            </div>
+            <div className="text-[10px] text-slate-400 font-mono truncate">
+              {selectedClip.track} · {formatShortTime(selectedClip.duration)}
+            </div>
           </div>
         </div>
         {isRenderable && (
@@ -1139,7 +1165,7 @@ export function Inspector({
                 keyframes: [],
               })
             }
-            className="glow-btn p-1.5 text-slate-400 hover:text-white rounded-md border border-transparent shrink-0"
+            className="glow-btn p-1.5 text-slate-300 hover:text-white bg-white/[0.04] rounded-md border border-white/[0.08] shrink-0"
             title="Reset clip adjustments"
           >
             <RotateCcw className="w-3.5 h-3.5" />
@@ -1147,7 +1173,7 @@ export function Inspector({
         )}
       </div>
 
-      <div className="px-3 @[260px]:px-4 py-2.5 border-b border-white/[0.08]">
+      <div className="px-3 @[260px]:px-3.5 py-2 bg-[#0C101A] border-b border-white/[0.08]">
         <InspectorSearchInput
           value={clipSettingSearch}
           onChange={setClipSettingSearch}
@@ -2496,9 +2522,10 @@ export function Inspector({
                       }
                       className="w-full px-2.5 py-1.5 text-xs text-slate-100 bg-[#0B0F17] border border-white/[0.1] rounded-lg focus:outline-none focus:border-sky-400"
                     >
-                      <option value="auto">Auto Smart AI (RMBG-1.4 + Video GPU)</option>
-                      <option value="rmbg">Universal HD (RMBG-1.4 — Any Character/Object)</option>
-                      <option value="portrait">Portrait AI (MediaPipe Real-Time Video)</option>
+                      <option value="auto">Auto Smart AI (ORMBG Studio + Hair AI)</option>
+                      <option value="birefnet">BiRefNet Pro Ultra (Fine Hair, Fur & Edges)</option>
+                      <option value="rmbg">ORMBG Studio HD (Fast Universal Matte)</option>
+                      <option value="portrait">Portrait Hair AI (Real-Time Video GPU)</option>
                     </select>
                   </div>
 
@@ -2527,7 +2554,7 @@ export function Inspector({
                   />
 
                   <p className="text-[10.5px] text-slate-400 leading-relaxed">
-                    Neural matte extraction preserves dark hair, black outfits, and skin detail with zero character damage.
+                    Guided matte refinement + color decontamination cleanly isolates hair strands, dark outfits, and soft edges with zero background halo.
                   </p>
                 </div>
               )}
@@ -3635,7 +3662,7 @@ export function Inspector({
         )}
 
         {/* Transform & Motion (Visual Clips) */}
-        {isVisual && showSection('transform motion ken burns camera pan zoom keyframes start end scale position rotation opacity') && (() => {
+        {isVisual && showSection('crop framing aspect fill fit transform motion ken burns camera pan zoom keyframes start end scale position rotation opacity') && (() => {
           const isPanZoom = selectedClip.kenBurns === 'pan-zoom';
           const pzStartScale = selectedClip.panZoomStartScale ?? 100;
           const pzStartX = selectedClip.panZoomStartX ?? 0;
@@ -3984,13 +4011,13 @@ export function Inspector({
         })()}
 
         {/* Color Grade (Visual Clips) */}
-        {isVisual && showSection('color grade filter preset brightness contrast saturation temperature warmth vignette blur') && (
+        {isVisual && showSection('color grade filter preset 4k 8k hdr dolby imax crystal studio portrait night noir brightness contrast saturation temperature warmth vignette blur') && (
           <div className="pt-4 border-t border-white/[0.08] space-y-3.5">
-            <div className="text-xs font-medium text-slate-300">Color Grade</div>
+            <div className="text-xs font-medium text-slate-300">Color Grade &amp; HD / HDR Filters</div>
             <InspectorSearchInput
               value={colorSearch}
               onChange={setColorSearch}
-              placeholder="Search color presets..."
+              placeholder="Search filters (4K, 8K, HDR, Dolby, cinema)..."
             />
             <div className="grid grid-cols-2 @[250px]:grid-cols-3 gap-1.5">
               {filteredFilterPresetKeys.map((presetKey) => {

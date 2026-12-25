@@ -137,7 +137,7 @@ export function SaveLocationModal({
             suggestedName: normalized,
             types: [
               {
-                description: 'HBL videolab Project (.json)',
+                description: 'HBL VidEdit Project (.json)',
                 accept: { 'application/json': ['.framecut.json', '.json'] },
               },
             ],

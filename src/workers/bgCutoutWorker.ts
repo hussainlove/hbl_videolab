@@ -47,9 +47,12 @@ interface TransformersCutoutModule {
   };
 }
 
+export type CutoutWorkerEnginePref = 'auto' | 'ormbg' | 'birefnet';
+
 export interface BgCutoutWorkerRequest {
   id: string;
   type: 'preload' | 'segment';
+  preferredEngine?: CutoutWorkerEnginePref;
   rgba?: Uint8ClampedArray;
   width?: number;
   height?: number;
@@ -83,14 +86,31 @@ export type BgCutoutWorkerResponse =
       message: string;
     };
 
-let transformersPromise: Promise<TransformersCutoutModule> | null = null;
-let loadedBundlePromise: Promise<{
+interface LoadedCutoutBundle {
+  enginePref: CutoutWorkerEnginePref;
   modelId: string;
   model: (inputs: Record<string, unknown>) => Promise<Record<string, TensorLike>>;
   processor: (image: RawImageLike) => Promise<{ pixel_values: TensorLike }>;
   RawImage: TransformersCutoutModule['RawImage'];
-}> | null = null;
+}
+
+let transformersPromise: Promise<TransformersCutoutModule> | null = null;
+let loadedBundlePromise: Promise<LoadedCutoutBundle> | null = null;
+let loadedBundlePref: CutoutWorkerEnginePref | null = null;
 let fetchGuardInstalled = false;
+
+async function hasWebGpuAdapter(): Promise<boolean> {
+  try {
+    const nav = self.navigator as unknown as {
+      gpu?: { requestAdapter?: () => Promise<unknown | null> };
+    };
+    if (!nav?.gpu?.requestAdapter) return false;
+    const adapter = await nav.gpu.requestAdapter();
+    return Boolean(adapter);
+  } catch {
+    return false;
+  }
+}
 
 async function purgeCorruptCachedUrl(url: string): Promise<void> {
   if (typeof caches === 'undefined' || !url) return;
@@ -167,21 +187,66 @@ async function loadTransformers(): Promise<TransformersCutoutModule> {
   return transformersPromise;
 }
 
-const CUTOUT_MODEL_CANDIDATES: Array<{
+interface CutoutModelCandidate {
   modelId: string;
-  dtype: 'q8' | 'fp32';
+  dtype: 'fp16' | 'q8' | 'fp32';
+  device: 'webgpu' | 'wasm';
   useCustomConfig: boolean;
-}> = [
-  { modelId: 'briaai/RMBG-1.4', dtype: 'q8', useCustomConfig: true },
-  { modelId: 'briaai/RMBG-1.4', dtype: 'fp32', useCustomConfig: true },
-  { modelId: 'Xenova/modnet', dtype: 'q8', useCustomConfig: false },
-  { modelId: 'Xenova/modnet', dtype: 'fp32', useCustomConfig: false },
-];
+}
 
-async function getCutoutModelBundle(jobId: string) {
+function buildCutoutModelCandidates(
+  pref: CutoutWorkerEnginePref,
+  webGpuReady: boolean
+): CutoutModelCandidate[] {
+  const birefnetGroup: CutoutModelCandidate[] = [
+    ...(webGpuReady
+      ? [{ modelId: 'onnx-community/BiRefNet_lite-ONNX', dtype: 'fp16' as const, device: 'webgpu' as const, useCustomConfig: true }]
+      : []),
+    { modelId: 'onnx-community/BiRefNet_lite-ONNX', dtype: 'fp16', device: 'wasm', useCustomConfig: true },
+    { modelId: 'onnx-community/BiRefNet_lite-ONNX', dtype: 'fp32', device: 'wasm', useCustomConfig: true },
+  ];
+
+  const ormbgGroup: CutoutModelCandidate[] = [
+    ...(webGpuReady
+      ? [{ modelId: 'onnx-community/ormbg-ONNX', dtype: 'fp16' as const, device: 'webgpu' as const, useCustomConfig: false }]
+      : []),
+    { modelId: 'onnx-community/ormbg-ONNX', dtype: 'q8', device: 'wasm', useCustomConfig: false },
+    { modelId: 'onnx-community/ormbg-ONNX', dtype: 'fp32', device: 'wasm', useCustomConfig: false },
+  ];
+
+  const modnetFallback: CutoutModelCandidate[] = [
+    { modelId: 'Xenova/modnet', dtype: 'q8', device: 'wasm', useCustomConfig: false },
+    { modelId: 'Xenova/modnet', dtype: 'fp32', device: 'wasm', useCustomConfig: false },
+  ];
+
+  if (pref === 'birefnet') {
+    return [...birefnetGroup, ...ormbgGroup, ...modnetFallback];
+  }
+  // Default 'auto' and 'ormbg': ORMBG 1024px Studio HD primary + BiRefNet_lite + MODNet safety fallback
+  return [...ormbgGroup, ...birefnetGroup, ...modnetFallback];
+}
+
+async function getCutoutModelBundle(
+  jobId: string,
+  preferredEngine: CutoutWorkerEnginePref = 'auto'
+): Promise<LoadedCutoutBundle> {
+  const needsSwitch =
+    loadedBundlePromise &&
+    preferredEngine !== 'auto' &&
+    loadedBundlePref !== preferredEngine &&
+    !(loadedBundlePref === 'auto' && preferredEngine === 'ormbg');
+
+  if (needsSwitch) {
+    loadedBundlePromise = null;
+  }
+
   if (!loadedBundlePromise) {
-    loadedBundlePromise = (async () => {
-      const mod = await loadTransformers();
+    loadedBundlePref = preferredEngine;
+    loadedBundlePromise = (async (): Promise<LoadedCutoutBundle> => {
+      const [mod, webGpuReady] = await Promise.all([
+        loadTransformers(),
+        hasWebGpuAdapter(),
+      ]);
       const { AutoModel, AutoProcessor, RawImage } = mod;
 
       const progressTracker = new Map<string, number>();
@@ -220,8 +285,9 @@ async function getCutoutModelBundle(jobId: string) {
         }
       };
 
+      const candidates = buildCutoutModelCandidates(preferredEngine, webGpuReady);
       let lastErr: unknown = null;
-      for (const candidate of CUTOUT_MODEL_CANDIDATES) {
+      for (const candidate of candidates) {
         progressTracker.clear();
         try {
           self.postMessage({
@@ -238,12 +304,14 @@ async function getCutoutModelBundle(jobId: string) {
             }),
             AutoModel.from_pretrained(candidate.modelId, {
               dtype: candidate.dtype,
+              device: candidate.device,
               ...(candidate.useCustomConfig ? { config: { model_type: 'custom' } } : {}),
               progress_callback: makeProgressCb(candidate.modelId),
             }),
           ]);
 
           return {
+            enginePref: preferredEngine,
             modelId: candidate.modelId,
             model,
             processor,
@@ -259,6 +327,7 @@ async function getCutoutModelBundle(jobId: string) {
         : new Error('Failed to load background removal AI model.');
     })().catch((err) => {
       loadedBundlePromise = null;
+      loadedBundlePref = null;
       throw err;
     });
   }
@@ -363,7 +432,7 @@ function extractAlphaFromOutputTensor(
     if (v > maxV) maxV = v;
   }
 
-  // RMBG-1.4 outputs [0..1] probabilities; if another checkpoint outputs logits, apply sigmoid/normalize cleanly
+  // Handle [0..1] probabilities (ORMBG/MODNet), [0..255] bytes, or raw logits (BiRefNet)
   const isAlreadyProb = minV >= -0.05 && maxV <= 1.05;
   const isByteRange = !isAlreadyProb && minV >= 0 && maxV > 1.5 && maxV <= 255;
 
@@ -374,8 +443,8 @@ function extractAlphaFromOutputTensor(
     } else if (isByteRange) {
       floatPlane[i] = Math.max(0, Math.min(1, v / 255));
     } else {
-      // Sigmoid for unnormalized logits
-      floatPlane[i] = 1 / (1 + Math.exp(-v));
+      // Sigmoid for unnormalized logits (e.g. BiRefNet_lite)
+      floatPlane[i] = 1 / (1 + Math.exp(-Math.max(-24, Math.min(24, v))));
     }
   }
 
@@ -385,7 +454,7 @@ function extractAlphaFromOutputTensor(
 self.onmessage = async (event: MessageEvent<BgCutoutWorkerRequest>) => {
   const req = event.data;
   try {
-    const bundle = await getCutoutModelBundle(req.id);
+    const bundle = await getCutoutModelBundle(req.id, req.preferredEngine ?? 'auto');
     if (req.type === 'preload') {
       self.postMessage({
         id: req.id,
@@ -415,12 +484,17 @@ self.onmessage = async (event: MessageEvent<BgCutoutWorkerRequest>) => {
       try {
         outputs = await bundle.model({ [detectedInputKey]: pixel_values });
       } catch (inferErr) {
-        const altKey = detectedInputKey === 'pixel_values' ? 'input' : 'pixel_values';
+        const altKey = detectedInputKey === 'pixel_values' ? 'input_image' : 'pixel_values';
         const msg = inferErr instanceof Error ? inferErr.message : String(inferErr);
         if (!msg.includes('Missing the following inputs')) throw inferErr;
-        outputs = await bundle.model({ [altKey]: pixel_values });
+        try {
+          outputs = await bundle.model({ [altKey]: pixel_values });
+        } catch {
+          outputs = await bundle.model({ input: pixel_values });
+        }
       }
       const outTensor =
+        outputs.output_image ??
         outputs.output ??
         outputs.alphas ??
         outputs.logits ??

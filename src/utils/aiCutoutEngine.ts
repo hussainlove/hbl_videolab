@@ -3,10 +3,11 @@ import type { OutlineEffectPreset } from '../types/editor';
 import type {
   BgCutoutWorkerRequest,
   BgCutoutWorkerResponse,
+  CutoutWorkerEnginePref,
 } from '../workers/bgCutoutWorker';
 import { clamp } from './time';
 
-export type CutoutModelMode = 'auto' | 'rmbg' | 'portrait';
+export type CutoutModelMode = 'auto' | 'birefnet' | 'rmbg' | 'portrait';
 
 export interface CutoutStatusInfo {
   state: 'idle' | 'loading' | 'processing' | 'ready' | 'error';
@@ -17,7 +18,9 @@ export interface CutoutStatusInfo {
 
 const MEDIAPIPE_WASM_URL =
   'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/wasm';
-const MEDIAPIPE_SELFIE_MODEL_URL =
+const MEDIAPIPE_MULTICLASS_MODEL_URL =
+  'https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/latest/selfie_multiclass_256x256.tflite';
+const MEDIAPIPE_SELFIE_LEGACY_URL =
   'https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_segmenter/float16/latest/selfie_segmenter.tflite';
 
 const MAX_WORKER_INPUT_DIM = 1024;
@@ -274,6 +277,22 @@ function createOffscreen2dCanvas(width: number, height: number): HTMLCanvasEleme
   return c;
 }
 
+function formatCutoutModelName(modelId?: string, hdSuffix = false): string {
+  const id = (modelId || '').toLowerCase();
+  const suffix = hdSuffix ? ' HD' : '';
+  if (id.includes('birefnet')) return `BiRefNet Pro${suffix}`;
+  if (id.includes('ormbg')) return `ORMBG Studio${suffix}`;
+  if (id.includes('ben2')) return `BEN2 Studio${suffix}`;
+  if (id.includes('modnet')) return `MODNet${suffix}`;
+  return `Studio AI${suffix}`;
+}
+
+function resolveWorkerEnginePref(cutoutModel: CutoutModelMode): CutoutWorkerEnginePref {
+  if (cutoutModel === 'birefnet') return 'birefnet';
+  if (cutoutModel === 'rmbg') return 'ormbg';
+  return 'auto';
+}
+
 function getCutoutWorker(): Worker | null {
   if (typeof Worker === 'undefined') return null;
   if (!cutoutWorker) {
@@ -283,10 +302,10 @@ function getCutoutWorker(): Worker | null {
     cutoutWorker.onmessage = (event: MessageEvent<BgCutoutWorkerResponse>) => {
       const msg = event.data;
       if (msg.type === 'progress') {
-        const shortName = msg.modelId?.includes('RMBG') ? 'RMBG-1.4' : 'MODNet';
+        const shortName = formatCutoutModelName(msg.modelId);
         emitCutoutUpdate({
           state: 'loading',
-          engineLabel: `Loading ${shortName} AI`,
+          engineLabel: `Loading ${shortName}`,
           progress: msg.progress,
         });
         return;
@@ -334,7 +353,8 @@ function getCutoutWorker(): Worker | null {
 function runWorkerSegment(
   rgba: Uint8ClampedArray,
   width: number,
-  height: number
+  height: number,
+  preferredEngine: CutoutWorkerEnginePref = 'auto'
 ): Promise<{ alpha: Uint8Array; width: number; height: number; modelId: string }> {
   const worker = getCutoutWorker();
   if (!worker) {
@@ -346,6 +366,7 @@ function runWorkerSegment(
     const req: BgCutoutWorkerRequest = {
       id,
       type: 'segment',
+      preferredEngine,
       rgba,
       width,
       height,
@@ -400,9 +421,55 @@ function buildMaskCanvasFromAlphaBytes(
 }
 
 /**
- * Full-HD Edge-Guided Joint Bilateral Matte Refinement + Foreground Color Decontamination.
+ * Fast separable O(N) mean box filter for Guided Image Filtering.
+ */
+function boxFilterSeparable(
+  src: Float32Array,
+  dst: Float32Array,
+  tmp: Float32Array,
+  w: number,
+  h: number,
+  r: number
+): void {
+  // Horizontal pass using running sum
+  for (let y = 0; y < h; y++) {
+    const row = y * w;
+    let acc = src[row] * (r + 1);
+    for (let dx = 1; dx <= r; dx++) {
+      acc += src[row + (dx < w ? dx : w - 1)];
+    }
+    const winW = 2 * r + 1;
+    for (let x = 0; x < w; x++) {
+      tmp[row + x] = acc / winW;
+      const addX = x + r + 1;
+      const subX = x - r;
+      acc +=
+        src[row + (addX < w ? addX : w - 1)] -
+        src[row + (subX >= 0 ? subX : 0)];
+    }
+  }
+  // Vertical pass using running sum
+  const winH = 2 * r + 1;
+  for (let x = 0; x < w; x++) {
+    let acc = tmp[x] * (r + 1);
+    for (let dy = 1; dy <= r; dy++) {
+      acc += tmp[(dy < h ? dy : h - 1) * w + x];
+    }
+    for (let y = 0; y < h; y++) {
+      dst[y * w + x] = acc / winH;
+      const addY = y + r + 1;
+      const subY = y - r;
+      acc +=
+        tmp[(addY < h ? addY : h - 1) * w + x] -
+        tmp[(subY >= 0 ? subY : 0) * w + x];
+    }
+  }
+}
+
+/**
+ * Full-HD Guided Image Filter Matte Refinement + Foreground Color Decontamination.
  * Runs ONCE per image and caches both:
- * 1) A razor-sharp HD alpha mask locked to real RGB contours (up to 2560px)
+ * 1) A razor-smooth HD alpha mask locked to real hair/garment contours (up to 2560px)
  * 2) An edge-decontaminated HD RGB image (only semi-transparent fringe pixels are cleaned;
  *    solid interior pixels remain 100% untouched original HD quality).
  */
@@ -445,7 +512,6 @@ function buildHdRefinedImageCutout(
 
     let srcMaskBytes: Uint8ClampedArray;
     if (rawAlphaOrMask instanceof Uint8Array) {
-      // Smoothly upscale raw neural alpha bytes to HD dimensions
       const tmpRaw = buildMaskCanvasFromAlphaBytes(rawAlphaOrMask, rawW, rawH);
       if (!tmpRaw) return { maskCanvas: fallbackMask, decontaminatedCanvas: null };
       maskCtx.imageSmoothingEnabled = true;
@@ -463,63 +529,67 @@ function buildHdRefinedImageCutout(
 
     const total = hdW * hdH;
     const baseAlpha = new Float32Array(total);
+    const luma = new Float32Array(total);
     for (let i = 0; i < total; i++) {
-      baseAlpha[i] = srcMaskBytes[i * 4 + 3] / 255;
+      const p = i * 4;
+      baseAlpha[i] = srcMaskBytes[p + 3] / 255;
+      luma[i] = (0.299 * rgb[p] + 0.587 * rgb[p + 1] + 0.114 * rgb[p + 2]) / 255;
     }
 
+    // He et al. Fast Guided Image Filter (radius 4, eps = 0.006) aligns matte edges onto HD hair/contours
+    const guideR = hdW >= 720 || hdH >= 720 ? 4 : 3;
+    const eps = 0.006;
+    const tmp = new Float32Array(total);
+    const meanI = new Float32Array(total);
+    const meanP = new Float32Array(total);
+    const workA = new Float32Array(total);
+    const workB = new Float32Array(total);
+
+    boxFilterSeparable(luma, meanI, tmp, hdW, hdH, guideR);
+    boxFilterSeparable(baseAlpha, meanP, tmp, hdW, hdH, guideR);
+
+    for (let i = 0; i < total; i++) {
+      workA[i] = luma[i] * luma[i];
+      workB[i] = luma[i] * baseAlpha[i];
+    }
+    const corrII = new Float32Array(total);
+    const corrIP = new Float32Array(total);
+    boxFilterSeparable(workA, corrII, tmp, hdW, hdH, guideR);
+    boxFilterSeparable(workB, corrIP, tmp, hdW, hdH, guideR);
+
+    // Reuse corrII as aMap, corrIP as bMap
+    for (let i = 0; i < total; i++) {
+      const mI = meanI[i];
+      const mP = meanP[i];
+      const varI = Math.max(0, corrII[i] - mI * mI);
+      const covIP = corrIP[i] - mI * mP;
+      const a = covIP / (varI + eps);
+      const b = mP - a * mI;
+      corrII[i] = a;
+      corrIP[i] = b;
+    }
+
+    boxFilterSeparable(corrII, workA, tmp, hdW, hdH, guideR); // meanA
+    boxFilterSeparable(corrIP, workB, tmp, hdW, hdH, guideR); // meanB
+
     const refinedAlpha = new Uint8ClampedArray(total);
-    // 13-tap joint bilateral offsets (radius 2 + radius 1 core) guided by HD RGB edges
-    const taps = [
-      [-2, 0, 0.41], [2, 0, 0.41], [0, -2, 0.41], [0, 2, 0.41],
-      [-1, -1, 0.64], [1, -1, 0.64], [-1, 1, 0.64], [1, 1, 0.64],
-      [-1, 0, 0.8], [1, 0, 0.8], [0, -1, 0.8], [0, 1, 0.8],
-      [0, 0, 1.0],
-    ];
-    const invTwoSigmaColorSq = 1 / (2 * 24 * 24);
-
-    for (let y = 0; y < hdH; y++) {
-      const rowOff = y * hdW;
-      for (let x = 0; x < hdW; x++) {
-        const idx = rowOff + x;
-        const centerA = baseAlpha[idx];
-        // Fast skip for solid interior and pure background pixels
-        if (centerA <= 0.015) {
-          refinedAlpha[idx] = 0;
-          continue;
-        }
-        if (centerA >= 0.985) {
-          refinedAlpha[idx] = 255;
-          continue;
-        }
-
-        const p = idx * 4;
-        const cr = rgb[p];
-        const cg = rgb[p + 1];
-        const cb = rgb[p + 2];
-
-        let wSum = 0;
-        let aSum = 0;
-        for (let t = 0; t < taps.length; t++) {
-          const nx = x + taps[t][0];
-          const ny = y + taps[t][1];
-          if (nx < 0 || nx >= hdW || ny < 0 || ny >= hdH) continue;
-          const nIdx = ny * hdW + nx;
-          const np = nIdx * 4;
-          const dr = rgb[np] - cr;
-          const dg = rgb[np + 1] - cg;
-          const db = rgb[np + 2] - cb;
-          const colorDistSq = dr * dr + dg * dg + db * db;
-          const w = taps[t][2] * Math.exp(-colorDistSq * invTwoSigmaColorSq);
-          wSum += w;
-          aSum += w * baseAlpha[nIdx];
-        }
-
-        const guided = wSum > 0 ? aSum / wSum : centerA;
-        // Mild S-curve removes faint edge haze while preserving smooth anti-aliasing
-        const contrast = clamp((guided - 0.04) / 0.92, 0, 1);
-        const smooth = contrast * contrast * (3 - 2 * contrast);
-        refinedAlpha[idx] = Math.round(clamp(guided * 0.45 + smooth * 0.55, 0, 1) * 255);
+    for (let i = 0; i < total; i++) {
+      const rawA = baseAlpha[i];
+      if (rawA <= 0.01) {
+        refinedAlpha[i] = 0;
+        continue;
       }
+      if (rawA >= 0.99) {
+        refinedAlpha[i] = 255;
+        continue;
+      }
+      const q = clamp(workA[i] * luma[i] + workB[i], 0, 1);
+      // Protect confident foreground core while letting Guided Filter crisp hair/soft boundaries
+      const locked = rawA >= 0.92 ? Math.max(rawA, q) : rawA <= 0.06 ? Math.min(rawA, q) : q * 0.72 + rawA * 0.28;
+      // Gentle filmic S-curve trims low-alpha atmospheric haze without clipping fine hair strands
+      const t = clamp((locked - 0.03) / 0.94, 0, 1);
+      const smooth = t * t * (3 - 2 * t);
+      refinedAlpha[i] = Math.round(clamp(locked * 0.42 + smooth * 0.58, 0, 1) * 255);
     }
 
     // Write refined HD alpha into maskCanvas
@@ -541,13 +611,13 @@ function buildHdRefinedImageCutout(
       for (let x = 0; x < hdW; x++) {
         const idx = rowOff + x;
         const a = refinedAlpha[idx];
-        if (a < 6 || a > 242) continue;
+        if (a < 4 || a > 244) continue;
 
         let sumR = 0;
         let sumG = 0;
         let sumB = 0;
         let count = 0;
-        for (let r = 1; r <= 3 && count === 0; r++) {
+        for (let r = 1; r <= 4 && count === 0; r++) {
           for (let dy = -r; dy <= r; dy++) {
             const ny = y + dy;
             if (ny < 0 || ny >= hdH) continue;
@@ -556,7 +626,7 @@ function buildHdRefinedImageCutout(
               const nx = x + dx;
               if (nx < 0 || nx >= hdW) continue;
               const nIdx = ny * hdW + nx;
-              if (refinedAlpha[nIdx] >= 242) {
+              if (refinedAlpha[nIdx] >= 240) {
                 const np = nIdx * 4;
                 sumR += rgb[np];
                 sumG += rgb[np + 1];
@@ -571,7 +641,7 @@ function buildHdRefinedImageCutout(
           const fgR = sumR / count;
           const fgG = sumG / count;
           const fgB = sumB / count;
-          const mix = clamp((244 - a) / 205, 0, 0.92);
+          const mix = clamp((246 - a) / 195, 0, 0.94);
           const p = idx * 4;
           decontamData[p] = Math.round(rgb[p] * (1 - mix) + fgR * mix);
           decontamData[p + 1] = Math.round(rgb[p + 1] * (1 - mix) + fgG * mix);
@@ -588,7 +658,6 @@ function buildHdRefinedImageCutout(
       decontaminatedCanvas: rgbCanvas,
     };
   } catch {
-    // Graceful fallback if cross-origin canvas readback is restricted
     return { maskCanvas: fallbackMask, decontaminatedCanvas: null };
   }
 }
@@ -602,21 +671,23 @@ async function createMediaPipeSegmenter(runningMode: 'IMAGE' | 'VIDEO'): Promise
   const { FilesetResolver, ImageSegmenter } = visionPkg;
   const fileset = await FilesetResolver.forVisionTasks(MEDIAPIPE_WASM_URL);
 
-  for (const delegate of ['GPU', 'CPU'] as const) {
-    try {
-      const seg = await ImageSegmenter.createFromOptions(fileset, {
-        baseOptions: {
-          modelAssetPath: MEDIAPIPE_SELFIE_MODEL_URL,
-          delegate,
-        },
-        runningMode,
-        outputConfidenceMasks: true,
-        outputCategoryMask: false,
-      });
-      const labels = typeof seg.getLabels === 'function' ? seg.getLabels() : [];
-      return { segmenter: seg, labels };
-    } catch {
-      // retry CPU delegate if WebGL GPU delegate unavailable
+  for (const modelAssetPath of [MEDIAPIPE_MULTICLASS_MODEL_URL, MEDIAPIPE_SELFIE_LEGACY_URL]) {
+    for (const delegate of ['GPU', 'CPU'] as const) {
+      try {
+        const seg = await ImageSegmenter.createFromOptions(fileset, {
+          baseOptions: {
+            modelAssetPath,
+            delegate,
+          },
+          runningMode,
+          outputConfidenceMasks: true,
+          outputCategoryMask: false,
+        });
+        const labels = typeof seg.getLabels === 'function' ? seg.getLabels() : [];
+        return { segmenter: seg, labels };
+      } catch {
+        // retry next delegate or fallback model
+      }
     }
   }
   return null;
@@ -721,7 +792,13 @@ function extractMaskCanvasFromMediaPipeResult(
     let targetIdx = 0;
     let invert = false;
 
-    if (masks.length >= 2) {
+    if (masks.length >= 3) {
+      // Multiclass segmenter (background, hair, body-skin, face-skin, clothes, others):
+      // foreground probability = 1 - background confidence, uniting all human parts cleanly.
+      const bgIdx = labels.findIndex((l) => l && l.toLowerCase() === 'background');
+      targetIdx = bgIdx >= 0 ? bgIdx : 0;
+      invert = true;
+    } else if (masks.length === 2) {
       const personIdx = labels.findIndex(
         (l) => l && l.toLowerCase() !== 'background'
       );
@@ -787,6 +864,28 @@ function extractMaskCanvasFromMediaPipeResult(
       dst[p + 3] = alphaByte;
     }
 
+    // Light 5-tap edge smoothing eliminates 256x256 stair-step aliasing on video edges
+    if (mw >= 8 && mh >= 8) {
+      const rawAlphaCopy = new Uint8ClampedArray(total);
+      for (let i = 0; i < total; i++) rawAlphaCopy[i] = dst[i * 4 + 3];
+      for (let y = 1; y < mh - 1; y++) {
+        const row = y * mw;
+        for (let x = 1; x < mw - 1; x++) {
+          const i = row + x;
+          const c = rawAlphaCopy[i];
+          if (c <= 2 || c >= 252) continue;
+          const avg =
+            (c * 2 +
+              rawAlphaCopy[i - 1] +
+              rawAlphaCopy[i + 1] +
+              rawAlphaCopy[i - mw] +
+              rawAlphaCopy[i + mw]) /
+            6;
+          dst[i * 4 + 3] = Math.round(avg);
+        }
+      }
+    }
+
     if (temporalKey && typeof mediaTime === 'number' && nextAlphaCache) {
       temporalVideoAlphaCache.set(temporalKey, {
         alpha: nextAlphaCache,
@@ -841,9 +940,12 @@ function triggerWorkerImageCutout(
   assetId: string,
   source: CanvasImageSource,
   srcW: number,
-  srcH: number
+  srcH: number,
+  cutoutModel: CutoutModelMode = 'auto'
 ): Promise<HTMLCanvasElement | null> {
-  const existing = imageRmbgCache.get(assetId);
+  const enginePref = resolveWorkerEnginePref(cutoutModel);
+  const cacheKey = `${assetId}:${enginePref}`;
+  const existing = imageRmbgCache.get(cacheKey);
   if (existing?.status === 'ready' && existing.maskCanvas) {
     return Promise.resolve(existing.maskCanvas);
   }
@@ -856,7 +958,7 @@ function triggerWorkerImageCutout(
     return Promise.resolve(null);
   }
 
-  imageRmbgCache.set(assetId, {
+  imageRmbgCache.set(cacheKey, {
     status: 'pending',
     maskCanvas: null,
     width: pixels.width,
@@ -864,10 +966,13 @@ function triggerWorkerImageCutout(
   });
   emitCutoutUpdate({
     state: 'processing',
-    engineLabel: 'Running Studio AI Cutout',
+    engineLabel:
+      enginePref === 'birefnet'
+        ? 'Running BiRefNet Pro Matte'
+        : 'Running ORMBG Studio Matte',
   });
 
-  return runWorkerSegment(pixels.rgba, pixels.width, pixels.height)
+  return runWorkerSegment(pixels.rgba, pixels.width, pixels.height, enginePref)
     .then((res) => {
       const refined = buildHdRefinedImageCutout(
         res.alpha,
@@ -877,8 +982,8 @@ function triggerWorkerImageCutout(
         srcW,
         srcH
       );
-      const shortName = res.modelId.includes('RMBG') ? 'RMBG-1.4 HD' : 'MODNet HD';
-      imageRmbgCache.set(assetId, {
+      const shortName = formatCutoutModelName(res.modelId, true);
+      imageRmbgCache.set(cacheKey, {
         status: refined.maskCanvas ? 'ready' : 'error',
         maskCanvas: refined.maskCanvas,
         decontaminatedCanvas: refined.decontaminatedCanvas,
@@ -895,7 +1000,7 @@ function triggerWorkerImageCutout(
     })
     .catch((err) => {
       const message = err instanceof Error ? err.message : String(err);
-      imageRmbgCache.set(assetId, {
+      imageRmbgCache.set(cacheKey, {
         status: 'error',
         maskCanvas: null,
         width: srcW,
@@ -917,7 +1022,8 @@ function triggerWorkerVideoFrameCutout(
   source: CanvasImageSource,
   srcW: number,
   srcH: number,
-  mediaTime: number
+  mediaTime: number,
+  cutoutModel: CutoutModelMode = 'auto'
 ): Promise<HTMLCanvasElement | null> {
   const cached = videoFrameMatteCache.get(frameKey);
   if (cached && cached.modelUsed === 'rmbg') {
@@ -935,14 +1041,18 @@ function triggerWorkerVideoFrameCutout(
   const pixels = extractSourcePixelsForWorker(source, srcW, srcH);
   if (!pixels) return Promise.resolve(null);
 
+  const enginePref = resolveWorkerEnginePref(cutoutModel);
   pendingVideoRmbgKeys.add(frameKey);
   pendingVideoRmbgClipKeys.add(clipKey);
   emitCutoutUpdate({
     state: 'processing',
-    engineLabel: 'Studio AI Video Cutout',
+    engineLabel:
+      enginePref === 'birefnet'
+        ? 'BiRefNet Video Matte'
+        : 'ORMBG Studio Video Cutout',
   });
 
-  return runWorkerSegment(pixels.rgba, pixels.width, pixels.height)
+  return runWorkerSegment(pixels.rgba, pixels.width, pixels.height, enginePref)
     .then((res) => {
       pendingVideoRmbgKeys.delete(frameKey);
       pendingVideoRmbgClipKeys.delete(clipKey);
@@ -953,7 +1063,7 @@ function triggerWorkerVideoFrameCutout(
           maskCanvas,
           mediaTime,
         });
-        const shortName = res.modelId.includes('RMBG') ? 'RMBG-1.4' : 'MODNet';
+        const shortName = formatCutoutModelName(res.modelId, false);
         emitCutoutUpdate({
           state: 'ready',
           engineLabel: `Studio AI (${shortName})`,
@@ -1006,6 +1116,9 @@ export function resolveCutoutMaskCanvas(params: {
     return null;
   }
 
+  const enginePref = resolveWorkerEnginePref(cutoutModel);
+  const imgCacheKey = `${assetId}:${enginePref}`;
+
   if (assetType === 'image') {
     if (cutoutModel === 'portrait') {
       const cached = imagePortraitCache.get(assetId);
@@ -1032,33 +1145,33 @@ export function resolveCutoutMaskCanvas(params: {
               decontaminatedCanvas: refined.decontaminatedCanvas,
               width: finalMask.width,
               height: finalMask.height,
-              modelId: 'mediapipe-selfie',
+              modelId: 'mediapipe-multiclass-portrait',
             });
             return finalMask;
           }
-          // Non-human subject in portrait mode -> fall back cleanly to universal RMBG-1.4
+          // Non-human subject in portrait mode -> fall back cleanly to universal Studio AI
           nonHumanDetectedKeys.add(assetId);
         } catch {
-          // fallback to RMBG
+          // fallback to universal worker model
         }
       } else if (!mpImageLoadFailed) {
         void ensureMediaPipeImageSegmenter();
       }
-      void triggerWorkerImageCutout(assetId, source, srcW, srcH);
-      return imageRmbgCache.get(assetId)?.maskCanvas ?? null;
+      void triggerWorkerImageCutout(assetId, source, srcW, srcH, cutoutModel);
+      return imageRmbgCache.get(imgCacheKey)?.maskCanvas ?? null;
     }
 
-    // Default ('auto' or 'rmbg'): Universal Studio AI (RMBG-1.4 / MODNet) — never damages any character/anime/object!
-    const rmbgEntry = imageRmbgCache.get(assetId);
+    // Default ('auto', 'birefnet', or 'rmbg'): Studio AI (ORMBG / BiRefNet + Guided Filter HD)
+    const rmbgEntry = imageRmbgCache.get(imgCacheKey);
     if (rmbgEntry?.status === 'ready' && rmbgEntry.maskCanvas) {
       return rmbgEntry.maskCanvas;
     }
 
     if (!rmbgEntry) {
-      void triggerWorkerImageCutout(assetId, source, srcW, srcH);
+      void triggerWorkerImageCutout(assetId, source, srcW, srcH, cutoutModel);
     }
 
-    // While RMBG-1.4 downloads on first use, offer instant portrait preview if human & not flagged non-human
+    // While neural matte downloads on first use, offer instant portrait preview if human & not flagged non-human
     if (cutoutModel === 'auto' && !nonHumanDetectedKeys.has(assetId)) {
       const pEntry = imagePortraitCache.get(assetId);
       if (pEntry?.status === 'ready' && pEntry.maskCanvas) {
@@ -1103,7 +1216,7 @@ export function resolveCutoutMaskCanvas(params: {
   // Video frames
   if (assetType === 'video') {
     const bucket = Math.round(mediaTime * 20);
-    const rmbgFrameKey = `${clipKey}:rmbg:${bucket}`;
+    const rmbgFrameKey = `${clipKey}:${enginePref}:${bucket}`;
     const videoKey = `${clipKey}:portrait`;
     const cachedVideo = videoFrameMatteCache.get(videoKey);
 
@@ -1129,7 +1242,8 @@ export function resolveCutoutMaskCanvas(params: {
           source,
           srcW,
           srcH,
-          mediaTime
+          mediaTime,
+          cutoutModel
         );
       }
 
@@ -1140,12 +1254,16 @@ export function resolveCutoutMaskCanvas(params: {
       return null;
     };
 
-    if (cutoutModel === 'rmbg' || (cutoutModel === 'auto' && nonHumanDetectedKeys.has(clipKey))) {
+    if (
+      cutoutModel === 'rmbg' ||
+      cutoutModel === 'birefnet' ||
+      (cutoutModel === 'auto' && nonHumanDetectedKeys.has(clipKey))
+    ) {
       const rmbgMask = resolveRmbgFallbackForVideo();
       if (rmbgMask) return rmbgMask;
     }
 
-    // Real-time GPU MediaPipe Portrait AI for video playback & scrubbing
+    // Real-time GPU MediaPipe Multiclass Hair+Portrait AI for video playback & scrubbing
     if (cachedVideo && Math.abs(cachedVideo.mediaTime - mediaTime) < 0.025) {
       cachedVideo.lastUsedSeq = ++videoMatteSeq;
       return cachedVideo.maskCanvas;
@@ -1177,7 +1295,7 @@ export function resolveCutoutMaskCanvas(params: {
           cacheVideoMatte(videoKey, extracted.maskCanvas, mediaTime, 'portrait');
           return extracted.maskCanvas;
         }
-        // Non-human video subject detected (object/animal/anime/logo) -> switch auto mode to RMBG-1.4
+        // Non-human video subject detected (object/animal/anime/logo) -> switch auto mode to ORMBG Studio HD
         const misses = (nonHumanVideoMissCount.get(clipKey) ?? 0) + 1;
         nonHumanVideoMissCount.set(clipKey, misses);
         if (cutoutModel === 'auto' && misses >= 2) {
@@ -1229,18 +1347,21 @@ export async function prepareCutoutMatteForExport(params: {
 
   if (srcW <= 0 || srcH <= 0) return;
 
+  const enginePref = resolveWorkerEnginePref(cutoutModel);
+  const imgCacheKey = `${assetId}:${enginePref}`;
+
   if (assetType === 'image') {
     if (cutoutModel === 'portrait') {
       await ensureMediaPipeImageSegmenter();
       const mask = resolveCutoutMaskCanvas({ ...params, isLivePlayback: false });
       if (mask) return;
     }
-    const existing = imageRmbgCache.get(assetId);
+    const existing = imageRmbgCache.get(imgCacheKey);
     if (existing?.status === 'ready' && existing.maskCanvas) return;
     if (existing?.status === 'pending') {
       await new Promise<void>((resolve) => {
         const unsub = subscribeCutoutUpdates(() => {
-          const st = imageRmbgCache.get(assetId);
+          const st = imageRmbgCache.get(imgCacheKey);
           if (!st || st.status !== 'pending') {
             unsub();
             resolve();
@@ -1249,21 +1370,22 @@ export async function prepareCutoutMatteForExport(params: {
       });
       return;
     }
-    await triggerWorkerImageCutout(assetId, source, srcW, srcH);
+    await triggerWorkerImageCutout(assetId, source, srcW, srcH, cutoutModel);
     return;
   }
 
   if (assetType === 'video') {
     const bucket = Math.round(mediaTime * 20);
-    const rmbgFrameKey = `${clipKey}:rmbg:${bucket}`;
-    if (cutoutModel === 'rmbg' || nonHumanDetectedKeys.has(clipKey)) {
+    const rmbgFrameKey = `${clipKey}:${enginePref}:${bucket}`;
+    if (cutoutModel === 'rmbg' || cutoutModel === 'birefnet' || nonHumanDetectedKeys.has(clipKey)) {
       await triggerWorkerVideoFrameCutout(
         clipKey,
         rmbgFrameKey,
         source,
         srcW,
         srcH,
-        mediaTime
+        mediaTime,
+        cutoutModel
       );
       return;
     }
@@ -1277,7 +1399,8 @@ export async function prepareCutoutMatteForExport(params: {
         source,
         srcW,
         srcH,
-        mediaTime
+        mediaTime,
+        cutoutModel
       );
     }
   }
@@ -1295,7 +1418,8 @@ export function resolveCutoutDecontaminatedSource(
     const p = imagePortraitCache.get(assetId);
     if (p?.status === 'ready' && p.decontaminatedCanvas) return p.decontaminatedCanvas;
   }
-  const rmbg = imageRmbgCache.get(assetId);
+  const enginePref = resolveWorkerEnginePref(cutoutModel);
+  const rmbg = imageRmbgCache.get(`${assetId}:${enginePref}`);
   if (rmbg?.status === 'ready' && rmbg.decontaminatedCanvas) return rmbg.decontaminatedCanvas;
   if (cutoutModel === 'auto') {
     const p = imagePortraitCache.get(assetId);

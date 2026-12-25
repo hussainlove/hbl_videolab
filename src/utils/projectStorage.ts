@@ -2048,7 +2048,7 @@ export async function importProjectFileJsonToDb(
     };
   };
   const safeParsed = safeParseJsonText<RawProjectJsonShape>(jsonText, {
-    fallbackMessage: 'Invalid Framecut project JSON file.',
+    fallbackMessage: 'Invalid HBL VidEdit project JSON file.',
   });
   if (!safeParsed.ok) {
     throw new Error(safeParsed.error);
@@ -2064,7 +2064,7 @@ export async function importProjectFileJsonToDb(
       : rawRoot;
 
   if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.clips)) {
-    throw new Error('Invalid Framecut project file.');
+    throw new Error('Invalid HBL VidEdit project file.');
   }
 
   const rawAssets = Array.isArray(parsed.assets) ? parsed.assets : [];

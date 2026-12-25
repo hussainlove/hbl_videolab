@@ -11,6 +11,7 @@ import {
   KeyframeEasing,
   MediaAsset,
   OutlineEffectPreset,
+  SubscribeButtonVariant,
   TimelineClip,
   toCanvasBlendOperation,
   TrackId,
@@ -3370,6 +3371,30 @@ function computeStickerLayout(
       boxW = sizePx * 2.85;
       boxH = sizePx * 1.05;
     }
+  } else if (sc.kind === 'subscribe-btn') {
+    const variant = sc.subscribeVariant ?? 'classic-red';
+    if (variant === 'like-sub-bar') {
+      boxW = sizePx * 3.7;
+      boxH = sizePx * 0.88;
+    } else if (variant === 'channel-card') {
+      boxW = sizePx * 4.05;
+      boxH = sizePx * 1.05;
+    } else if (variant === 'join-duo') {
+      boxW = sizePx * 3.35;
+      boxH = sizePx * 0.84;
+    } else if (variant === 'shorts-cta' || variant === 'teal-studio') {
+      boxW = sizePx * 2.85;
+      boxH = sizePx * 0.84;
+    } else if (variant === 'cursor-click' || variant === 'dark-bell' || variant === 'white-click') {
+      boxW = sizePx * 2.95;
+      boxH = sizePx * 0.86;
+    } else if (variant === 'urdu-bell') {
+      boxW = sizePx * 2.8;
+      boxH = sizePx * 0.88;
+    } else {
+      boxW = sizePx * 2.55;
+      boxH = sizePx * 0.82;
+    }
   } else {
     const labelStr = (sc.label || 'STICKER').trim();
     const emojiStr = sc.emoji ? `${sc.emoji} ` : '';
@@ -4088,6 +4113,573 @@ export function measureStickerSelectionBox(
   };
 }
 
+function drawSubPlayIcon(ctx: CanvasRenderingContext2D, cx: number, cy: number, r: number, color: string) {
+  ctx.save();
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.moveTo(cx - r * 0.65, cy - r * 0.78);
+  ctx.lineTo(cx + r * 0.85, cy);
+  ctx.lineTo(cx - r * 0.65, cy + r * 0.78);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawSubCheckIcon(ctx: CanvasRenderingContext2D, cx: number, cy: number, r: number, color: string) {
+  ctx.save();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = Math.max(2, r * 0.34);
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.beginPath();
+  ctx.moveTo(cx - r * 0.68, cy + r * 0.05);
+  ctx.lineTo(cx - r * 0.12, cy + r * 0.58);
+  ctx.lineTo(cx + r * 0.75, cy - r * 0.52);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawSubBellIcon(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  r: number,
+  color: string,
+  ringAngle = 0
+) {
+  ctx.save();
+  ctx.translate(cx, cy - r * 0.25);
+  ctx.rotate(ringAngle);
+  ctx.translate(0, r * 0.25);
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.moveTo(0, -r * 0.88);
+  ctx.bezierCurveTo(r * 0.52, -r * 0.88, r * 0.62, -r * 0.25, r * 0.66, r * 0.26);
+  ctx.lineTo(r * 0.86, r * 0.5);
+  ctx.lineTo(-r * 0.86, r * 0.5);
+  ctx.lineTo(-r * 0.66, r * 0.26);
+  ctx.bezierCurveTo(-r * 0.62, -r * 0.25, -r * 0.52, -r * 0.88, 0, -r * 0.88);
+  ctx.closePath();
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(0, r * 0.66, r * 0.22, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawSubThumbIcon(ctx: CanvasRenderingContext2D, cx: number, cy: number, r: number, color: string) {
+  ctx.save();
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.roundRect(cx - r * 0.82, cy - r * 0.12, r * 0.36, r * 0.82, r * 0.08);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(cx - r * 0.34, cy - r * 0.05);
+  ctx.lineTo(cx - r * 0.06, cy - r * 0.78);
+  ctx.quadraticCurveTo(cx + r * 0.16, cy - r * 0.82, cx + r * 0.14, cy - r * 0.44);
+  ctx.lineTo(cx + r * 0.08, cy - r * 0.14);
+  ctx.lineTo(cx + r * 0.64, cy - r * 0.14);
+  ctx.quadraticCurveTo(cx + r * 0.85, cy - r * 0.14, cx + r * 0.76, cy + r * 0.18);
+  ctx.lineTo(cx + r * 0.62, cy + r * 0.58);
+  ctx.quadraticCurveTo(cx + r * 0.56, cy + r * 0.7, cx + r * 0.38, cy + r * 0.7);
+  ctx.lineTo(cx - r * 0.34, cy + r * 0.7);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawSubCursorIcon(ctx: CanvasRenderingContext2D, x: number, y: number, s: number) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
+  ctx.shadowBlur = Math.max(4, s * 0.25);
+  ctx.fillStyle = '#FFFFFF';
+  ctx.strokeStyle = '#0F172A';
+  ctx.lineWidth = Math.max(1.5, s * 0.09);
+  ctx.lineJoin = 'round';
+  ctx.beginPath();
+  ctx.moveTo(0, 0);
+  ctx.lineTo(0, s * 1.18);
+  ctx.lineTo(s * 0.31, s * 0.88);
+  ctx.lineTo(s * 0.52, s * 1.32);
+  ctx.lineTo(s * 0.72, s * 1.22);
+  ctx.lineTo(s * 0.5, s * 0.79);
+  ctx.lineTo(s * 0.9, s * 0.76);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawSubscribeButtonSticker(
+  ctx: CanvasRenderingContext2D,
+  boxW: number,
+  boxH: number,
+  sizePx: number,
+  localTime: number,
+  duration: number,
+  variant: SubscribeButtonVariant,
+  label: string,
+  primaryColor: string,
+  accentColor: string,
+  textColor: string
+) {
+  const halfW = boxW / 2;
+  const halfH = boxH / 2;
+  const safeDur = Math.max(0.5, duration);
+  const progress = clamp(localTime / safeDur, 0, 1);
+
+  // Subtle sheen progress
+  const sheenPhase = ((localTime * 0.55) % 1.6) - 0.3;
+
+  // Bell swing oscillation helper
+  const bellRing = (tStart: number, amp = 0.24) => {
+    const dt = localTime - tStart;
+    if (dt < 0) return Math.sin(localTime * 5.2) * (amp * 0.3);
+    const decay = Math.exp(-dt * 2.2);
+    return Math.sin(dt * 26) * amp * Math.max(0.08, decay);
+  };
+
+  if (variant === 'cursor-click' || variant === 'white-click') {
+    const clickAt = Math.min(1.4, safeDur * 0.36);
+    const clicked = localTime >= clickAt;
+    const clickDt = localTime - clickAt;
+    const pressScale =
+      clickDt >= -0.08 && clickDt < 0.14
+        ? 0.92 + 0.08 * Math.abs((clickDt - 0.03) / 0.11)
+        : 1;
+
+    ctx.save();
+    ctx.scale(pressScale, pressScale);
+
+    const isWhite = variant === 'white-click';
+    const radius = halfH;
+    const btnFill = clicked
+      ? isWhite
+        ? '#1E293B'
+        : '#27272A'
+      : isWhite
+      ? '#FFFFFF'
+      : primaryColor || '#EF4444';
+
+    ctx.fillStyle = btnFill;
+    ctx.beginPath();
+    ctx.roundRect(-halfW, -halfH, boxW, boxH, radius);
+    ctx.fill();
+
+    ctx.strokeStyle = clicked
+      ? 'rgba(255, 255, 255, 0.22)'
+      : isWhite
+      ? 'rgba(15, 23, 42, 0.15)'
+      : 'rgba(255, 255, 255, 0.26)';
+    ctx.lineWidth = Math.max(1.8, sizePx * 0.025);
+    ctx.stroke();
+
+    // Expanding ripple burst right on click
+    if (clickDt >= 0 && clickDt < 0.55) {
+      const rp = clickDt / 0.55;
+      ctx.save();
+      ctx.shadowColor = 'transparent';
+      ctx.strokeStyle = isWhite ? accentColor || '#EF4444' : '#FFFFFF';
+      ctx.globalAlpha = Math.max(0, (1 - rp) * 0.65);
+      ctx.lineWidth = Math.max(2, sizePx * 0.035 * (1 - rp * 0.5));
+      const pad = rp * sizePx * 0.3;
+      ctx.beginPath();
+      ctx.roundRect(-halfW - pad, -halfH - pad, boxW + pad * 2, boxH + pad * 2, radius + pad);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    const fg = clicked ? '#F8FAFC' : isWhite ? '#0F172A' : textColor || '#FFFFFF';
+    const fontPx = Math.max(12, Math.round(sizePx * 0.27));
+    ctx.font = `800 ${fontPx}px "Plus Jakarta Sans", sans-serif`;
+    ctx.fillStyle = fg;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const txt = clicked ? 'SUBSCRIBED' : label || 'SUBSCRIBE';
+
+    if (clicked) {
+      drawSubCheckIcon(ctx, -halfW + sizePx * 0.42, 0, sizePx * 0.18, '#22C55E');
+      ctx.fillText(txt, -sizePx * 0.02, 1);
+      drawSubBellIcon(ctx, halfW - sizePx * 0.42, 0, sizePx * 0.19, '#FACC15', bellRing(clickAt, 0.32));
+    } else {
+      drawSubPlayIcon(
+        ctx,
+        -halfW + sizePx * 0.44,
+        0,
+        sizePx * 0.18,
+        isWhite ? accentColor || '#EF4444' : '#FFFFFF'
+      );
+      ctx.fillText(txt, sizePx * 0.14, 1);
+    }
+
+    // Animated cursor gliding in and clicking
+    const moveT = clamp(localTime / Math.max(0.2, clickAt), 0, 1);
+    const ease = 1 - Math.pow(1 - moveT, 3);
+    const fadeOut = clickDt > 0.75 ? clamp(1 - (clickDt - 0.75) / 0.45, 0, 1) : 1;
+    if (fadeOut > 0.01) {
+      const cx = (halfW * 0.95) * (1 - ease) + halfW * 0.28 * ease;
+      const cy = halfH * 1.65 * (1 - ease) + halfH * 0.18 * ease;
+      ctx.save();
+      ctx.globalAlpha = fadeOut;
+      drawSubCursorIcon(ctx, cx, cy, sizePx * (clickDt >= -0.04 && clickDt < 0.12 ? 0.32 : 0.36));
+      ctx.restore();
+    }
+
+    ctx.restore();
+    return;
+  }
+
+  if (variant === 'like-sub-bar') {
+    ctx.fillStyle = 'rgba(12, 15, 22, 0.92)';
+    ctx.beginPath();
+    ctx.roundRect(-halfW, -halfH, boxW, boxH, halfH);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
+    ctx.lineWidth = Math.max(1.5, sizePx * 0.02);
+    ctx.stroke();
+
+    // Left Like circle
+    const likeX = -halfW + halfH * 1.05;
+    const likeR = halfH * 0.72;
+    ctx.fillStyle = 'rgba(56, 189, 248, 0.16)';
+    ctx.beginPath();
+    ctx.arc(likeX, 0, likeR, 0, Math.PI * 2);
+    ctx.fill();
+    drawSubThumbIcon(ctx, likeX, 0, likeR * 0.56, accentColor || '#38BDF8');
+
+    // Center Subscribe pill
+    const subW = boxW * 0.55;
+    const subH = boxH * 0.68;
+    const subX = -subW / 2;
+    ctx.fillStyle = primaryColor || '#EF4444';
+    ctx.beginPath();
+    ctx.roundRect(subX, -subH / 2, subW, subH, subH / 2);
+    ctx.fill();
+
+    const fontPx = Math.max(11, Math.round(sizePx * 0.25));
+    ctx.font = `800 ${fontPx}px "Plus Jakarta Sans", sans-serif`;
+    ctx.fillStyle = textColor || '#FFFFFF';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    drawSubPlayIcon(ctx, subX + sizePx * 0.3, 0, sizePx * 0.14, '#FFFFFF');
+    ctx.fillText(label || 'SUBSCRIBE', subX + subW * 0.55, 1);
+
+    // Right Bell circle
+    const bellX = halfW - halfH * 1.05;
+    ctx.fillStyle = 'rgba(250, 204, 21, 0.16)';
+    ctx.beginPath();
+    ctx.arc(bellX, 0, likeR, 0, Math.PI * 2);
+    ctx.fill();
+    drawSubBellIcon(ctx, bellX, 0, likeR * 0.56, '#FACC15', bellRing(0.5, 0.22));
+    return;
+  }
+
+  if (variant === 'channel-card') {
+    ctx.fillStyle = 'rgba(15, 18, 26, 0.94)';
+    ctx.beginPath();
+    ctx.roundRect(-halfW, -halfH, boxW, boxH, Math.max(10, sizePx * 0.18));
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+    ctx.lineWidth = Math.max(1.5, sizePx * 0.02);
+    ctx.stroke();
+
+    // Avatar badge on left
+    const avR = halfH * 0.64;
+    const avX = -halfW + avR + sizePx * 0.22;
+    const avGrad = ctx.createLinearGradient(avX - avR, -avR, avX + avR, avR);
+    avGrad.addColorStop(0, accentColor || '#14B8A6');
+    avGrad.addColorStop(1, '#0EA5E9');
+    ctx.fillStyle = avGrad;
+    ctx.beginPath();
+    ctx.arc(avX, 0, avR, 0, Math.PI * 2);
+    ctx.fill();
+    drawSubPlayIcon(ctx, avX + avR * 0.06, 0, avR * 0.42, '#FFFFFF');
+
+    // Channel text
+    const tx = avX + avR + sizePx * 0.18;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.font = `800 ${Math.max(11, Math.round(sizePx * 0.22))}px "Plus Jakarta Sans", sans-serif`;
+    ctx.fillStyle = textColor || '#F8FAFC';
+    ctx.fillText(label || 'MY CHANNEL', tx, -sizePx * 0.12);
+    ctx.font = `500 ${Math.max(9, Math.round(sizePx * 0.15))}px "DM Sans", sans-serif`;
+    ctx.fillStyle = '#94A3B8';
+    ctx.fillText('Tap to Subscribe', tx, sizePx * 0.14);
+
+    // Subscribe button on right
+    const btnW = sizePx * 1.38;
+    const btnH = sizePx * 0.48;
+    const btnX = halfW - btnW - sizePx * 0.2;
+    ctx.fillStyle = primaryColor || '#EF4444';
+    ctx.beginPath();
+    ctx.roundRect(btnX, -btnH / 2, btnW, btnH, btnH / 2);
+    ctx.fill();
+    ctx.textAlign = 'center';
+    ctx.font = `800 ${Math.max(9, Math.round(sizePx * 0.165))}px "Plus Jakarta Sans", sans-serif`;
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillText('SUBSCRIBE', btnX + btnW * 0.44, 0.5);
+    drawSubBellIcon(ctx, btnX + btnW - sizePx * 0.17, 0, sizePx * 0.11, '#FDE047', bellRing(0.4, 0.24));
+    return;
+  }
+
+  if (variant === 'join-duo') {
+    const gap = sizePx * 0.14;
+    const joinW = boxW * 0.34;
+    const subW = boxW - joinW - gap;
+    const joinX = -halfW;
+    const subX = joinX + joinW + gap;
+
+    // JOIN button
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
+    ctx.beginPath();
+    ctx.roundRect(joinX, -halfH, joinW, boxH, halfH);
+    ctx.fill();
+    ctx.strokeStyle = accentColor || '#38BDF8';
+    ctx.lineWidth = Math.max(2, sizePx * 0.03);
+    ctx.stroke();
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = `800 ${Math.max(10, Math.round(sizePx * 0.24))}px "Plus Jakarta Sans", sans-serif`;
+    ctx.fillStyle = '#E0F2FE';
+    ctx.fillText('JOIN', joinX + joinW / 2, 1);
+
+    // SUBSCRIBE button
+    ctx.fillStyle = primaryColor || '#EF4444';
+    ctx.beginPath();
+    ctx.roundRect(subX, -halfH, subW, boxH, halfH);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.26)';
+    ctx.lineWidth = Math.max(1.5, sizePx * 0.02);
+    ctx.stroke();
+    ctx.fillStyle = textColor || '#FFFFFF';
+    ctx.font = `800 ${Math.max(11, Math.round(sizePx * 0.24))}px "Plus Jakarta Sans", sans-serif`;
+    ctx.fillText(label || 'SUBSCRIBE', subX + subW * 0.44, 1);
+    drawSubBellIcon(ctx, subX + subW - sizePx * 0.3, 0, sizePx * 0.16, '#FACC15', bellRing(0.4, 0.24));
+    return;
+  }
+
+  if (variant === 'button-3d') {
+    const pressDown = Math.pow(Math.max(0, Math.sin(localTime * 3.8)), 8);
+    const depth = sizePx * 0.11;
+    const offsetY = pressDown * depth * 0.72;
+    const radius = Math.max(12, sizePx * 0.2);
+
+    // Extruded dark base
+    ctx.fillStyle = accentColor || '#991B1B';
+    ctx.beginPath();
+    ctx.roundRect(-halfW, -halfH + depth * 0.65, boxW, boxH - depth * 0.35, radius);
+    ctx.fill();
+
+    // Raised top face
+    const topGrad = ctx.createLinearGradient(0, -halfH, 0, halfH);
+    topGrad.addColorStop(0, '#F87171');
+    topGrad.addColorStop(0.18, primaryColor || '#EF4444');
+    topGrad.addColorStop(1, '#DC2626');
+    ctx.fillStyle = topGrad;
+    ctx.beginPath();
+    ctx.roundRect(-halfW, -halfH + offsetY, boxW, boxH - depth * 0.35, radius);
+    ctx.fill();
+
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.35)';
+    ctx.lineWidth = Math.max(1.5, sizePx * 0.02);
+    ctx.stroke();
+
+    const textY = offsetY - depth * 0.16;
+    drawSubPlayIcon(ctx, -halfW + sizePx * 0.42, textY, sizePx * 0.17, '#FFFFFF');
+    ctx.font = `900 ${Math.max(12, Math.round(sizePx * 0.27))}px "Plus Jakarta Sans", sans-serif`;
+    ctx.fillStyle = textColor || '#FFFFFF';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label || 'SUBSCRIBE', sizePx * 0.16, textY + 1);
+    return;
+  }
+
+  if (variant === 'glitch-rgb') {
+    const jitter = Math.sin(localTime * 34) > 0.72 ? (Math.sin(localTime * 97) * sizePx * 0.05) : 0;
+    const radius = Math.max(8, sizePx * 0.12);
+
+    ctx.fillStyle = 'rgba(10, 12, 18, 0.94)';
+    ctx.beginPath();
+    ctx.roundRect(-halfW, -halfH, boxW, boxH, radius);
+    ctx.fill();
+
+    // Chromatic offset outlines
+    ctx.save();
+    ctx.shadowColor = 'transparent';
+    ctx.strokeStyle = primaryColor || '#06B6D4';
+    ctx.lineWidth = Math.max(2, sizePx * 0.032);
+    ctx.beginPath();
+    ctx.roundRect(-halfW - 3 + jitter, -halfH, boxW, boxH, radius);
+    ctx.stroke();
+    ctx.strokeStyle = accentColor || '#F43F5E';
+    ctx.beginPath();
+    ctx.roundRect(-halfW + 3 - jitter, -halfH, boxW, boxH, radius);
+    ctx.stroke();
+    ctx.restore();
+
+    const fontPx = Math.max(12, Math.round(sizePx * 0.28));
+    ctx.font = `900 ${fontPx}px "JetBrains Mono", monospace`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const txt = label || 'SUBSCRIBE';
+    ctx.fillStyle = '#06B6D4';
+    ctx.fillText(txt, -2.5 + jitter, 1);
+    ctx.fillStyle = '#F43F5E';
+    ctx.fillText(txt, 2.5 - jitter, 1);
+    ctx.fillStyle = textColor || '#FFFFFF';
+    ctx.fillText(txt, 0, 1);
+    return;
+  }
+
+  // Unified pill/rounded subscribe styles with custom finishes
+  const isOutline = variant === 'minimal-outline';
+  const isGlass = variant === 'glass-blur';
+  const isNeon = variant === 'neon-cyber';
+  const isGold = variant === 'gold-vip';
+  const isDarkBell = variant === 'dark-bell';
+  const isUrdu = variant === 'urdu-bell';
+  const isTeal = variant === 'teal-studio';
+  const isShorts = variant === 'shorts-cta';
+  const radius = isShorts ? Math.max(12, sizePx * 0.22) : halfH;
+
+  if (isOutline) {
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.22)';
+    ctx.beginPath();
+    ctx.roundRect(-halfW, -halfH, boxW, boxH, radius);
+    ctx.fill();
+    ctx.strokeStyle = primaryColor || '#FFFFFF';
+    ctx.lineWidth = Math.max(2.2, sizePx * 0.032);
+    ctx.stroke();
+  } else if (isGlass) {
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.16)';
+    ctx.beginPath();
+    ctx.roundRect(-halfW, -halfH, boxW, boxH, radius);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
+    ctx.lineWidth = Math.max(1.8, sizePx * 0.024);
+    ctx.stroke();
+  } else if (isNeon) {
+    const borderGrad = ctx.createLinearGradient(-halfW, -halfH, halfW, halfH);
+    borderGrad.addColorStop(0, primaryColor || '#22D3EE');
+    borderGrad.addColorStop(1, accentColor || '#EC4899');
+    ctx.fillStyle = 'rgba(8, 12, 22, 0.92)';
+    ctx.beginPath();
+    ctx.roundRect(-halfW, -halfH, boxW, boxH, radius);
+    ctx.fill();
+    ctx.shadowColor = primaryColor || '#22D3EE';
+    ctx.shadowBlur = Math.max(12, sizePx * 0.24);
+    ctx.strokeStyle = borderGrad;
+    ctx.lineWidth = Math.max(2.6, sizePx * 0.042);
+    ctx.stroke();
+  } else if (isGold) {
+    const g = ctx.createLinearGradient(-halfW, -halfH, halfW, halfH);
+    g.addColorStop(0, '#B45309');
+    g.addColorStop(0.28, '#FACC15');
+    g.addColorStop(0.55, '#FEF08A');
+    g.addColorStop(0.8, '#D97706');
+    g.addColorStop(1, '#92400E');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.roundRect(-halfW, -halfH, boxW, boxH, radius);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255, 251, 235, 0.65)';
+    ctx.lineWidth = Math.max(1.8, sizePx * 0.024);
+    ctx.stroke();
+  } else if (isDarkBell) {
+    ctx.fillStyle = '#111318';
+    ctx.beginPath();
+    ctx.roundRect(-halfW, -halfH, boxW, boxH, radius);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(239, 68, 68, 0.65)';
+    ctx.lineWidth = Math.max(2, sizePx * 0.028);
+    ctx.stroke();
+  } else if (isTeal) {
+    const g = ctx.createLinearGradient(-halfW, -halfH, halfW, halfH);
+    g.addColorStop(0, '#0F766E');
+    g.addColorStop(1, '#14B8A6');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.roundRect(-halfW, -halfH, boxW, boxH, radius);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(153, 246, 228, 0.45)';
+    ctx.lineWidth = Math.max(1.6, sizePx * 0.024);
+    ctx.stroke();
+  } else {
+    const g = ctx.createLinearGradient(-halfW, -halfH, halfW, halfH);
+    g.addColorStop(0, primaryColor || '#EF4444');
+    g.addColorStop(1, accentColor || '#B91C1C');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.roundRect(-halfW, -halfH, boxW, boxH, radius);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.25)';
+    ctx.lineWidth = Math.max(1.5, sizePx * 0.022);
+    ctx.stroke();
+  }
+
+  // Soft diagonal sheen sweep for classic-red & gold-vip
+  if ((variant === 'classic-red' || variant === 'gold-vip' || variant === 'shorts-cta') && sheenPhase >= 0 && sheenPhase <= 1) {
+    ctx.save();
+    ctx.shadowColor = 'transparent';
+    ctx.beginPath();
+    ctx.roundRect(-halfW, -halfH, boxW, boxH, radius);
+    ctx.clip();
+    const sx = -halfW + (boxW + sizePx * 0.8) * sheenPhase - sizePx * 0.4;
+    const sg = ctx.createLinearGradient(sx - 24, 0, sx + 24, 0);
+    sg.addColorStop(0, 'rgba(255,255,255,0)');
+    sg.addColorStop(0.5, 'rgba(255,255,255,0.28)');
+    sg.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = sg;
+    ctx.transform(1, 0, -0.35, 1, 0, 0);
+    ctx.fillRect(sx - 28, -halfH - 8, 56, boxH + 16);
+    ctx.restore();
+  }
+
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.shadowColor = 'transparent';
+
+  if (isUrdu) {
+    drawSubBellIcon(ctx, -halfW + sizePx * 0.42, 0, sizePx * 0.19, '#FACC15', bellRing(0.3, 0.24));
+    ctx.font = `700 ${Math.max(13, Math.round(sizePx * 0.29))}px "Noto Nastaliq Urdu", "Segoe UI", "Plus Jakarta Sans", sans-serif`;
+    ctx.fillStyle = textColor || '#FFFFFF';
+    ctx.fillText(label || 'سبسکرائب کریں', sizePx * 0.18, 2);
+  } else if (isDarkBell) {
+    // Red play circle on left
+    ctx.fillStyle = '#EF4444';
+    ctx.beginPath();
+    ctx.arc(-halfW + sizePx * 0.42, 0, sizePx * 0.22, 0, Math.PI * 2);
+    ctx.fill();
+    drawSubPlayIcon(ctx, -halfW + sizePx * 0.44, 0, sizePx * 0.11, '#FFFFFF');
+    ctx.font = `800 ${Math.max(12, Math.round(sizePx * 0.26))}px "Plus Jakarta Sans", sans-serif`;
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillText(label || 'SUBSCRIBE', 0, 1);
+    drawSubBellIcon(ctx, halfW - sizePx * 0.4, 0, sizePx * 0.19, '#FACC15', bellRing(0.4, 0.26));
+  } else if (isTeal) {
+    drawSubBellIcon(ctx, halfW - sizePx * 0.38, 0, sizePx * 0.18, '#FEF08A', bellRing(0.3, 0.22));
+    ctx.font = `800 ${Math.max(11, Math.round(sizePx * 0.24))}px "Plus Jakarta Sans", sans-serif`;
+    ctx.fillStyle = textColor || '#FFFFFF';
+    ctx.fillText(label || 'FOLLOW & SUB', -sizePx * 0.14, 1);
+  } else {
+    drawSubPlayIcon(
+      ctx,
+      -halfW + sizePx * 0.42,
+      0,
+      sizePx * 0.17,
+      isGlass ? '#EF4444' : isGold ? '#1C1917' : isNeon ? '#22D3EE' : isOutline ? accentColor || '#EF4444' : '#FFFFFF'
+    );
+    const fontPx = Math.max(11, Math.round(sizePx * (isShorts ? 0.24 : 0.27)));
+    ctx.font = `800 ${fontPx}px "Plus Jakarta Sans", sans-serif`;
+    ctx.fillStyle = isGold ? '#1C1917' : textColor || '#FFFFFF';
+    ctx.fillText(label || 'SUBSCRIBE', sizePx * 0.14, 1);
+  }
+
+  // Silence unused warning cleanly
+  void progress;
+}
+
 function drawStickerClip(
   outerCtx: CanvasRenderingContext2D,
   width: number,
@@ -4375,6 +4967,21 @@ function drawStickerClip(
       sc.label || '',
       sc.emoji || '',
       Boolean(sc.showBadgeBg)
+    );
+  } else if (sc.kind === 'subscribe-btn') {
+    const localTime = clamp(time - clip.startTime, 0, clip.duration);
+    drawSubscribeButtonSticker(
+      ctx,
+      boxW,
+      boxH,
+      sizePx,
+      localTime,
+      clip.duration,
+      sc.subscribeVariant ?? 'classic-red',
+      sc.label || 'SUBSCRIBE',
+      sc.primaryColor || '#EF4444',
+      sc.accentColor || '#B91C1C',
+      sc.textColor || '#FFFFFF'
     );
   }
 
@@ -4726,10 +5333,15 @@ export function renderFrameToContext(
       clipMediaTime
     );
 
-    if (Math.abs(evalT.rotation) > 0.05) {
+    if (Math.abs(evalT.rotation) > 0.05 || clip.flipH || clip.flipV) {
       targetCtx.save();
       targetCtx.translate(centerX, centerY);
-      targetCtx.rotate((evalT.rotation * Math.PI) / 180);
+      if (Math.abs(evalT.rotation) > 0.05) {
+        targetCtx.rotate((evalT.rotation * Math.PI) / 180);
+      }
+      if (clip.flipH || clip.flipV) {
+        targetCtx.scale(clip.flipH ? -1 : 1, clip.flipV ? -1 : 1);
+      }
       targetCtx.drawImage(finalSource, -drawW / 2, -drawH / 2, drawW, drawH);
       targetCtx.restore();
     } else {
