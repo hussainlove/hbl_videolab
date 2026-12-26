@@ -14,28 +14,16 @@ export const BrandWordmark: React.FC<BrandWordmarkProps> = ({ size = 'md' }) => 
       aria-label="HBL VidEdit"
     >
       <span
-        className={`relative inline-flex items-center justify-center rounded-lg bg-teal-500/15 border border-teal-400/35 shrink-0 ${
-          isLarge ? 'w-8 h-8' : isSmall ? 'w-6 h-6' : 'w-7 h-7'
+        className={`relative inline-flex items-center justify-center rounded-lg overflow-hidden shrink-0 border border-cyan-400/35 shadow-[0_0_14px_rgba(34,211,238,0.28)] ${
+          isLarge ? 'w-8 h-8 rounded-[10px]' : isSmall ? 'w-6 h-6 rounded-md' : 'w-7 h-7 rounded-lg'
         }`}
       >
-        <svg
-          viewBox="0 0 24 24"
-          className={`${isLarge ? 'w-4 h-4' : 'w-3.5 h-3.5'}`}
-          fill="none"
-          aria-hidden="true"
-        >
-          <path
-            d="M4.5 6.5V17.5M4.5 12H11.5M11.5 6.5V17.5"
-            stroke="#2DD4BF"
-            strokeWidth="2.2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-          <path
-            d="M15.5 7.5L20.5 12L15.5 16.5V7.5Z"
-            fill="#F8FAFC"
-          />
-        </svg>
+        <img
+          src="/app-icon.png"
+          alt=""
+          className="w-full h-full object-cover block"
+          draggable={false}
+        />
       </span>
 
       <span className="inline-flex items-baseline gap-1 leading-none">
@@ -47,7 +35,7 @@ export const BrandWordmark: React.FC<BrandWordmarkProps> = ({ size = 'md' }) => 
           HBL
         </span>
         <span
-          className={`font-semibold tracking-tight text-teal-400 ${
+          className={`font-semibold tracking-tight bg-gradient-to-r from-cyan-300 via-sky-400 to-fuchsia-400 bg-clip-text text-transparent ${
             isLarge ? 'text-lg' : isSmall ? 'text-sm' : 'text-[15px]'
           }`}
         >

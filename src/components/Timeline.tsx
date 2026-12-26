@@ -66,6 +66,7 @@ import {
   isAudioTrack,
   MaskShape,
   MediaAsset,
+  TextConfig,
   TimelineClip,
   TrackDescriptor,
   TrackId,
@@ -109,11 +110,24 @@ interface TimelineProps {
   onDropFilesAtTime?: (files: FileList, time: number, targetTrackId?: TrackId) => void;
   onDropStickerAtTime?: (stickerId: string, time: number, targetTrackId?: TrackId) => void;
   onDropSfxAtTime?: (presetId: string, time: number, targetTrackId?: TrackId) => void;
+  onDropTitleAtTime?: (
+    payload: { name: string; config: TextConfig; x?: number; y?: number; duration?: number },
+    time: number,
+    targetTrackId?: TrackId
+  ) => void;
+  onDropMusicAtTime?: (
+    presetId: string,
+    duration: number | undefined,
+    time: number,
+    targetTrackId?: TrackId
+  ) => void;
   onDropTransitionOnClip?: (clipId: string, transitionType: TransitionType) => void;
   onDropEffectOnClip?: (clipId: string, fxPreset: VisualEffectPreset) => void;
   onDropFrameOnClip?: (clipId: string, framePreset: FramePreset) => void;
   onDropMaskOnClip?: (clipId: string, maskShape: MaskShape, customMaskId?: string) => void;
   onDropAnimationOnClip?: (clipId: string, animationId: ClipAnimationPreset) => void;
+  onDropFxAsLayer?: (fxPreset: VisualEffectPreset, time: number, targetTrackId?: TrackId) => void;
+  onDropAnimationAsLayer?: (animationId: ClipAnimationPreset, time: number, targetTrackId?: TrackId) => void;
   onOpenProperties: (target: ContextPropertiesTarget) => void;
   snapEnabled: boolean;
   onChangeSnapEnabled: (enabled: boolean) => void;
@@ -173,6 +187,8 @@ interface TimelineProps {
   onOpenFonts?: () => void;
   onOpenExport?: () => void;
   height?: number;
+  isTimelineExpanded?: boolean;
+  onToggleTimelineExpand?: () => void;
 }
 
 type TimelineToolCategory = 'Edit' | 'Creative' | 'Transform' | 'Effects' | 'Timeline';
@@ -314,10 +330,31 @@ function loadSavedTimelineTools(): TimelineToolId[] {
   }
 }
 
-function getTrackVisualMeta(track: TrackDescriptor) {
+type TrackDensity = 'compact' | 'normal' | 'tall';
+
+const TRACK_DENSITY_STORAGE_KEY = 'framecut_track_density_v1';
+
+const TRACK_HEIGHTS_BY_DENSITY: Record<TrackDensity, { T: number; V: number; A: number }> = {
+  compact: { T: 42, V: 50, A: 44 },
+  normal: { T: 50, V: 62, A: 54 },
+  tall: { T: 60, V: 78, A: 66 },
+};
+
+function loadSavedTrackDensity(): TrackDensity {
+  try {
+    const val = window.localStorage.getItem(TRACK_DENSITY_STORAGE_KEY);
+    if (val === 'compact' || val === 'normal' || val === 'tall') return val;
+  } catch {
+    // ignore storage errors
+  }
+  return 'compact';
+}
+
+function getTrackVisualMeta(track: TrackDescriptor, density: TrackDensity = 'compact') {
+  const heights = TRACK_HEIGHTS_BY_DENSITY[density];
   if (track.kind === 'T') {
     return {
-      heightPx: 54,
+      heightPx: heights.T,
       badgeClass: 'bg-violet-500/15 text-violet-300 border-violet-400/35',
       accentClass: 'bg-violet-400/80',
       Icon: Type,
@@ -325,14 +362,14 @@ function getTrackVisualMeta(track: TrackDescriptor) {
   }
   if (track.kind === 'V') {
     return {
-      heightPx: 68,
+      heightPx: heights.V,
       badgeClass: 'bg-sky-500/15 text-sky-300 border-sky-400/35',
       accentClass: 'bg-sky-400/85',
       Icon: Film,
     };
   }
   return {
-    heightPx: 60,
+    heightPx: heights.A,
     badgeClass: 'bg-emerald-500/15 text-emerald-300 border-emerald-400/35',
     accentClass: 'bg-emerald-400/85',
     Icon: Music,
@@ -369,11 +406,15 @@ export function Timeline({
   onDropFilesAtTime,
   onDropStickerAtTime,
   onDropSfxAtTime,
+  onDropTitleAtTime,
+  onDropMusicAtTime,
   onDropTransitionOnClip,
   onDropEffectOnClip,
   onDropFrameOnClip,
   onDropMaskOnClip,
   onDropAnimationOnClip,
+  onDropFxAsLayer,
+  onDropAnimationAsLayer,
   onOpenProperties,
   snapEnabled,
   onChangeSnapEnabled,
@@ -410,13 +451,107 @@ export function Timeline({
   onOpenMaskModal,
   onOpenFonts,
   onOpenExport,
-  height = 216,
+  height = 256,
+  isTimelineExpanded = false,
+  onToggleTimelineExpand,
 }: TimelineProps) {
+  const [trackDensity, setTrackDensity] = useState<TrackDensity>(() => loadSavedTrackDensity());
+  const [customTrackHeights, setCustomTrackHeights] = useState<Record<string, number>>(() => {
+    try {
+      const raw = window.localStorage.getItem('framecut_track_heights_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') return parsed as Record<string, number>;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return {};
+  });
+  const [resizingTrackId, setResizingTrackId] = useState<string | null>(null);
+  const saveTrackHeights = useCallback((next: Record<string, number>) => {
+    try {
+      window.localStorage.setItem('framecut_track_heights_v1', JSON.stringify(next));
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+  const getEffectiveTrackHeight = useCallback(
+    (track: TrackDescriptor) => {
+      const override = customTrackHeights[track.id];
+      if (typeof override === 'number' && Number.isFinite(override)) {
+        return clamp(Math.round(override), 34, 180);
+      }
+      return getTrackVisualMeta(track, trackDensity).heightPx;
+    },
+    [customTrackHeights, trackDensity]
+  );
+  const startTrackHeightResize = useCallback(
+    (track: TrackDescriptor, e: React.PointerEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const startY = e.clientY;
+      const startH = getEffectiveTrackHeight(track);
+      setResizingTrackId(track.id);
+      document.body.style.cursor = 'ns-resize';
+      document.body.style.userSelect = 'none';
+
+      let latestH = startH;
+      const onMove = (moveEv: PointerEvent) => {
+        const dy = moveEv.clientY - startY;
+        latestH = Math.round(clamp(startH + dy, 34, 180));
+        setCustomTrackHeights((prev) => ({ ...prev, [track.id]: latestH }));
+      };
+      const onUp = () => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        setResizingTrackId(null);
+        document.body.style.cursor = '';
+        document.body.style.userSelect = '';
+        setCustomTrackHeights((prev) => {
+          const next = { ...prev, [track.id]: latestH };
+          saveTrackHeights(next);
+          return next;
+        });
+      };
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+    },
+    [getEffectiveTrackHeight, saveTrackHeights]
+  );
+  const resetTrackHeight = useCallback(
+    (trackId: string, e: React.MouseEvent) => {
+      e.stopPropagation();
+      setCustomTrackHeights((prev) => {
+        if (!(trackId in prev)) return prev;
+        const next = { ...prev };
+        delete next[trackId];
+        saveTrackHeights(next);
+        return next;
+      });
+    },
+    [saveTrackHeights]
+  );
+  const cycleTrackDensity = useCallback(() => {
+    setCustomTrackHeights({});
+    saveTrackHeights({});
+    setTrackDensity((prev) => {
+      const next: TrackDensity = prev === 'compact' ? 'normal' : prev === 'normal' ? 'tall' : 'compact';
+      try {
+        window.localStorage.setItem(TRACK_DENSITY_STORAGE_KEY, next);
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, [saveTrackHeights]);
   const [toolbarSearch, setToolbarSearch] = useState('');
   const [toolbarCategory, setToolbarCategory] = useState<'All' | TimelineToolCategory>('All');
   const [activeSnapLine, setActiveSnapLine] = useState<number | null>(null);
   const [marqueeBox, setMarqueeBox] = useState<MarqueeBox | null>(null);
   const [dragTargetTrackId, setDragTargetTrackId] = useState<TrackId | null>(null);
+  const [dropCursorTime, setDropCursorTime] = useState<number | null>(null);
+  const [dragHoverClipId, setDragHoverClipId] = useState<string | null>(null);
   const [dragNewOverlayKind, setDragNewOverlayKind] = useState<TrackKind | null>(null);
   const [trackReorderDrag, setTrackReorderDrag] = useState<{
     sourceId: TrackId;
@@ -1423,13 +1558,13 @@ export function Timeline({
       onKeyDown={handleTimelineKeyDown}
       onMouseDown={focusTimeline}
       style={{ '--tl-h': `${height}px` } as React.CSSProperties}
-      className="h-[34dvh] min-h-[124px] sm:min-h-[148px] max-h-[248px] lg:max-h-none lg:h-[var(--tl-h)] shrink-0 studio-panel border-t border-white/[0.08] flex flex-col select-none outline-none focus-visible:ring-1 focus-visible:ring-teal-400/50"
+      className="h-[38dvh] min-h-[144px] sm:min-h-[168px] max-h-[320px] lg:max-h-none lg:h-[var(--tl-h)] shrink-0 studio-panel border-t border-white/[0.08] flex flex-col select-none outline-none focus-visible:ring-1 focus-visible:ring-teal-400/50"
     >
-      {/* Timeline Toolbar — customizable, draggable & strictly non-overlapping */}
-      <div className="h-10 shrink-0 px-2 sm:px-3 bg-[#070A11] border-b border-white/[0.08] flex flex-nowrap items-center gap-2 overflow-hidden">
+      {/* Timeline Toolbar — ultra-compact, customizable, draggable & strictly non-overlapping */}
+      <div className="h-8 shrink-0 px-2 bg-[#070A11] border-b border-white/[0.08] flex flex-nowrap items-center gap-1.5 overflow-hidden">
         {/* Scrollable ordered tool lane — every item shrink-0 so buttons never overlap */}
         <div
-          className="flex-1 min-w-0 flex flex-nowrap items-center gap-1 overflow-x-auto no-scrollbar py-1"
+          className="flex-1 min-w-0 flex flex-nowrap items-center gap-0.5 overflow-x-auto no-scrollbar py-0.5"
           onDragOver={(e) => {
             if (toolDragState) e.preventDefault();
           }}
@@ -1496,10 +1631,10 @@ export function Timeline({
                       });
                     }}
                     disabled={!canSplit}
-                    className="glow-btn flex items-center gap-1.5 px-2 sm:px-2.5 py-1 text-xs font-medium text-slate-200 hover:text-white border border-transparent rounded-md disabled:opacity-35 disabled:pointer-events-none whitespace-nowrap shrink-0"
+                    className="glow-btn flex items-center gap-1 px-1.5 py-0.5 text-[10.5px] font-medium text-slate-200 hover:text-white border border-transparent rounded disabled:opacity-35 disabled:pointer-events-none whitespace-nowrap shrink-0"
                     title="Split selected clips at playhead (S) — Drag to reorder"
                   >
-                    <Scissors className="w-3.5 h-3.5 shrink-0" />
+                    <Scissors className="w-3 h-3 shrink-0" />
                     <span className="hidden sm:inline">Split</span>
                   </button>
                 );
@@ -1522,7 +1657,7 @@ export function Timeline({
                       });
                     }}
                     disabled={selectedClipIds.length === 0 && !selectedTrackId}
-                    className={`glow-btn flex items-center gap-1.5 px-2 sm:px-2.5 py-1 text-xs font-medium border rounded-md disabled:opacity-35 disabled:pointer-events-none whitespace-nowrap shrink-0 ${
+                    className={`glow-btn flex items-center gap-1 px-1.5 py-0.5 text-[10.5px] font-medium border rounded disabled:opacity-35 disabled:pointer-events-none whitespace-nowrap shrink-0 ${
                       selectedTrackId
                         ? 'text-teal-200 hover:text-white bg-teal-500/15 border-teal-400/40'
                         : 'text-slate-200 hover:text-white border-transparent'
@@ -1533,9 +1668,9 @@ export function Timeline({
                         : 'Duplicate selected clips (Ctrl+D) — Drag to reorder'
                     }
                   >
-                    <Copy className="w-3.5 h-3.5 shrink-0" />
+                    <Copy className="w-3 h-3 shrink-0" />
                     <span className="hidden md:inline">
-                      {selectedTrackId ? 'Duplicate Track' : 'Duplicate'}
+                      {selectedTrackId ? 'Dup Track' : 'Duplicate'}
                     </span>
                   </button>
                 );
@@ -1557,10 +1692,10 @@ export function Timeline({
                       });
                     }}
                     disabled={selectedClipIds.length === 0}
-                    className="glow-btn flex items-center gap-1.5 px-2 sm:px-2.5 py-1 text-xs font-medium text-slate-200 hover:text-rose-400 border border-transparent rounded-md disabled:opacity-35 disabled:pointer-events-none whitespace-nowrap shrink-0"
+                    className="glow-btn flex items-center gap-1 px-1.5 py-0.5 text-[10.5px] font-medium text-slate-200 hover:text-rose-400 border border-transparent rounded disabled:opacity-35 disabled:pointer-events-none whitespace-nowrap shrink-0"
                     title="Delete selected clips (Delete) — Drag to reorder"
                   >
-                    <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                    <Trash2 className="w-3 h-3 shrink-0" />
                     <span className="hidden md:inline">Delete</span>
                   </button>
                 );
@@ -1571,10 +1706,10 @@ export function Timeline({
                     type="button"
                     onClick={() => onUndo?.()}
                     disabled={!canUndo || !onUndo}
-                    className="glow-btn flex items-center gap-1.5 px-2 py-1 text-xs font-medium text-slate-200 hover:text-white border border-transparent rounded-md disabled:opacity-35 disabled:pointer-events-none whitespace-nowrap shrink-0"
+                    className="glow-btn flex items-center gap-1 px-1.5 py-0.5 text-[10.5px] font-medium text-slate-200 hover:text-white border border-transparent rounded disabled:opacity-35 disabled:pointer-events-none whitespace-nowrap shrink-0"
                     title="Undo (Ctrl+Z) — Drag to reorder"
                   >
-                    <Undo2 className="w-3.5 h-3.5 shrink-0" />
+                    <Undo2 className="w-3 h-3 shrink-0" />
                     <span className="hidden lg:inline">Undo</span>
                   </button>
                 );
@@ -1585,10 +1720,10 @@ export function Timeline({
                     type="button"
                     onClick={() => onRedo?.()}
                     disabled={!canRedo || !onRedo}
-                    className="glow-btn flex items-center gap-1.5 px-2 py-1 text-xs font-medium text-slate-200 hover:text-white border border-transparent rounded-md disabled:opacity-35 disabled:pointer-events-none whitespace-nowrap shrink-0"
+                    className="glow-btn flex items-center gap-1 px-1.5 py-0.5 text-[10.5px] font-medium text-slate-200 hover:text-white border border-transparent rounded disabled:opacity-35 disabled:pointer-events-none whitespace-nowrap shrink-0"
                     title="Redo (Ctrl+Y) — Drag to reorder"
                   >
-                    <Redo2 className="w-3.5 h-3.5 shrink-0" />
+                    <Redo2 className="w-3 h-3 shrink-0" />
                     <span className="hidden lg:inline">Redo</span>
                   </button>
                 );
@@ -1610,11 +1745,11 @@ export function Timeline({
                       });
                     }}
                     disabled={clips.length === 0}
-                    className="glow-btn flex items-center gap-1.5 px-2 sm:px-2.5 py-1 text-xs font-medium text-slate-300 hover:text-white border border-transparent rounded-md disabled:opacity-35 disabled:pointer-events-none whitespace-nowrap shrink-0"
+                    className="glow-btn flex items-center gap-1 px-1.5 py-0.5 text-[10.5px] font-medium text-slate-300 hover:text-white border border-transparent rounded disabled:opacity-35 disabled:pointer-events-none whitespace-nowrap shrink-0"
                     title="Select all clips on timeline (Ctrl/Cmd+A) — Drag to reorder"
                   >
-                    <CheckSquare className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                    <span className="hidden lg:inline">Select All</span>
+                    <CheckSquare className="w-3 h-3 text-slate-400 shrink-0" />
+                    <span className="hidden lg:inline">All</span>
                   </button>
                 );
                 break;
@@ -1627,11 +1762,11 @@ export function Timeline({
                       onSelectTrack?.(null);
                     }}
                     disabled={selectedClipIds.length === 0 && !selectedTrackId}
-                    className="glow-btn flex items-center gap-1.5 px-2 py-1 text-xs font-medium text-slate-300 hover:text-white border border-transparent rounded-md disabled:opacity-35 disabled:pointer-events-none whitespace-nowrap shrink-0"
+                    className="glow-btn flex items-center gap-1 px-1.5 py-0.5 text-[10.5px] font-medium text-slate-300 hover:text-white border border-transparent rounded disabled:opacity-35 disabled:pointer-events-none whitespace-nowrap shrink-0"
                     title="Clear clip & track selection — Drag to reorder"
                   >
-                    <XCircle className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                    <span className="hidden lg:inline">Deselect</span>
+                    <XCircle className="w-3 h-3 text-slate-400 shrink-0" />
+                    <span className="hidden lg:inline">None</span>
                   </button>
                 );
                 break;
@@ -1651,11 +1786,11 @@ export function Timeline({
                           'Insert a new title overlay at the playhead (auto-expands to T2+ if needed).',
                       });
                     }}
-                    className="glow-btn flex items-center gap-1.5 px-2 sm:px-2.5 py-1 text-xs font-medium text-slate-200 hover:text-white border border-transparent rounded-md whitespace-nowrap shrink-0"
+                    className="glow-btn flex items-center gap-1 px-1.5 py-0.5 text-[10.5px] font-medium text-slate-200 hover:text-white border border-transparent rounded whitespace-nowrap shrink-0"
                     title="Open Advanced Text Overlay Studio — Drag to reorder"
                   >
-                    <Type className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-                    <span className="hidden sm:inline">Add Text</span>
+                    <Type className="w-3 h-3 text-sky-400 shrink-0" />
+                    <span className="hidden sm:inline">Text</span>
                   </button>
                 );
                 break;
@@ -1670,10 +1805,10 @@ export function Timeline({
                       e.stopPropagation();
                       onOpenCaptions();
                     }}
-                    className="glow-btn flex items-center gap-1.5 px-2 sm:px-2.5 py-1 text-xs font-medium text-slate-200 hover:text-white border border-transparent rounded-md whitespace-nowrap shrink-0"
+                    className="glow-btn flex items-center gap-1 px-1.5 py-0.5 text-[10.5px] font-medium text-slate-200 hover:text-white border border-transparent rounded whitespace-nowrap shrink-0"
                     title="Open Advanced Captions Studio — Drag to reorder"
                   >
-                    <Captions className="w-3.5 h-3.5 text-violet-300 shrink-0" />
+                    <Captions className="w-3 h-3 text-violet-300 shrink-0" />
                     <span className="hidden sm:inline">Captions</span>
                   </button>
                 );
@@ -1684,11 +1819,11 @@ export function Timeline({
                   <button
                     type="button"
                     onClick={onOpenAutoSyncCmd}
-                    className="glow-btn flex items-center gap-1.5 px-2 sm:px-2.5 py-1 text-xs font-medium text-teal-200 hover:text-white bg-teal-500/15 border border-teal-400/35 rounded-md whitespace-nowrap shrink-0"
+                    className="glow-btn flex items-center gap-1 px-1.5 py-0.5 text-[10.5px] font-medium text-teal-200 hover:text-white bg-teal-500/15 border border-teal-400/35 rounded whitespace-nowrap shrink-0"
                     title="Open Auto-Sync Command Console (Folder Voiceover + Images) — Drag to reorder"
                   >
-                    <Terminal className="w-3.5 h-3.5 text-teal-300 shrink-0" />
-                    <span className="hidden sm:inline">Auto-Sync CMD</span>
+                    <Terminal className="w-3 h-3 text-teal-300 shrink-0" />
+                    <span className="hidden sm:inline">Auto-Sync</span>
                   </button>
                 );
                 break;
@@ -1699,11 +1834,11 @@ export function Timeline({
                     type="button"
                     onClick={onSyncImagesToVoice}
                     disabled={!clips.some((c) => assets.find((a) => a.id === c.assetId)?.type === 'image')}
-                    className="glow-btn flex items-center gap-1.5 px-2 sm:px-2.5 py-1 text-xs font-medium text-amber-200 hover:text-white bg-amber-500/15 border border-amber-400/35 rounded-md whitespace-nowrap shrink-0 disabled:opacity-40 disabled:hover:text-amber-200"
+                    className="glow-btn flex items-center gap-1 px-1.5 py-0.5 text-[10.5px] font-medium text-amber-200 hover:text-white bg-amber-500/15 border border-amber-400/35 rounded whitespace-nowrap shrink-0 disabled:opacity-40 disabled:hover:text-amber-200"
                     title="Auto-Sync Images to Voice — Drag to reorder"
                   >
-                    <Wand2 className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-                    <span className="hidden sm:inline">Sync to Voice</span>
+                    <Wand2 className="w-3 h-3 text-amber-300 shrink-0" />
+                    <span className="hidden sm:inline">Sync</span>
                   </button>
                 );
                 break;
@@ -1713,10 +1848,10 @@ export function Timeline({
                   <button
                     type="button"
                     onClick={onOpenFonts}
-                    className="glow-btn flex items-center gap-1.5 px-2 sm:px-2.5 py-1 text-xs font-medium text-slate-200 hover:text-white bg-[#141822] border border-white/[0.1] rounded-md whitespace-nowrap shrink-0"
+                    className="glow-btn flex items-center gap-1 px-1.5 py-0.5 text-[10.5px] font-medium text-slate-200 hover:text-white bg-[#141822] border border-white/[0.1] rounded whitespace-nowrap shrink-0"
                     title="Open Font Library — Drag to reorder"
                   >
-                    <Type className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+                    <Type className="w-3 h-3 text-sky-300 shrink-0" />
                     <span className="hidden sm:inline">Fonts</span>
                   </button>
                 );
@@ -1727,10 +1862,10 @@ export function Timeline({
                   <button
                     type="button"
                     onClick={onOpenExport}
-                    className="glow-btn flex items-center gap-1.5 px-2 sm:px-2.5 py-1 text-xs font-medium text-teal-200 hover:text-white bg-teal-500/15 border border-teal-400/35 rounded-md whitespace-nowrap shrink-0"
+                    className="glow-btn flex items-center gap-1 px-1.5 py-0.5 text-[10.5px] font-medium text-teal-200 hover:text-white bg-teal-500/15 border border-teal-400/35 rounded whitespace-nowrap shrink-0"
                     title="Open Export Dialog — Drag to reorder"
                   >
-                    <Download className="w-3.5 h-3.5 text-teal-300 shrink-0" />
+                    <Download className="w-3 h-3 text-teal-300 shrink-0" />
                     <span className="hidden sm:inline">Export</span>
                   </button>
                 );
@@ -1748,10 +1883,10 @@ export function Timeline({
                         onFocusInspectorTool?.('video mask');
                       }
                     }}
-                    className="glow-btn flex items-center gap-1.5 px-2 sm:px-2.5 py-1 text-xs font-medium text-slate-200 hover:text-white bg-[#141822] border border-white/[0.1] rounded-md whitespace-nowrap shrink-0"
+                    className="glow-btn flex items-center gap-1 px-1.5 py-0.5 text-[10.5px] font-medium text-slate-200 hover:text-white bg-[#141822] border border-white/[0.1] rounded whitespace-nowrap shrink-0"
                     title="Mask Tool & Custom Mask Designer — Drag to reorder"
                   >
-                    <Shapes className="w-3.5 h-3.5 text-teal-300 shrink-0" />
+                    <Shapes className="w-3 h-3 text-teal-300 shrink-0" />
                     <span className="hidden sm:inline">Mask</span>
                   </button>
                 );
@@ -1762,10 +1897,10 @@ export function Timeline({
                   <button
                     type="button"
                     onClick={() => onFocusInspectorTool('crop')}
-                    className="glow-btn flex items-center gap-1.5 px-2 sm:px-2.5 py-1 text-xs font-medium text-slate-200 hover:text-white bg-[#141822] border border-white/[0.1] rounded-md whitespace-nowrap shrink-0"
+                    className="glow-btn flex items-center gap-1 px-1.5 py-0.5 text-[10.5px] font-medium text-slate-200 hover:text-white bg-[#141822] border border-white/[0.1] rounded whitespace-nowrap shrink-0"
                     title="Crop & Transform Framing Controls — Drag to reorder"
                   >
-                    <Crop className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+                    <Crop className="w-3 h-3 text-sky-300 shrink-0" />
                     <span className="hidden sm:inline">Crop</span>
                   </button>
                 );
@@ -1776,11 +1911,11 @@ export function Timeline({
                   <button
                     type="button"
                     onClick={() => onFocusInspectorTool('keyframe animation')}
-                    className="glow-btn flex items-center gap-1.5 px-2 sm:px-2.5 py-1 text-xs font-medium text-slate-200 hover:text-white bg-[#141822] border border-white/[0.1] rounded-md whitespace-nowrap shrink-0"
+                    className="glow-btn flex items-center gap-1 px-1.5 py-0.5 text-[10.5px] font-medium text-slate-200 hover:text-white bg-[#141822] border border-white/[0.1] rounded whitespace-nowrap shrink-0"
                     title="Keyframe Animation Controls — Drag to reorder"
                   >
-                    <Diamond className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-                    <span className="hidden sm:inline">Keyframes</span>
+                    <Diamond className="w-3 h-3 text-amber-300 shrink-0" />
+                    <span className="hidden sm:inline">Keys</span>
                   </button>
                 );
                 break;
@@ -1790,11 +1925,11 @@ export function Timeline({
                   <button
                     type="button"
                     onClick={() => onFocusInspectorTool('animations in out')}
-                    className="glow-btn flex items-center gap-1.5 px-2 sm:px-2.5 py-1 text-xs font-medium text-slate-200 hover:text-white bg-[#141822] border border-white/[0.1] rounded-md whitespace-nowrap shrink-0"
+                    className="glow-btn flex items-center gap-1 px-1.5 py-0.5 text-[10.5px] font-medium text-slate-200 hover:text-white bg-[#141822] border border-white/[0.1] rounded whitespace-nowrap shrink-0"
                     title="Clip In / Out / Loop Animations — Drag to reorder"
                   >
-                    <Sparkles className="w-3.5 h-3.5 text-violet-300 shrink-0" />
-                    <span className="hidden sm:inline">Animations</span>
+                    <Sparkles className="w-3 h-3 text-violet-300 shrink-0" />
+                    <span className="hidden sm:inline">Anim</span>
                   </button>
                 );
                 break;
@@ -1804,10 +1939,10 @@ export function Timeline({
                   <button
                     type="button"
                     onClick={() => onFocusInspectorTool('playback speed')}
-                    className="glow-btn flex items-center gap-1.5 px-2 sm:px-2.5 py-1 text-xs font-medium text-slate-200 hover:text-white bg-[#141822] border border-white/[0.1] rounded-md whitespace-nowrap shrink-0"
+                    className="glow-btn flex items-center gap-1 px-1.5 py-0.5 text-[10.5px] font-medium text-slate-200 hover:text-white bg-[#141822] border border-white/[0.1] rounded whitespace-nowrap shrink-0"
                     title="Playback Speed & Fades — Drag to reorder"
                   >
-                    <Gauge className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+                    <Gauge className="w-3 h-3 text-emerald-300 shrink-0" />
                     <span className="hidden sm:inline">Speed</span>
                   </button>
                 );
@@ -1818,10 +1953,10 @@ export function Timeline({
                   <button
                     type="button"
                     onClick={() => onFocusInspectorTool('blending splice')}
-                    className="glow-btn flex items-center gap-1.5 px-2 sm:px-2.5 py-1 text-xs font-medium text-slate-200 hover:text-white bg-[#141822] border border-white/[0.1] rounded-md whitespace-nowrap shrink-0"
+                    className="glow-btn flex items-center gap-1 px-1.5 py-0.5 text-[10.5px] font-medium text-slate-200 hover:text-white bg-[#141822] border border-white/[0.1] rounded whitespace-nowrap shrink-0"
                     title="Blend Mode & Opacity — Drag to reorder"
                   >
-                    <Layers className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+                    <Layers className="w-3 h-3 text-sky-300 shrink-0" />
                     <span className="hidden sm:inline">Blend</span>
                   </button>
                 );
@@ -1832,11 +1967,11 @@ export function Timeline({
                   <button
                     type="button"
                     onClick={() => onFocusInspectorTool('transitions')}
-                    className="glow-btn flex items-center gap-1.5 px-2 sm:px-2.5 py-1 text-xs font-medium text-slate-200 hover:text-white bg-[#141822] border border-white/[0.1] rounded-md whitespace-nowrap shrink-0"
+                    className="glow-btn flex items-center gap-1 px-1.5 py-0.5 text-[10.5px] font-medium text-slate-200 hover:text-white bg-[#141822] border border-white/[0.1] rounded whitespace-nowrap shrink-0"
                     title="Transitions Controls — Drag to reorder"
                   >
-                    <ArrowLeftRight className="w-3.5 h-3.5 text-teal-300 shrink-0" />
-                    <span className="hidden sm:inline">Transitions</span>
+                    <ArrowLeftRight className="w-3 h-3 text-teal-300 shrink-0" />
+                    <span className="hidden sm:inline">Trans</span>
                   </button>
                 );
                 break;
@@ -1846,11 +1981,11 @@ export function Timeline({
                   <button
                     type="button"
                     onClick={() => onFocusInspectorTool('glow visual effects')}
-                    className="glow-btn flex items-center gap-1.5 px-2 sm:px-2.5 py-1 text-xs font-medium text-slate-200 hover:text-white bg-[#141822] border border-white/[0.1] rounded-md whitespace-nowrap shrink-0"
+                    className="glow-btn flex items-center gap-1 px-1.5 py-0.5 text-[10.5px] font-medium text-slate-200 hover:text-white bg-[#141822] border border-white/[0.1] rounded whitespace-nowrap shrink-0"
                     title="Glow & Visual Effects — Drag to reorder"
                   >
-                    <Wand2 className="w-3.5 h-3.5 text-violet-300 shrink-0" />
-                    <span className="hidden sm:inline">Effects</span>
+                    <Wand2 className="w-3 h-3 text-violet-300 shrink-0" />
+                    <span className="hidden sm:inline">FX</span>
                   </button>
                 );
                 break;
@@ -1860,10 +1995,10 @@ export function Timeline({
                   <button
                     type="button"
                     onClick={() => onFocusInspectorTool('chroma key cutout')}
-                    className="glow-btn flex items-center gap-1.5 px-2 sm:px-2.5 py-1 text-xs font-medium text-slate-200 hover:text-white bg-[#141822] border border-white/[0.1] rounded-md whitespace-nowrap shrink-0"
+                    className="glow-btn flex items-center gap-1 px-1.5 py-0.5 text-[10.5px] font-medium text-slate-200 hover:text-white bg-[#141822] border border-white/[0.1] rounded whitespace-nowrap shrink-0"
                     title="AI Cutout & Background Removal — Drag to reorder"
                   >
-                    <Eraser className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+                    <Eraser className="w-3 h-3 text-emerald-300 shrink-0" />
                     <span className="hidden sm:inline">Cutout</span>
                   </button>
                 );
@@ -1874,10 +2009,10 @@ export function Timeline({
                   <button
                     type="button"
                     onClick={() => onFocusInspectorTool('border effect outline')}
-                    className="glow-btn flex items-center gap-1.5 px-2 sm:px-2.5 py-1 text-xs font-medium text-slate-200 hover:text-white bg-[#141822] border border-white/[0.1] rounded-md whitespace-nowrap shrink-0"
+                    className="glow-btn flex items-center gap-1 px-1.5 py-0.5 text-[10.5px] font-medium text-slate-200 hover:text-white bg-[#141822] border border-white/[0.1] rounded whitespace-nowrap shrink-0"
                     title="Border & Outline Effect — Drag to reorder"
                   >
-                    <Square className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                    <Square className="w-3 h-3 text-amber-300 shrink-0" />
                     <span className="hidden sm:inline">Outline</span>
                   </button>
                 );
@@ -1888,10 +2023,10 @@ export function Timeline({
                   <button
                     type="button"
                     onClick={() => onFocusInspectorTool('frame overlay')}
-                    className="glow-btn flex items-center gap-1.5 px-2 sm:px-2.5 py-1 text-xs font-medium text-slate-200 hover:text-white bg-[#141822] border border-white/[0.1] rounded-md whitespace-nowrap shrink-0"
+                    className="glow-btn flex items-center gap-1 px-1.5 py-0.5 text-[10.5px] font-medium text-slate-200 hover:text-white bg-[#141822] border border-white/[0.1] rounded whitespace-nowrap shrink-0"
                     title="Frame Overlay Controls — Drag to reorder"
                   >
-                    <Frame className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+                    <Frame className="w-3 h-3 text-sky-300 shrink-0" />
                     <span className="hidden sm:inline">Frames</span>
                   </button>
                 );
@@ -1902,10 +2037,10 @@ export function Timeline({
                   <button
                     type="button"
                     onClick={() => onFocusInspectorTool('color grade filter')}
-                    className="glow-btn flex items-center gap-1.5 px-2 sm:px-2.5 py-1 text-xs font-medium text-slate-200 hover:text-white bg-[#141822] border border-white/[0.1] rounded-md whitespace-nowrap shrink-0"
+                    className="glow-btn flex items-center gap-1 px-1.5 py-0.5 text-[10.5px] font-medium text-slate-200 hover:text-white bg-[#141822] border border-white/[0.1] rounded whitespace-nowrap shrink-0"
                     title="Color Grading & Filters — Drag to reorder"
                   >
-                    <Palette className="w-3.5 h-3.5 text-rose-300 shrink-0" />
+                    <Palette className="w-3 h-3 text-rose-300 shrink-0" />
                     <span className="hidden sm:inline">Color</span>
                   </button>
                 );
@@ -1916,10 +2051,10 @@ export function Timeline({
                   <button
                     type="button"
                     onClick={() => onFocusInspectorTool('audio level mute')}
-                    className="glow-btn flex items-center gap-1.5 px-2 sm:px-2.5 py-1 text-xs font-medium text-slate-200 hover:text-white bg-[#141822] border border-white/[0.1] rounded-md whitespace-nowrap shrink-0"
+                    className="glow-btn flex items-center gap-1 px-1.5 py-0.5 text-[10.5px] font-medium text-slate-200 hover:text-white bg-[#141822] border border-white/[0.1] rounded whitespace-nowrap shrink-0"
                     title="Audio Level & Volume Controls — Drag to reorder"
                   >
-                    <Volume2 className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+                    <Volume2 className="w-3 h-3 text-emerald-300 shrink-0" />
                     <span className="hidden sm:inline">Audio</span>
                   </button>
                 );
@@ -1931,7 +2066,7 @@ export function Timeline({
                     type="button"
                     onClick={onManualRender}
                     disabled={clips.length === 0}
-                    className={`relative overflow-hidden glow-btn flex items-center gap-1.5 px-2 sm:px-2.5 py-1 text-xs font-medium rounded-md border whitespace-nowrap shrink-0 disabled:opacity-40 ${
+                    className={`relative overflow-hidden glow-btn flex items-center gap-1 px-1.5 py-0.5 text-[10.5px] font-medium rounded border whitespace-nowrap shrink-0 disabled:opacity-40 ${
                       prerenderStatus?.state === 'ready'
                         ? 'bg-emerald-500/15 text-emerald-200 border-emerald-400/40 hover:text-white'
                         : prerenderStatus?.state === 'rendering'
@@ -1947,15 +2082,15 @@ export function Timeline({
                     }
                   >
                     {prerenderStatus?.state === 'rendering' ? (
-                      <Loader2 className="w-3.5 h-3.5 text-teal-300 animate-spin shrink-0" />
+                      <Loader2 className="w-3 h-3 text-teal-300 animate-spin shrink-0" />
                     ) : prerenderStatus?.state === 'ready' ? (
-                      <Check className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+                      <Check className="w-3 h-3 text-emerald-300 shrink-0" />
                     ) : (
-                      <Cpu className="w-3.5 h-3.5 text-teal-400 shrink-0" />
+                      <Cpu className="w-3 h-3 text-teal-400 shrink-0" />
                     )}
                     <span>
                       {prerenderStatus?.state === 'rendering'
-                        ? `Rendering ${prerenderStatus.percent}%`
+                        ? `${prerenderStatus.percent}%`
                         : prerenderStatus?.state === 'ready'
                         ? 'Rendered'
                         : 'Render'}
@@ -1986,14 +2121,14 @@ export function Timeline({
                         description: 'Snap clip edges cleanly to playhead and adjacent clip boundaries.',
                       });
                     }}
-                    className={`glow-btn flex items-center gap-1.5 px-2 sm:px-2.5 py-1 text-xs font-medium rounded-md border whitespace-nowrap shrink-0 ${
+                    className={`glow-btn flex items-center gap-1 px-1.5 py-0.5 text-[10.5px] font-medium rounded border whitespace-nowrap shrink-0 ${
                       snapEnabled
                         ? 'bg-teal-500/15 text-teal-200 border-teal-400/40'
                         : 'text-slate-400 hover:text-white border-transparent'
                     }`}
                     title="Toggle magnetic clip snapping — Drag to reorder"
                   >
-                    <Magnet className="w-3.5 h-3.5 shrink-0" />
+                    <Magnet className="w-3 h-3 shrink-0" />
                     <span className="hidden sm:inline">Snap</span>
                   </button>
                 );
@@ -2003,10 +2138,10 @@ export function Timeline({
                   <button
                     type="button"
                     onClick={() => onSeek(0)}
-                    className="glow-btn flex items-center gap-1 px-2 py-1 text-xs font-medium text-slate-300 hover:text-white border border-transparent rounded-md whitespace-nowrap shrink-0"
+                    className="glow-btn flex items-center gap-1 px-1.5 py-0.5 text-[10.5px] font-medium text-slate-300 hover:text-white border border-transparent rounded whitespace-nowrap shrink-0"
                     title="Jump playhead to start (0:00) — Drag to reorder"
                   >
-                    <SkipBack className="w-3.5 h-3.5 shrink-0" />
+                    <SkipBack className="w-3 h-3 shrink-0" />
                     <span className="hidden lg:inline">Start</span>
                   </button>
                 );
@@ -2016,10 +2151,10 @@ export function Timeline({
                   <button
                     type="button"
                     onClick={() => onSeek(Math.max(0, totalDuration))}
-                    className="glow-btn flex items-center gap-1 px-2 py-1 text-xs font-medium text-slate-300 hover:text-white border border-transparent rounded-md whitespace-nowrap shrink-0"
+                    className="glow-btn flex items-center gap-1 px-1.5 py-0.5 text-[10.5px] font-medium text-slate-300 hover:text-white border border-transparent rounded whitespace-nowrap shrink-0"
                     title="Jump playhead to end — Drag to reorder"
                   >
-                    <SkipForward className="w-3.5 h-3.5 shrink-0" />
+                    <SkipForward className="w-3 h-3 shrink-0" />
                     <span className="hidden lg:inline">End</span>
                   </button>
                 );
@@ -2029,7 +2164,7 @@ export function Timeline({
                   <button
                     type="button"
                     onClick={() => onChangePixelsPerSecond(pixelsPerSecond <= 4 ? 68 : 2)}
-                    className={`glow-btn px-2 py-1 rounded-md text-[11px] font-mono font-medium border whitespace-nowrap shrink-0 ${
+                    className={`glow-btn px-1.5 py-0.5 rounded text-[10px] font-mono font-medium border whitespace-nowrap shrink-0 ${
                       pixelsPerSecond <= 4
                         ? 'bg-teal-500/20 border-teal-400/50 text-teal-200'
                         : 'bg-white/[0.04] border-white/[0.08] text-slate-300 hover:text-white'
@@ -2051,10 +2186,10 @@ export function Timeline({
                       );
                       onChangePixelsPerSecond(fitVal);
                     }}
-                    className="glow-btn flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium border bg-white/[0.04] border-white/[0.08] text-slate-300 hover:text-white whitespace-nowrap shrink-0"
+                    className="glow-btn flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium border bg-white/[0.04] border-white/[0.08] text-slate-300 hover:text-white whitespace-nowrap shrink-0"
                     title="Fit entire project onto screen — Drag to reorder"
                   >
-                    <Maximize2 className="w-3 h-3 shrink-0" />
+                    <Maximize2 className="w-2.5 h-2.5 shrink-0" />
                     <span className="hidden sm:inline">Fit</span>
                   </button>
                 );
@@ -2065,11 +2200,11 @@ export function Timeline({
                   <button
                     type="button"
                     onClick={() => onAddTrack('V')}
-                    className="glow-btn flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium bg-sky-500/10 hover:bg-sky-500/20 border border-sky-400/30 text-sky-200 whitespace-nowrap shrink-0"
+                    className="glow-btn flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-medium bg-sky-500/10 hover:bg-sky-500/20 border border-sky-400/30 text-sky-200 whitespace-nowrap shrink-0"
                     title="Add Video Track — Drag to reorder"
                   >
-                    <Plus className="w-3 h-3 shrink-0" />
-                    <span>V Track</span>
+                    <Plus className="w-2.5 h-2.5 shrink-0" />
+                    <span>V</span>
                   </button>
                 );
                 break;
@@ -2079,11 +2214,11 @@ export function Timeline({
                   <button
                     type="button"
                     onClick={() => onAddTrack('A')}
-                    className="glow-btn flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-400/30 text-emerald-200 whitespace-nowrap shrink-0"
+                    className="glow-btn flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-medium bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-400/30 text-emerald-200 whitespace-nowrap shrink-0"
                     title="Add Audio Track — Drag to reorder"
                   >
-                    <Plus className="w-3 h-3 shrink-0" />
-                    <span>A Track</span>
+                    <Plus className="w-2.5 h-2.5 shrink-0" />
+                    <span>A</span>
                   </button>
                 );
                 break;
@@ -2093,11 +2228,11 @@ export function Timeline({
                   <button
                     type="button"
                     onClick={() => onAddTrack('T')}
-                    className="glow-btn flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium bg-violet-500/10 hover:bg-violet-500/20 border border-violet-400/30 text-violet-200 whitespace-nowrap shrink-0"
+                    className="glow-btn flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-medium bg-violet-500/10 hover:bg-violet-500/20 border border-violet-400/30 text-violet-200 whitespace-nowrap shrink-0"
                     title="Add Title Track — Drag to reorder"
                   >
-                    <Plus className="w-3 h-3 shrink-0" />
-                    <span>T Track</span>
+                    <Plus className="w-2.5 h-2.5 shrink-0" />
+                    <span>T</span>
                   </button>
                 );
                 break;
@@ -2195,20 +2330,49 @@ export function Timeline({
           )}
         </div>
 
-        {/* Pinned right controls — strictly separated so nothing ever overlaps */}
-        <div className="shrink-0 flex flex-nowrap items-center gap-1.5 sm:gap-2 pl-2 border-l border-white/[0.08] bg-[#0E1117]">
+        {/* Pinned right controls — ultra-compact & strictly separated */}
+        <div className="shrink-0 flex flex-nowrap items-center gap-1 pl-1.5 border-l border-white/[0.08] bg-[#070A11]">
+          <button
+            type="button"
+            onClick={cycleTrackDensity}
+            className="glow-btn flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold text-sky-200 hover:text-white bg-sky-500/12 hover:bg-sky-500/22 border border-sky-400/30 whitespace-nowrap shrink-0"
+            title={`Track height: ${trackDensity === 'compact' ? 'Compact (S)' : trackDensity === 'normal' ? 'Normal (M)' : 'Tall (L)'} — Click to cycle`}
+          >
+            <span>{trackDensity === 'compact' ? 'S' : trackDensity === 'normal' ? 'M' : 'L'}</span>
+          </button>
+
+          {onToggleTimelineExpand && (
+            <button
+              type="button"
+              onClick={onToggleTimelineExpand}
+              className={`hidden lg:flex glow-btn items-center justify-center p-0.5 rounded border whitespace-nowrap shrink-0 ${
+                isTimelineExpanded
+                  ? 'bg-cyan-500/20 text-cyan-200 border-cyan-400/45'
+                  : 'bg-white/[0.04] text-slate-300 hover:text-white border-white/[0.08]'
+              }`}
+              title={isTimelineExpanded ? 'Compact timeline height (bigger preview)' : 'Expand timeline height (more tracks)'}
+              aria-label={isTimelineExpanded ? 'Compact timeline height' : 'Expand timeline height'}
+            >
+              {isTimelineExpanded ? (
+                <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+              ) : (
+                <ChevronUp className="w-3.5 h-3.5 shrink-0" />
+              )}
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => setIsToolbarEditorOpen(true)}
-            className="glow-btn flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium text-teal-200 hover:text-white bg-teal-500/12 hover:bg-teal-500/22 border border-teal-400/35 whitespace-nowrap shrink-0"
+            className="glow-btn flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium text-teal-200 hover:text-white bg-teal-500/12 hover:bg-teal-500/22 border border-teal-400/35 whitespace-nowrap shrink-0"
             title="Add, remove, or reorder timeline toolbar tools"
           >
-            <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
+            <SlidersHorizontal className="w-3 h-3 shrink-0" />
             <span className="hidden sm:inline">Tools</span>
           </button>
 
           <div
-            className="flex flex-nowrap items-center gap-1 sm:gap-1.5 shrink-0"
+            className="flex flex-nowrap items-center gap-0.5 sm:gap-1 shrink-0"
             onContextMenu={(e) => {
               e.preventDefault();
               e.stopPropagation();
@@ -2226,10 +2390,10 @@ export function Timeline({
                 const step = pixelsPerSecond <= 4 ? 1 : pixelsPerSecond <= 16 ? 2 : 10;
                 onChangePixelsPerSecond(Math.max(1, pixelsPerSecond - step));
               }}
-              className="glow-btn p-1 text-slate-400 hover:text-white rounded border border-transparent shrink-0"
+              className="glow-btn p-0.5 text-slate-400 hover:text-white rounded border border-transparent shrink-0"
               title="Zoom out timeline (-)"
             >
-              <ZoomOut className="w-3.5 h-3.5" />
+              <ZoomOut className="w-3 h-3" />
             </button>
             <input
               type="range"
@@ -2238,7 +2402,7 @@ export function Timeline({
               step={1}
               value={pixelsPerSecond}
               onChange={(e) => onChangePixelsPerSecond(Math.max(1, Number(e.target.value)))}
-              className="w-14 sm:w-20 md:w-24 studio-slider shrink-0"
+              className="w-12 sm:w-16 md:w-20 studio-slider shrink-0"
               aria-label="Timeline zoom"
               title={`Timeline scale: ${pixelsPerSecond} px/s`}
             />
@@ -2248,12 +2412,12 @@ export function Timeline({
                 const step = pixelsPerSecond < 4 ? 1 : pixelsPerSecond < 16 ? 2 : 10;
                 onChangePixelsPerSecond(Math.min(200, pixelsPerSecond + step));
               }}
-              className="glow-btn p-1 text-slate-400 hover:text-white rounded border border-transparent shrink-0"
+              className="glow-btn p-0.5 text-slate-400 hover:text-white rounded border border-transparent shrink-0"
               title="Zoom in timeline (+)"
             >
-              <ZoomIn className="w-3.5 h-3.5" />
+              <ZoomIn className="w-3 h-3" />
             </button>
-            <span className="hidden xl:inline-block text-[10px] font-mono text-slate-400 w-7 text-right shrink-0">
+            <span className="hidden xl:inline-block text-[9.5px] font-mono text-slate-400 w-7 text-right shrink-0">
               {pixelsPerSecond}p
             </span>
           </div>
@@ -2499,8 +2663,8 @@ export function Timeline({
       )}
 
       {/* Sticky Header Row: Tracks Controls + Time Ruler */}
-      <div className="h-7 shrink-0 flex border-b border-white/[0.08] bg-[#0B0E16]">
-        <div className="w-[216px] sm:w-[244px] lg:w-[260px] shrink-0 border-r border-white/[0.08] px-2 flex items-center justify-between gap-2 text-[10px] font-mono text-slate-400">
+      <div className="h-6 shrink-0 flex border-b border-white/[0.08] bg-[#0B0E16]">
+        <div className="w-[178px] sm:w-[190px] lg:w-[200px] shrink-0 border-r border-white/[0.08] px-1.5 flex items-center justify-between gap-1 text-[9.5px] font-mono text-slate-400">
           <span className="truncate font-semibold text-slate-300">Tracks ({orderedTracks.length})</span>
           {onAddTrack && (
             <div className="flex items-center gap-0.5 shrink-0">
@@ -2508,7 +2672,7 @@ export function Timeline({
                 type="button"
                 onClick={() => onAddTrack('T')}
                 title="Add Title Track"
-                className="px-1.5 py-0.5 rounded bg-violet-500/10 hover:bg-violet-500/25 border border-violet-400/25 text-violet-300 flex items-center gap-0.5"
+                className="px-1 py-0.5 leading-none rounded bg-violet-500/10 hover:bg-violet-500/25 border border-violet-400/25 text-violet-300 flex items-center gap-0.5"
               >
                 <Plus className="w-2.5 h-2.5" />
                 <span>T</span>
@@ -2517,7 +2681,7 @@ export function Timeline({
                 type="button"
                 onClick={() => onAddTrack('V')}
                 title="Add Video Track"
-                className="px-1.5 py-0.5 rounded bg-sky-500/10 hover:bg-sky-500/25 border border-sky-400/25 text-sky-300 flex items-center gap-0.5"
+                className="px-1 py-0.5 leading-none rounded bg-sky-500/10 hover:bg-sky-500/25 border border-sky-400/25 text-sky-300 flex items-center gap-0.5"
               >
                 <Plus className="w-2.5 h-2.5" />
                 <span>V</span>
@@ -2526,7 +2690,7 @@ export function Timeline({
                 type="button"
                 onClick={() => onAddTrack('A')}
                 title="Add Audio Track"
-                className="px-1.5 py-0.5 rounded bg-emerald-500/10 hover:bg-emerald-500/25 border border-emerald-400/25 text-emerald-300 flex items-center gap-0.5"
+                className="px-1 py-0.5 leading-none rounded bg-emerald-500/10 hover:bg-emerald-500/25 border border-emerald-400/25 text-emerald-300 flex items-center gap-0.5"
               >
                 <Plus className="w-2.5 h-2.5" />
                 <span>A</span>
@@ -2592,13 +2756,13 @@ export function Timeline({
                     ? 'Split clip at playhead pointer'
                     : 'Move playhead inside a clip to split'
                 }
-                className={`pointer-events-auto absolute top-0.5 -translate-x-1/2 w-6 h-5 rounded-md flex items-center justify-center border transition-all ${
+                className={`pointer-events-auto absolute top-0.5 -translate-x-1/2 w-5 h-[18px] rounded flex items-center justify-center border transition-all ${
                   canSplitAny
                     ? 'glow-btn-prism text-white border-white/30 cursor-pointer shadow-[0_0_14px_rgba(56,189,248,0.65)]'
                     : 'glow-btn bg-[#111624] text-slate-500 border-white/[0.14] opacity-70 cursor-not-allowed'
                 }`}
               >
-                <Scissors className="w-3 h-3" />
+                <Scissors className="w-2.5 h-2.5" />
               </button>
             </div>
           </div>
@@ -2611,11 +2775,12 @@ export function Timeline({
         <div
           ref={labelsScrollRef}
           onScroll={handleLabelsScroll}
-          className="w-[216px] sm:w-[244px] lg:w-[260px] shrink-0 bg-[#0B0E16] border-r border-white/[0.08] overflow-y-auto overflow-x-hidden studio-scroll-thin"
+          className="w-[178px] sm:w-[190px] lg:w-[200px] shrink-0 bg-[#0B0E16] border-r border-white/[0.08] overflow-y-auto overflow-x-hidden studio-scroll-thin"
         >
           {orderedTracks.map((track) => {
-            const { heightPx, badgeClass, accentClass, Icon: TrackIcon } =
-              getTrackVisualMeta(track);
+            const { badgeClass, accentClass, Icon: TrackIcon } =
+              getTrackVisualMeta(track, trackDensity);
+            const heightPx = getEffectiveTrackHeight(track);
             const state = getTrackControl(effectiveTrackSettings, track.id);
             const isLocked = state.locked;
             const isHidden = state.hidden;
@@ -2699,7 +2864,9 @@ export function Timeline({
                 style={{ height: heightPx }}
                 onClick={() => onSelectTrack?.(track.id)}
                 title={`${track.label}${layerBadgeText ? ` · ${layerBadgeText}` : ''}`}
-                className={`relative border-b border-white/[0.08] pl-2.5 pr-2 py-1.5 flex flex-col justify-between gap-1 overflow-hidden transition-colors cursor-pointer select-none ${
+                className={`relative border-b border-white/[0.08] pl-2 pr-1.5 ${
+                  trackDensity === 'compact' ? 'py-0.5 gap-0.5 justify-center' : 'py-1 gap-1 justify-between'
+                } flex flex-col overflow-hidden transition-colors cursor-pointer select-none ${
                   isTrackSelected
                     ? 'bg-sky-500/[0.14] ring-1 ring-inset ring-sky-400/55'
                     : isReorderSource
@@ -2741,9 +2908,9 @@ export function Timeline({
                 />
 
                 {/* ROW 1: Track Identity + Primary Action Buttons (Never Wraps / Never Overlaps) */}
-                <div className="flex items-center justify-between gap-1.5 min-w-0 h-5.5">
+                <div className={`flex items-center justify-between gap-1 min-w-0 ${trackDensity === 'compact' ? 'h-[18px]' : 'h-5'}`}>
                   <div
-                    className={`min-w-0 flex-1 flex items-center gap-1.5 overflow-hidden ${
+                    className={`min-w-0 flex-1 flex items-center gap-1 overflow-hidden ${
                       isHidden && !isAudio ? 'opacity-45' : ''
                     }`}
                   >
@@ -2755,9 +2922,9 @@ export function Timeline({
                         <span
                           onPointerDown={(e) => startTrackHeaderReorderDrag(e, track)}
                           title={`Drag ${track.code} track up or down`}
-                          className="w-3 h-5 flex items-center justify-center text-slate-500 hover:text-sky-300 cursor-ns-resize touch-none"
+                          className="w-2.5 h-4 flex items-center justify-center text-slate-500 hover:text-sky-300 cursor-ns-resize touch-none"
                         >
-                          <GripVertical className="w-3 h-3" aria-hidden="true" />
+                          <GripVertical className="w-2.5 h-2.5" aria-hidden="true" />
                         </span>
                         <div className="flex flex-col leading-none">
                           <button
@@ -2768,7 +2935,7 @@ export function Timeline({
                               onReorderTrack(track.id, 'up');
                             }}
                             title={`Move ${track.code} track up`}
-                            className="w-3 h-2.5 flex items-center justify-center text-slate-500 hover:text-sky-300 disabled:opacity-20 disabled:pointer-events-none"
+                            className="w-2.5 h-2 flex items-center justify-center text-slate-500 hover:text-sky-300 disabled:opacity-20 disabled:pointer-events-none"
                           >
                             <ChevronUp className="w-2.5 h-2.5" aria-hidden="true" />
                           </button>
@@ -2780,7 +2947,7 @@ export function Timeline({
                               onReorderTrack(track.id, 'down');
                             }}
                             title={`Move ${track.code} track down`}
-                            className="w-3 h-2.5 flex items-center justify-center text-slate-500 hover:text-sky-300 disabled:opacity-20 disabled:pointer-events-none"
+                            className="w-2.5 h-2 flex items-center justify-center text-slate-500 hover:text-sky-300 disabled:opacity-20 disabled:pointer-events-none"
                           >
                             <ChevronDown className="w-2.5 h-2.5" aria-hidden="true" />
                           </button>
@@ -2788,25 +2955,25 @@ export function Timeline({
                       </div>
                     )}
                     <span
-                      className={`w-5 h-5 rounded border flex items-center justify-center shrink-0 ${badgeClass}`}
+                      className={`${trackDensity === 'compact' ? 'w-4 h-4' : 'w-4.5 h-4.5'} rounded border flex items-center justify-center shrink-0 ${badgeClass}`}
                     >
                       <TrackIcon className="w-2.5 h-2.5" aria-hidden="true" />
                     </span>
                     <span
-                      className={`text-[11px] font-mono font-bold shrink-0 ${
+                      className={`text-[10.5px] font-mono font-bold shrink-0 ${
                         isTrackSelected ? 'text-sky-200' : 'text-slate-100'
                       }`}
                     >
                       {track.code}
                     </span>
-                    <span className="min-w-0 truncate text-[10px] text-slate-400">
+                    <span className="min-w-0 truncate text-[9.5px] text-slate-400">
                       {track.name}
                     </span>
                   </div>
 
                   {/* Action Buttons Group */}
                   <div
-                    className="flex items-center gap-1 shrink-0"
+                    className="flex items-center gap-0.5 shrink-0"
                     onPointerDown={(e) => e.stopPropagation()}
                   >
                     {onDuplicateTrack && (
@@ -2817,7 +2984,7 @@ export function Timeline({
                           onDuplicateTrack(track.id);
                         }}
                         title={`Duplicate ${track.code} track`}
-                        className={`w-5 h-5 rounded border flex items-center justify-center transition-colors ${
+                        className={`${trackDensity === 'compact' ? 'w-4 h-4' : 'w-4.5 h-4.5'} rounded border flex items-center justify-center transition-colors ${
                           isTrackSelected
                             ? 'bg-sky-500/20 text-sky-200 border-sky-400/50 hover:bg-sky-500/35'
                             : 'bg-white/[0.04] text-slate-400 border-white/[0.08] hover:text-sky-200 hover:border-sky-400/40'
@@ -2834,7 +3001,7 @@ export function Timeline({
                       }}
                       aria-pressed={isLocked}
                       title={isLocked ? `Unlock ${track.code} track` : `Lock ${track.code} track`}
-                      className={`w-5 h-5 rounded border flex items-center justify-center transition-colors ${
+                      className={`${trackDensity === 'compact' ? 'w-4 h-4' : 'w-4.5 h-4.5'} rounded border flex items-center justify-center transition-colors ${
                         isLocked
                           ? 'bg-amber-500/20 text-amber-300 border-amber-400/55 shadow-[0_0_8px_rgba(251,191,36,0.2)]'
                           : 'bg-white/[0.04] text-slate-400 border-white/[0.08] hover:text-slate-100 hover:border-white/[0.2]'
@@ -2855,7 +3022,7 @@ export function Timeline({
                         }}
                         aria-pressed={isHidden}
                         title={isHidden ? `Show ${track.code} track` : `Hide ${track.code} track`}
-                        className={`w-5 h-5 rounded border flex items-center justify-center transition-colors ${
+                        className={`${trackDensity === 'compact' ? 'w-4 h-4' : 'w-4.5 h-4.5'} rounded border flex items-center justify-center transition-colors ${
                           isHidden
                             ? 'bg-rose-500/25 text-rose-300 border-rose-400/60'
                             : 'bg-white/[0.04] text-slate-400 border-white/[0.08] hover:text-slate-100 hover:border-white/[0.2]'
@@ -2876,7 +3043,7 @@ export function Timeline({
                           onRemoveEmptyTrack?.(track.id);
                         }}
                         title={`Remove empty ${track.code} track`}
-                        className="w-5 h-5 rounded border border-white/[0.08] bg-white/[0.03] text-slate-500 hover:text-rose-300 hover:border-rose-400/50 flex items-center justify-center"
+                        className={`${trackDensity === 'compact' ? 'w-4 h-4' : 'w-4.5 h-4.5'} rounded border border-white/[0.08] bg-white/[0.03] text-slate-500 hover:text-rose-300 hover:border-rose-400/50 flex items-center justify-center`}
                       >
                         <X className="w-2.5 h-2.5" />
                       </button>
@@ -2887,7 +3054,7 @@ export function Timeline({
                 {/* ROW 2: Dedicated Audio Control Strip (Video & Audio Tracks) OR Info Strip (Title Tracks) */}
                 {showAudioStrip ? (
                   <div
-                    className={`flex items-center gap-1.5 w-full h-5.5 px-1 rounded-md border transition-colors ${
+                    className={`flex items-center gap-1 w-full ${trackDensity === 'compact' ? 'h-[17px]' : 'h-5'} px-1 rounded border transition-colors ${
                       isTrackMuted
                         ? 'bg-rose-950/35 border-rose-500/45'
                         : 'bg-[#070A11] border-white/[0.08]'
@@ -2905,7 +3072,7 @@ export function Timeline({
                           ? `Unmute ${track.code} audio`
                           : `Mute ${track.code} audio`
                       }
-                      className={`relative w-6 h-4 rounded border flex items-center justify-center shrink-0 overflow-hidden transition-colors ${
+                      className={`relative w-5 ${trackDensity === 'compact' ? 'h-[13px]' : 'h-3.5'} rounded border flex items-center justify-center shrink-0 overflow-hidden transition-colors ${
                         isTrackMuted
                           ? 'bg-rose-500/25 text-rose-400 border-rose-400/80 shadow-[0_0_8px_rgba(244,63,94,0.3)] hover:bg-rose-500/35'
                           : 'bg-emerald-500/15 text-emerald-300 border-emerald-400/45 hover:bg-emerald-500/25 hover:text-emerald-200'
@@ -3005,7 +3172,7 @@ export function Timeline({
                     </button>
                   </div>
                 ) : (
-                  <div className="flex items-center justify-between h-4.5 px-1.5 rounded bg-white/[0.025] border border-white/[0.05] text-[9.5px] font-mono text-slate-400">
+                  <div className={`flex items-center justify-between ${trackDensity === 'compact' ? 'h-[14px]' : 'h-4'} px-1.5 rounded bg-white/[0.025] border border-white/[0.05] text-[9px] font-mono text-slate-400`}>
                     <span className="truncate">
                       {trackClipCount} {trackClipCount === 1 ? 'clip' : 'clips'}
                     </span>
@@ -3014,6 +3181,22 @@ export function Timeline({
                     </span>
                   </div>
                 )}
+
+                {/* Per-track vertical resize & rescale handle (drag up/down, double-click to reset) */}
+                <div
+                  role="separator"
+                  aria-orientation="horizontal"
+                  aria-label={`Resize ${track.code} track height`}
+                  title={`Drag up/down to resize ${track.code} track height (double-click to reset)`}
+                  onPointerDown={(e) => startTrackHeightResize(track, e)}
+                  onDoubleClick={(e) => resetTrackHeight(track.id, e)}
+                  onClick={(e) => e.stopPropagation()}
+                  className={`absolute bottom-0 left-0 right-0 h-1.5 cursor-ns-resize z-30 transition-colors ${
+                    resizingTrackId === track.id
+                      ? 'bg-cyan-400/90 shadow-[0_0_8px_rgba(34,211,238,0.85)]'
+                      : 'bg-transparent hover:bg-cyan-400/55'
+                  }`}
+                />
               </div>
             );
           })}
@@ -3034,8 +3217,12 @@ export function Timeline({
               const hasInternalPayload =
                 e.dataTransfer.types.includes('application/x-framecut-assets') ||
                 e.dataTransfer.types.includes('application/x-framecut-asset') ||
+                e.dataTransfer.types.includes('application/x-framecut-title') ||
                 e.dataTransfer.types.includes('application/x-framecut-sticker') ||
-                e.dataTransfer.types.includes('application/x-framecut-sfx');
+                e.dataTransfer.types.includes('application/x-framecut-sfx') ||
+                e.dataTransfer.types.includes('application/x-framecut-music') ||
+                e.dataTransfer.types.includes('application/x-framecut-fx') ||
+                e.dataTransfer.types.includes('application/x-framecut-animation');
               const hasExternalFiles =
                 Boolean(onDropFilesAtTime) && e.dataTransfer.types.includes('Files');
               if (!hasInternalPayload && !hasExternalFiles) return;
@@ -3044,15 +3231,39 @@ export function Timeline({
               e.dataTransfer.dropEffect = 'copy';
               triggerAutoScroll(e.clientX);
 
+              const rect = e.currentTarget.getBoundingClientRect();
+              const rawDropTime = Math.max(0, (e.clientX - rect.left) / pixelsPerSecond);
+              let previewTime = rawDropTime;
+              if (snapEnabled) {
+                const pts: number[] = [0, currentTime];
+                for (const c of clips) {
+                  pts.push(c.startTime, c.startTime + c.duration);
+                }
+                const threshold = Math.max(0.08, 10 / Math.max(1, pixelsPerSecond));
+                const snapped = snapTime(rawDropTime, pts, threshold);
+                if (snapped.snappedTo !== null) {
+                  previewTime = Math.max(0, snapped.time);
+                }
+              }
+              const roundedPreview = Number(previewTime.toFixed(2));
+              if (dropCursorTime !== roundedPreview) {
+                setDropCursorTime(roundedPreview);
+              }
+
               const hoveredTrack = findHoveredTrackAtClientY(e.clientY);
               let expectedKind: TrackKind = 'V';
               if (
                 e.dataTransfer.types.includes('application/x-framecut-sfx') ||
+                e.dataTransfer.types.includes('application/x-framecut-music') ||
                 (e.dataTransfer.types.includes('application/x-framecut-kind-a') &&
                   !e.dataTransfer.types.includes('application/x-framecut-kind-v'))
               ) {
                 expectedKind = 'A';
-              } else if (e.dataTransfer.types.includes('application/x-framecut-sticker')) {
+              } else if (
+                e.dataTransfer.types.includes('application/x-framecut-sticker') ||
+                e.dataTransfer.types.includes('application/x-framecut-title') ||
+                e.dataTransfer.types.includes('application/x-framecut-kind-t')
+              ) {
                 expectedKind = 'T';
               }
               const previewTarget =
@@ -3072,22 +3283,108 @@ export function Timeline({
             onDragLeave={(e) => {
               if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
                 setDragTargetTrackId(null);
+                setDropCursorTime(null);
+                setDragHoverClipId(null);
                 stopAutoScroll();
               }
             }}
             onDrop={(e) => {
               stopAutoScroll();
               setDragTargetTrackId(null);
+              setDragHoverClipId(null);
               const rect = e.currentTarget.getBoundingClientRect();
-              const dropTime = Math.max(0, (e.clientX - rect.left) / pixelsPerSecond);
+              const rawDropTime = Math.max(0, (e.clientX - rect.left) / pixelsPerSecond);
+              let dropTime = rawDropTime;
+              if (snapEnabled) {
+                const pts: number[] = [0, currentTime];
+                for (const c of clips) {
+                  pts.push(c.startTime, c.startTime + c.duration);
+                }
+                const threshold = Math.max(0.08, 10 / Math.max(1, pixelsPerSecond));
+                const snapped = snapTime(rawDropTime, pts, threshold);
+                if (snapped.snappedTo !== null) {
+                  dropTime = Math.max(0, snapped.time);
+                }
+              }
+              const finalDropTime = Number(dropTime.toFixed(2));
+              setDropCursorTime(null);
               const hoveredTrack = findHoveredTrackAtClientY(e.clientY);
+
+              const musicRaw = e.dataTransfer.getData('application/x-framecut-music');
+              if (musicRaw) {
+                e.preventDefault();
+                try {
+                  const parsed = JSON.parse(musicRaw) as { id?: string; duration?: number };
+                  if (parsed?.id) {
+                    const preferredAudioTrack =
+                      hoveredTrack?.kind === 'A' ? hoveredTrack.id : undefined;
+                    onDropMusicAtTime?.(
+                      parsed.id,
+                      typeof parsed.duration === 'number' ? parsed.duration : undefined,
+                      finalDropTime,
+                      preferredAudioTrack
+                    );
+                  }
+                } catch {
+                  // ignore malformed music payload
+                }
+                return;
+              }
+
+              const droppedFx = e.dataTransfer.getData('application/x-framecut-fx') as VisualEffectPreset;
+              if (droppedFx && onDropFxAsLayer) {
+                e.preventDefault();
+                const preferredTrack = hoveredTrack && hoveredTrack.kind !== 'A' ? hoveredTrack.id : undefined;
+                onDropFxAsLayer(droppedFx, finalDropTime, preferredTrack);
+                return;
+              }
+
+              const droppedAnim = e.dataTransfer.getData('application/x-framecut-animation') as ClipAnimationPreset;
+              if (droppedAnim && onDropAnimationAsLayer) {
+                e.preventDefault();
+                const preferredTrack = hoveredTrack && hoveredTrack.kind !== 'A' ? hoveredTrack.id : undefined;
+                onDropAnimationAsLayer(droppedAnim, finalDropTime, preferredTrack);
+                return;
+              }
 
               const sfxId = e.dataTransfer.getData('application/x-framecut-sfx');
               if (sfxId) {
                 e.preventDefault();
                 const preferredAudioTrack =
                   hoveredTrack?.kind === 'A' ? hoveredTrack.id : undefined;
-                onDropSfxAtTime?.(sfxId, Number(dropTime.toFixed(2)), preferredAudioTrack);
+                onDropSfxAtTime?.(sfxId, finalDropTime, preferredAudioTrack);
+                return;
+              }
+
+              const titleRaw = e.dataTransfer.getData('application/x-framecut-title');
+              if (titleRaw) {
+                e.preventDefault();
+                try {
+                  const parsed = JSON.parse(titleRaw) as {
+                    name?: string;
+                    config?: TextConfig;
+                    x?: number;
+                    y?: number;
+                    duration?: number;
+                  };
+                  if (parsed?.name && parsed?.config) {
+                    const preferredTitleTrack =
+                      hoveredTrack?.kind === 'T' ? hoveredTrack.id : undefined;
+                    onDropTitleAtTime?.(
+                      {
+                        name: parsed.name,
+                        config: parsed.config,
+                        x: parsed.x,
+                        y: parsed.y,
+                        duration: parsed.duration,
+                      },
+                      finalDropTime,
+                      preferredTitleTrack
+                    );
+                  }
+                } catch {
+                  // ignore malformed title payload
+                }
                 return;
               }
 
@@ -3096,7 +3393,7 @@ export function Timeline({
                 e.preventDefault();
                 const preferredTitleTrack =
                   hoveredTrack?.kind === 'T' ? hoveredTrack.id : undefined;
-                onDropStickerAtTime?.(stickerId, Number(dropTime.toFixed(2)), preferredTitleTrack);
+                onDropStickerAtTime?.(stickerId, finalDropTime, preferredTitleTrack);
                 return;
               }
 
@@ -3120,7 +3417,7 @@ export function Timeline({
                 e.preventDefault();
                 onDropAssetsAtTime(
                   ids,
-                  Number(dropTime.toFixed(2)),
+                  finalDropTime,
                   hoveredTrack?.id
                 );
                 return;
@@ -3131,14 +3428,14 @@ export function Timeline({
                 e.stopPropagation();
                 onDropFilesAtTime(
                   e.dataTransfer.files,
-                  Number(dropTime.toFixed(2)),
+                  finalDropTime,
                   hoveredTrack?.id
                 );
               }
             }}
           >
             {orderedTracks.map((track) => {
-              const { heightPx } = getTrackVisualMeta(track);
+              const heightPx = getEffectiveTrackHeight(track);
               const trackClips = clips.filter((c) => c.track === track.id);
               const visibleLeftPx = Math.max(0, scrollLeft - 240);
               const visibleRightPx = scrollLeft + viewportWidth + 240;
@@ -3239,7 +3536,11 @@ export function Timeline({
                       (clip.animationOut && clip.animationOut !== 'none') ||
                       (clip.animationCombo && clip.animationCombo !== 'none');
 
-                    const baseColor = isTitle
+                    const baseColor = clip.overlayLayerConfig
+                      ? clip.overlayLayerConfig.kind === 'animation'
+                        ? 'bg-gradient-to-b from-[#4A1D5C]/95 to-[#2D1038]/95 border-fuchsia-400/85'
+                        : 'bg-gradient-to-b from-[#0E3F52]/95 to-[#082633]/95 border-cyan-400/85'
+                      : isTitle
                       ? clip.stickerConfig
                         ? 'bg-gradient-to-b from-[#3B2150]/95 to-[#261436]/95 border-[#C084FC]/80'
                         : 'bg-gradient-to-b from-[#332752]/95 to-[#221A38]/95 border-[#7C68C8]/80'
@@ -3273,9 +3574,21 @@ export function Timeline({
                                   ))))
                           ) {
                             e.preventDefault();
+                            e.dataTransfer.dropEffect = 'copy';
+                            if (dragHoverClipId !== clip.id) {
+                              setDragHoverClipId(clip.id);
+                            }
+                          }
+                        }}
+                        onDragLeave={() => {
+                          if (dragHoverClipId === clip.id) {
+                            setDragHoverClipId(null);
                           }
                         }}
                         onDrop={(e) => {
+                          setDragHoverClipId(null);
+                          setDropCursorTime(null);
+                          setDragTargetTrackId(null);
                           if (isAudio || isTrackLocked) return;
                           const trans = e.dataTransfer.getData(
                             'application/x-framecut-transition'
@@ -3328,7 +3641,9 @@ export function Timeline({
                             ? 'cursor-not-allowed'
                             : 'cursor-grab active:cursor-grabbing'
                         } ${baseColor} ${
-                          isSelected
+                          dragHoverClipId === clip.id
+                            ? 'ring-2 ring-cyan-300 border-cyan-200 z-20 shadow-[0_0_18px_rgba(34,211,238,0.5)]'
+                            : isSelected
                             ? 'ring-2 ring-sky-400 border-sky-300 z-10 shadow-[0_0_16px_rgba(56,189,248,0.35)]'
                             : ''
                         }`}
@@ -3710,6 +4025,21 @@ export function Timeline({
                         );
                       });
                     })()}
+                  {/* Full-width per-track vertical resize handle (video, image, title & audio rows) */}
+                  <div
+                    role="separator"
+                    aria-orientation="horizontal"
+                    aria-label={`Resize ${track.code} track height`}
+                    title={`Drag up/down to resize ${track.code} track height (double-click to reset)`}
+                    onPointerDown={(e) => startTrackHeightResize(track, e)}
+                    onDoubleClick={(e) => resetTrackHeight(track.id, e)}
+                    onClick={(e) => e.stopPropagation()}
+                    className={`absolute bottom-0 left-0 right-0 h-1.5 cursor-ns-resize z-20 transition-colors ${
+                      resizingTrackId === track.id
+                        ? 'bg-cyan-400/85 shadow-[0_0_8px_rgba(34,211,238,0.75)]'
+                        : 'bg-transparent hover:bg-cyan-400/45'
+                    }`}
+                  />
                 </div>
               );
             })}
@@ -3733,6 +4063,18 @@ export function Timeline({
                 className="absolute top-0 bottom-0 w-px bg-amber-400 pointer-events-none z-20"
                 style={{ left: activeSnapLine * pixelsPerSecond }}
               />
+            )}
+
+            {/* Live Drag-and-Drop Insertion Guide Line & Timecode Badge */}
+            {dropCursorTime !== null && (
+              <div
+                className="absolute top-0 bottom-0 w-[2px] bg-cyan-400 shadow-[0_0_10px_rgba(34,211,238,0.9)] pointer-events-none z-35"
+                style={{ left: dropCursorTime * pixelsPerSecond }}
+              >
+                <span className="absolute top-1 left-1.5 px-1.5 py-0.5 rounded bg-[#070A11]/95 border border-cyan-400/70 text-[9.5px] font-mono font-semibold text-cyan-200 whitespace-nowrap shadow-lg">
+                  Drop {formatShortTime(dropCursorTime)}
+                </span>
+              </div>
             )}
 
             {/* Vertical Playhead Needle Line */}
@@ -3876,10 +4218,10 @@ export function Timeline({
       </div>
 
       {/* Bottom Horizontal Timeline Pan Slider Bar */}
-      <div className="h-6 shrink-0 border-t border-white/[0.06] bg-[#0B0E16] flex items-center">
-        <div className="w-40 sm:w-52 shrink-0 border-r border-white/[0.08] px-2.5 flex items-center justify-between text-[10px] font-mono text-slate-500">
-          <span>Scroll · {formatShortTime(scrollLeft / pixelsPerSecond)}</span>
-          <span>{formatShortTime(timelineSpanSeconds)}</span>
+      <div className="h-5 shrink-0 border-t border-white/[0.06] bg-[#0B0E16] flex items-center">
+        <div className="w-[178px] sm:w-[190px] lg:w-[200px] shrink-0 border-r border-white/[0.08] px-2 flex items-center justify-between text-[9.5px] font-mono text-slate-500">
+          <span>{formatShortTime(scrollLeft / pixelsPerSecond)}</span>
+          <span>/ {formatShortTime(timelineSpanSeconds)}</span>
         </div>
         <div className="flex-1 px-3 flex items-center gap-2">
           <input

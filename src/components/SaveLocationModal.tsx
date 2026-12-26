@@ -1,10 +1,21 @@
-import { useEffect, useRef, useState } from 'react';
-import { CheckCircle2, Download, FileText, FolderOpen, HardDrive, Save, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
 import {
-  getLastLinkedFolderPathFromLocalStorage,
-  normalizeFolderPath,
+  CheckCircle2,
+  Download,
+  FileJson,
+  FileText,
+  Film,
+  Folder,
+  FolderPlus,
+  HardDrive,
+  Loader2,
+  Save,
+  X,
+} from 'lucide-react';
+import {
+  getSafeFolderSlug,
+  ProjectFolderSaveProgress,
   SaveDirectoryHandleLike,
-  SaveFileHandleLike,
 } from '../utils/projectStorage';
 
 interface SaveLocationModalProps {
@@ -13,16 +24,15 @@ interface SaveLocationModalProps {
   projectName?: string;
   defaultFileName: string;
   defaultFolderPath?: string;
+  mediaCount?: number;
   hasLinkedSystemFolder?: boolean;
   onClose: () => void;
-  onConfirmSaveFile: (
-    fileName: string,
-    folderPath?: string,
-    pickedHandles?: {
-      fileHandle: SaveFileHandleLike;
-      dirHandle?: SaveDirectoryHandleLike | null;
-    }
-  ) => void;
+  onSaveProjectFolder: (
+    parentDirHandle: SaveDirectoryHandleLike,
+    folderName: string,
+    includeMedia: boolean,
+    onProgress: (p: ProjectFolderSaveProgress) => void
+  ) => Promise<void>;
   onDownloadProjectJson?: (fileName: string) => void;
 }
 
@@ -32,310 +42,281 @@ export function SaveLocationModal({
   projectName,
   defaultFileName,
   defaultFolderPath,
+  mediaCount = 0,
   hasLinkedSystemFolder = false,
   onClose,
-  onConfirmSaveFile,
+  onSaveProjectFolder,
   onDownloadProjectJson,
 }: SaveLocationModalProps) {
-  const [fileName, setFileName] = useState(defaultFileName);
-  const [folderPath, setFolderPath] = useState('');
-  const [isPicking, setIsPicking] = useState(false);
-  const [storagePermStatus, setStoragePermStatus] = useState<'idle' | 'granted' | 'linked'>('idle');
-  const [pickerNotice, setPickerNotice] = useState<string | null>(null);
-  const [pickedHandles, setPickedHandles] = useState<{
-    fileHandle: SaveFileHandleLike;
-    dirHandle?: SaveDirectoryHandleLike | null;
-  } | null>(null);
-  const storageInputRef = useRef<HTMLInputElement>(null);
+  const [folderName, setFolderName] = useState('');
+  const [includeMedia, setIncludeMedia] = useState(true);
+  const [isSaving, setIsSaving] = useState(false);
+  const [progress, setProgress] = useState<ProjectFolderSaveProgress | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [pickerBlockedNotice, setPickerBlockedNotice] = useState(false);
 
   useEffect(() => {
-    const el = storageInputRef.current;
-    if (el) {
-      el.setAttribute('webkitdirectory', '');
-      el.setAttribute('directory', '');
-    }
-  }, [isOpen]);
-
-  useEffect(() => {
-    if (isOpen) {
-      setFileName(defaultFileName);
-      const projectSlug =
-        (projectName || 'Sequence')
-          .trim()
-          .replace(/[^a-zA-Z0-9._ -]+/g, '-')
-          .replace(/^-+|-+$/g, '') || 'Project';
-      const lastRoot = getLastLinkedFolderPathFromLocalStorage();
-      const baseRoot = lastRoot ? lastRoot.split('/')[0] || 'HBL-Projects' : 'HBL-Projects';
-      const cleanFolder = defaultFolderPath?.trim() || `${baseRoot}/${projectSlug}`;
-      setFolderPath(cleanFolder);
-      setIsPicking(false);
-      setStoragePermStatus('idle');
-      setPickerNotice(null);
-      setPickedHandles(null);
-    }
-  }, [isOpen, defaultFileName, defaultFolderPath, projectName]);
+    if (!isOpen) return;
+    const rawFromPath = defaultFolderPath?.split('/').filter(Boolean).pop();
+    const initialSlug = getSafeFolderSlug(
+      rawFromPath || projectName || 'My-HBL-Project'
+    );
+    setFolderName(initialSlug);
+    setIncludeMedia(true);
+    setIsSaving(false);
+    setProgress(null);
+    setErrorMsg(null);
+    setPickerBlockedNotice(false);
+  }, [isOpen, defaultFolderPath, projectName]);
 
   if (!isOpen) return null;
 
-  const trimmed = fileName.trim() || 'hbl-project';
-  const normalized =
-    trimmed.toLowerCase().endsWith('.framecut.json') || trimmed.toLowerCase().endsWith('.json')
-      ? trimmed
-      : `${trimmed}.framecut.json`;
-  const normalizedFolder = normalizeFolderPath(folderPath, 'HBL-Projects');
+  const cleanFolderName = getSafeFolderSlug(folderName || projectName || 'My-HBL-Project');
+  const fallbackJsonName = defaultFileName.toLowerCase().endsWith('.json')
+    ? defaultFileName
+    : `${cleanFolderName}.hblproj.json`;
 
-  const requestLocalStoragePermission = async () => {
-    try {
-      if (navigator.storage && typeof navigator.storage.persist === 'function') {
-        const persisted = await navigator.storage.persist();
-        setStoragePermStatus(persisted ? 'granted' : 'linked');
-        return;
-      }
-    } catch {
-      // ignore if browser doesn't expose persist()
-    }
-    setStoragePermStatus('linked');
-  };
+  const handlePickAndSaveFolder = async () => {
+    if (isSaving) return;
+    setErrorMsg(null);
+    setPickerBlockedNotice(false);
 
-  const handleFileIconClick = async () => {
-    setIsPicking(true);
-    setPickerNotice(null);
-    try {
-      await requestLocalStoragePermission();
+    const win = window as unknown as {
+      showDirectoryPicker?: (opts?: { mode?: 'read' | 'readwrite' }) => Promise<SaveDirectoryHandleLike>;
+    };
 
-      const win = window as unknown as {
-        showDirectoryPicker?: (opts?: { mode?: 'read' | 'readwrite' }) => Promise<SaveDirectoryHandleLike>;
-        showSaveFilePicker?: (opts?: {
-          suggestedName?: string;
-          types?: Array<{
-            description?: string;
-            accept: Record<string, string[]>;
-          }>;
-        }) => Promise<SaveFileHandleLike>;
-      };
-
-      if (typeof win.showDirectoryPicker === 'function') {
-        try {
-          const dirHandle = await win.showDirectoryPicker({ mode: 'readwrite' });
-          const fileHandle = await dirHandle.getFileHandle(normalized, { create: true });
-          setFolderPath(dirHandle.name);
-          setFileName(fileHandle.name);
-          setPickedHandles({ fileHandle, dirHandle });
-          onConfirmSaveFile(fileHandle.name, dirHandle.name, { fileHandle, dirHandle });
-          return;
-        } catch (err) {
-          if (err instanceof DOMException && err.name === 'AbortError') {
-            return;
-          }
-          // Fall through when embedded iframe blocks showDirectoryPicker
-        }
-      }
-
-      if (typeof win.showSaveFilePicker === 'function') {
-        try {
-          const fileHandle = await win.showSaveFilePicker({
-            suggestedName: normalized,
-            types: [
-              {
-                description: 'HBL VidEdit Project (.json)',
-                accept: { 'application/json': ['.framecut.json', '.json'] },
-              },
-            ],
-          });
-          setFileName(fileHandle.name);
-          setPickedHandles({ fileHandle, dirHandle: null });
-          onConfirmSaveFile(fileHandle.name, normalizedFolder, { fileHandle, dirHandle: null });
-          return;
-        } catch (err) {
-          if (err instanceof DOMException && err.name === 'AbortError') {
-            return;
-          }
-        }
-      }
-
-      setPickerNotice(
-        'Direct computer folder picker is blocked inside preview iframe. Click "Save & Download .json" below to save the real project JSON file onto your computer.'
-      );
-    } finally {
-      setIsPicking(false);
-    }
-  };
-
-  const handleStorageInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = e.target.files;
-    if (files && files.length > 0) {
-      const first = files[0] as File & { webkitRelativePath?: string };
-      const rel = first.webkitRelativePath || '';
-      const pickedFolder = rel.split('/').filter(Boolean)[0];
-      const resolvedFolder = pickedFolder
-        ? normalizeFolderPath(pickedFolder, normalizedFolder)
-        : normalizedFolder;
-      setFolderPath(resolvedFolder);
-      onConfirmSaveFile(normalized, resolvedFolder, pickedHandles ?? undefined);
+    if (typeof win.showDirectoryPicker !== 'function') {
+      setPickerBlockedNotice(true);
       return;
     }
-    onConfirmSaveFile(normalized, normalizedFolder, pickedHandles ?? undefined);
+
+    setIsSaving(true);
+    try {
+      const parentDir = await win.showDirectoryPicker({ mode: 'readwrite' });
+      setProgress({
+        current: 0,
+        total: Math.max(1, includeMedia ? mediaCount + 1 : 1),
+        label: 'Preparing project folder...',
+      });
+      await onSaveProjectFolder(parentDir, cleanFolderName, includeMedia, setProgress);
+      setProgress(null);
+      onClose();
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        return;
+      }
+      if (err instanceof DOMException && err.name === 'SecurityError') {
+        setPickerBlockedNotice(true);
+        return;
+      }
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Could not save the project folder.'
+      );
+    } finally {
+      setIsSaving(false);
+    }
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    onConfirmSaveFile(normalized, normalizedFolder, pickedHandles ?? undefined);
-  };
-
-  const heading =
-    mode === 'save-as'
-      ? 'Save Project File (.json)'
-      : 'Save Project (.json)';
-
-  const isDiskFolderReady = Boolean(pickedHandles?.dirHandle || pickedHandles?.fileHandle || hasLinkedSystemFolder);
+  const progressPct =
+    progress && progress.total > 0
+      ? Math.min(100, Math.round((progress.current / progress.total) * 100))
+      : 0;
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-2.5 sm:p-4">
-      <form
-        onSubmit={handleSubmit}
-        className="w-full max-w-md max-h-[92dvh] overflow-y-auto studio-scroll studio-panel border border-white/[0.12] rounded-xl shadow-2xl"
-      >
-        <input
-          ref={storageInputRef}
-          type="file"
-          multiple
-          onChange={handleStorageInputChange}
-          className="hidden"
-          aria-hidden="true"
-        />
-
-        <div className="px-5 py-3.5 border-b border-white/[0.08] flex items-center justify-between gap-2">
+    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-3">
+      <div className="w-full max-w-lg rounded-xl bg-[#0C101A] border border-white/[0.12] shadow-2xl overflow-hidden flex flex-col max-h-[92dvh]">
+        {/* Header */}
+        <div className="px-4 py-3 bg-[#070A11] border-b border-white/[0.08] flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-7 h-7 rounded-lg bg-sky-500/15 border border-sky-400/30 flex items-center justify-center text-sky-300 shrink-0">
-              <FolderOpen className="w-3.5 h-3.5" />
+            <div className="w-8 h-8 rounded-lg bg-teal-500/15 border border-teal-400/35 flex items-center justify-center text-teal-300 shrink-0">
+              <FolderPlus className="w-4 h-4" />
             </div>
-            <h2 className="font-display text-sm font-semibold text-white truncate">
-              {heading}
-            </h2>
+            <div className="min-w-0">
+              <h2 className="font-display text-sm font-semibold text-white truncate">
+                {mode === 'save-as' ? 'Save Project Folder As' : 'Save Portable Project Folder'}
+              </h2>
+              <p className="text-[10.5px] text-slate-400 truncate">
+                One self-contained folder you can backup, move & re-open anytime
+              </p>
+            </div>
           </div>
           <button
             type="button"
+            disabled={isSaving}
             onClick={onClose}
-            className="glow-btn p-1.5 text-slate-400 hover:text-white rounded-lg border border-transparent shrink-0"
+            className="p-1.5 rounded-md text-slate-400 hover:text-white hover:bg-white/[0.06] disabled:opacity-40"
             title="Close"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="p-5 flex flex-col items-center text-center space-y-4">
-          {/* Pick Computer Folder action */}
-          <button
-            type="button"
-            disabled={isPicking}
-            onClick={() => void handleFileIconClick()}
-            title="Click to pick a folder on your computer & save the .json project file directly inside it"
-            aria-label="Choose project folder in computer storage"
-            className="group relative w-full py-4 px-4 rounded-xl bg-[#090C13] hover:bg-sky-500/10 border border-white/[0.14] hover:border-sky-400/60 flex items-center justify-center gap-3 transition-all shadow-[0_8px_24px_rgba(0,0,0,0.4)] cursor-pointer disabled:opacity-50"
-          >
-            <FileText className="w-7 h-7 text-sky-300 group-hover:scale-105 transition-transform shrink-0" />
-            <div className="text-left">
-              <div className="text-xs font-semibold text-white group-hover:text-sky-200">
-                {isPicking ? 'Opening Folder Picker...' : 'Pick Computer Folder'}
-              </div>
-              <div className="text-[10.5px] text-slate-400">
-                Writes <span className="font-mono text-sky-300">{normalized}</span> directly inside your chosen folder
-              </div>
-            </div>
-          </button>
-
-          {/* Editable File Name & Backup Folder Name */}
-          <div className="w-full space-y-2.5 text-left">
-            <div className="space-y-1">
-              <label className="block text-[11px] font-medium text-slate-300">
-                Project JSON File Name
-              </label>
-              <input
-                type="text"
-                value={fileName}
-                onChange={(e) => setFileName(e.target.value)}
-                placeholder="my-project.framecut.json"
-                className="w-full px-3 py-1.5 text-xs font-mono text-slate-100 bg-[#07090F] border border-white/[0.12] rounded-lg focus:outline-none focus:border-sky-400"
-              />
-            </div>
-            <div className="space-y-1">
-              <label className="block text-[11px] font-medium text-slate-300">
-                Folder Name
-              </label>
-              <input
-                type="text"
-                value={folderPath}
-                onChange={(e) => setFolderPath(e.target.value)}
-                placeholder="HBL-Projects/MyProject"
-                className="w-full px-3 py-1.5 text-xs font-mono text-slate-100 bg-[#07090F] border border-white/[0.12] rounded-lg focus:outline-none focus:border-sky-400"
-              />
-            </div>
-          </div>
-
-          {/* Readout */}
-          <div className="w-full rounded-lg bg-[#090C13] border border-white/[0.08] px-3 py-2.5 text-left space-y-1">
-            <div className="flex items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-emerald-300">
-                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                <span>
-                  {storagePermStatus === 'granted'
-                    ? 'Storage Permission Granted'
-                    : 'Auto-Synced Backup + JSON File'}
-                </span>
-              </span>
-              {isDiskFolderReady && (
-                <span className="inline-flex items-center gap-1 text-[10px] font-mono text-sky-300">
+        {/* Body */}
+        <div className="p-4 space-y-3.5 overflow-y-auto studio-scroll">
+          {/* Folder Name Input */}
+          <div className="space-y-1.5">
+            <label className="flex items-center justify-between text-[11px] font-medium text-slate-300">
+              <span>Project Folder Name</span>
+              {hasLinkedSystemFolder && (
+                <span className="inline-flex items-center gap-1 text-[10px] font-mono text-emerald-300">
                   <HardDrive className="w-3 h-3" />
                   <span>Folder Linked</span>
                 </span>
               )}
-            </div>
-            <p className="text-[11px] text-slate-300 font-mono break-all">
-              {normalizedFolder}/{normalized}
-            </p>
-            <p className="text-[10px] text-slate-400">
-              {isDiskFolderReady
-                ? 'Saves directly to your linked folder AND keeps a protected copy in Backup Folder.'
-                : 'Saves to Backup Folder AND downloads a portable .json file you can put in any folder & re-open anytime.'}
-            </p>
-            {pickerNotice && (
-              <p className="text-[10.5px] text-amber-300 pt-1 leading-snug">{pickerNotice}</p>
-            )}
+            </label>
+            <input
+              type="text"
+              value={folderName}
+              disabled={isSaving}
+              onChange={(e) => setFolderName(e.target.value)}
+              placeholder="My-HBL-Project"
+              className="w-full px-3 py-2 text-xs font-mono text-slate-100 bg-[#070A11] border border-white/[0.12] rounded-lg focus:outline-none focus:border-teal-400 disabled:opacity-50"
+            />
           </div>
+
+          {/* Live Folder Structure Preview */}
+          <div className="rounded-lg bg-[#070A11] border border-white/[0.08] p-3 space-y-2">
+            <div className="flex items-center justify-between text-[10px] uppercase tracking-wider font-semibold text-slate-400">
+              <span>Folder Bundle Contents</span>
+              <span className="font-mono text-teal-300 normal-case">Reusable Anytime</span>
+            </div>
+            <div className="space-y-1.5 font-mono text-[11px]">
+              <div className="flex items-center gap-2 text-teal-200 font-semibold">
+                <Folder className="w-3.5 h-3.5 text-teal-400 shrink-0" />
+                <span className="truncate">{cleanFolderName}/</span>
+              </div>
+              <div className="pl-5 flex items-center gap-2 text-slate-200">
+                <FileJson className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                <span className="truncate">project.hblproj.json</span>
+                <span className="ml-auto text-[9.5px] text-slate-500 font-sans shrink-0">
+                  Timeline & FX
+                </span>
+              </div>
+              <div
+                className={`pl-5 flex items-center gap-2 ${
+                  includeMedia ? 'text-slate-200' : 'text-slate-500 line-through'
+                }`}
+              >
+                <Film className="w-3.5 h-3.5 text-violet-400 shrink-0" />
+                <span>media/</span>
+                <span className="ml-auto text-[9.5px] text-slate-500 font-sans shrink-0">
+                  {includeMedia ? `${mediaCount} media file${mediaCount === 1 ? '' : 's'}` : 'Excluded'}
+                </span>
+              </div>
+              <div className="pl-5 flex items-center gap-2 text-slate-400">
+                <FileText className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                <span>README.txt</span>
+                <span className="ml-auto text-[9.5px] text-slate-500 font-sans shrink-0">
+                  Re-open guide
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* Include Media Toggle */}
+          <label className="flex items-start gap-2.5 p-2.5 rounded-lg bg-[#070A11]/70 border border-white/[0.08] cursor-pointer hover:border-white/[0.16] transition-colors">
+            <input
+              type="checkbox"
+              checked={includeMedia}
+              disabled={isSaving}
+              onChange={(e) => setIncludeMedia(e.target.checked)}
+              className="mt-0.5 accent-teal-500 w-3.5 h-3.5 shrink-0"
+            />
+            <div className="min-w-0">
+              <div className="text-xs font-medium text-slate-100">
+                Copy all media files into <span className="font-mono text-teal-300">media/</span> folder
+              </div>
+              <div className="text-[10.5px] text-slate-400 mt-0.5">
+                Recommended. Saves original images, videos & audio inside the folder so your project never loses files even on another PC.
+              </div>
+            </div>
+          </label>
+
+          {/* Progress Bar */}
+          {isSaving && progress && (
+            <div className="rounded-lg bg-teal-500/10 border border-teal-400/30 p-3 space-y-1.5">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="flex items-center gap-1.5 text-teal-200 font-medium truncate">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                  <span className="truncate">{progress.label}</span>
+                </span>
+                <span className="font-mono text-teal-300 shrink-0 ml-2">{progressPct}%</span>
+              </div>
+              <div className="h-1.5 w-full rounded-full bg-[#05070C] overflow-hidden">
+                <div
+                  className="h-full bg-teal-400 transition-[width] duration-200"
+                  style={{ width: `${progressPct}%` }}
+                />
+              </div>
+            </div>
+          )}
+
+          {pickerBlockedNotice && (
+            <div className="rounded-lg bg-amber-500/10 border border-amber-400/35 p-3 text-[11px] text-amber-200 leading-relaxed">
+              Direct folder saving requires the Windows <strong>.exe</strong> app or Chrome/Edge outside the preview window. Use <strong>Download Portable File</strong> below here, or save full folders directly inside HBL VidEdit Desktop.
+            </div>
+          )}
+
+          {errorMsg && (
+            <div className="rounded-lg bg-rose-500/10 border border-rose-500/35 p-2.5 text-[11px] text-rose-200">
+              {errorMsg}
+            </div>
+          )}
+
+          {!isSaving && !errorMsg && !pickerBlockedNotice && (
+            <div className="flex items-center gap-1.5 text-[10.5px] text-emerald-300/90">
+              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+              <span>Re-open anytime from Home → <strong>Open Project Folder</strong>.</span>
+            </div>
+          )}
         </div>
 
-        <div className="px-5 py-3 border-t border-white/[0.08] bg-[#0D1017] flex items-center justify-between gap-2">
-          <div>
-            {onDownloadProjectJson && (
-              <button
-                type="button"
-                onClick={() => onDownloadProjectJson(normalized)}
-                className="glow-btn flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium text-slate-300 hover:text-white bg-[#131823] border border-white/[0.1] rounded-lg"
-                title="Download a standalone .json project file right now"
-              >
-                <Download className="w-3.5 h-3.5 text-sky-400" />
-                <span>Download .json</span>
-              </button>
-            )}
-          </div>
+        {/* Footer */}
+        <div className="px-4 py-3 bg-[#070A11] border-t border-white/[0.08] flex items-center justify-between gap-2 flex-wrap">
+          {onDownloadProjectJson ? (
+            <button
+              type="button"
+              disabled={isSaving}
+              onClick={() => onDownloadProjectJson(fallbackJsonName)}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium text-slate-300 hover:text-white bg-[#0C101A] border border-white/[0.1] rounded-md disabled:opacity-40"
+              title="Download single portable project file"
+            >
+              <Download className="w-3.5 h-3.5 text-sky-400" />
+              <span>Download Portable File</span>
+            </button>
+          ) : (
+            <span />
+          )}
           <div className="flex items-center gap-2">
             <button
               type="button"
+              disabled={isSaving}
               onClick={onClose}
-              className="glow-btn px-3 py-1.5 text-xs font-medium text-slate-300 hover:text-white rounded-lg border border-transparent"
+              className="px-3 py-1.5 text-xs font-medium text-slate-300 hover:text-white rounded-md disabled:opacity-40"
             >
               Cancel
             </button>
             <button
-              type="submit"
-              className="glow-btn-prism flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white rounded-lg"
+              type="button"
+              disabled={isSaving}
+              onClick={() => void handlePickAndSaveFolder()}
+              className="flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-slate-950 bg-teal-500 hover:bg-teal-400 rounded-md transition-colors disabled:opacity-50 shadow-sm"
             >
-              <Save className="w-3.5 h-3.5" />
-              <span>{isDiskFolderReady ? 'Save to Folder' : 'Save & Download .json'}</span>
+              {isSaving ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  <span>Saving Folder...</span>
+                </>
+              ) : (
+                <>
+                  <Save className="w-3.5 h-3.5" />
+                  <span>Choose Location & Save Folder</span>
+                </>
+              )}
             </button>
           </div>
         </div>
-      </form>
+      </div>
     </div>
   );
 }

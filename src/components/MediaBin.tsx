@@ -46,6 +46,7 @@ import {
   MediaAsset,
   MusicCategory,
   MusicPresetInfo,
+  SourcePreviewItem,
   StickerCategory,
   StickerPresetInfo,
   TextConfig,
@@ -116,11 +117,17 @@ interface MediaBinProps {
   onDownloadAllMasks: () => Promise<void>;
   onDownloadAllAnimations: () => Promise<void>;
   onDownloadAllCaptionPresets?: () => Promise<void>;
+  onDownloadAllPacks?: () => Promise<void>;
   onApplyVisualEffect: (presetId: VisualEffectPreset) => void;
+  onAddFxAsLayer?: (presetId: VisualEffectPreset) => void;
   onApplyFramePreset: (frameId: FramePreset) => void;
   onApplyMaskPreset: (maskShape: MaskShape) => void;
   onApplyCustomMask: (mask: CustomMaskItem) => void;
   onApplyAnimationPreset: (
+    animationId: ClipAnimationPreset,
+    category?: AnimationCategory
+  ) => void;
+  onAddAnimationAsLayer?: (
     animationId: ClipAnimationPreset,
     category?: AnimationCategory
   ) => void;
@@ -178,6 +185,8 @@ interface MediaBinProps {
   defaultImageDuration?: number;
   onChangeDefaultImageDuration?: (sec: number) => void;
   onDeleteAsset?: (assetId: string) => void;
+  onPreviewAsset?: (asset: MediaAsset) => void;
+  onPreviewItem?: (item: SourcePreviewItem) => void;
   width?: number;
 }
 
@@ -207,29 +216,31 @@ function SectionSearchBar({
   value,
   onChange,
   placeholder,
+  compact = false,
 }: {
   value: string;
   onChange: (next: string) => void;
   placeholder: string;
+  compact?: boolean;
 }) {
   return (
-    <div className="relative">
-      <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+    <div className="relative flex-1 min-w-0">
+      <Search className={`${compact ? 'w-3 h-3 left-2' : 'w-3.5 h-3.5 left-2.5'} text-slate-500 absolute top-1/2 -translate-y-1/2 pointer-events-none`} />
       <input
         type="text"
         value={value}
         onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder}
-        className="w-full pl-8 pr-7 py-1.5 text-xs text-slate-100 bg-[#07090F] border border-white/[0.1] rounded-lg focus:outline-none focus:border-sky-400 placeholder:text-slate-500"
+        className={`w-full ${compact ? 'h-6.5 pl-6.5 pr-5.5 text-[11px] rounded-md' : 'pl-8 pr-7 py-1.5 text-xs rounded-lg'} text-slate-100 bg-[#07090F] border border-white/[0.1] focus:outline-none focus:border-sky-400 placeholder:text-slate-500`}
       />
       {value && (
         <button
           type="button"
           onClick={() => onChange('')}
-          className="glow-btn absolute right-1.5 top-1/2 -translate-y-1/2 p-0.5 rounded text-slate-400 hover:text-white border border-transparent"
+          className="glow-btn absolute right-1 top-1/2 -translate-y-1/2 p-0.5 rounded text-slate-400 hover:text-white border border-transparent"
           title="Clear search"
         >
-          <X className="w-3 h-3" />
+          <X className="w-2.5 h-2.5" />
         </button>
       )}
     </div>
@@ -243,6 +254,10 @@ function BinViewControls({
   onChangeTileSize,
   minSize = 68,
   maxSize = 240,
+  searchValue,
+  onSearchChange,
+  searchPlaceholder,
+  trailing,
 }: {
   viewMode: MediaViewMode;
   onChangeViewMode: (mode: MediaViewMode) => void;
@@ -250,10 +265,24 @@ function BinViewControls({
   onChangeTileSize: (size: number) => void;
   minSize?: number;
   maxSize?: number;
+  searchValue?: string;
+  onSearchChange?: (next: string) => void;
+  searchPlaceholder?: string;
+  trailing?: React.ReactNode;
 }) {
   const pct = Math.round(((tileSize - minSize) / (maxSize - minSize)) * 100);
+  const hasSearch = typeof searchValue === 'string' && Boolean(onSearchChange);
   return (
-    <div className="flex items-center justify-between gap-2 pt-0.5">
+    <div className="flex items-center gap-1.5 min-w-0">
+      {hasSearch && onSearchChange && (
+        <SectionSearchBar
+          value={searchValue}
+          onChange={onSearchChange}
+          placeholder={searchPlaceholder ?? 'Search...'}
+          compact
+        />
+      )}
+
       <div
         role="group"
         aria-label="View mode"
@@ -265,13 +294,13 @@ function BinViewControls({
           aria-pressed={viewMode === 'list'}
           title="List view"
           aria-label="List view"
-          className={`glow-btn w-6 h-6 rounded border border-transparent flex items-center justify-center ${
+          className={`glow-btn w-5.5 h-5.5 rounded border border-transparent flex items-center justify-center ${
             viewMode === 'list'
               ? 'bg-teal-500/20 text-teal-300'
               : 'text-slate-400 hover:text-white'
           }`}
         >
-          <List className="w-3.5 h-3.5" />
+          <List className="w-3 h-3" />
         </button>
         <button
           type="button"
@@ -279,35 +308,36 @@ function BinViewControls({
           aria-pressed={viewMode === 'grid'}
           title="Grid view"
           aria-label="Grid view"
-          className={`glow-btn w-6 h-6 rounded border border-transparent flex items-center justify-center ${
+          className={`glow-btn w-5.5 h-5.5 rounded border border-transparent flex items-center justify-center ${
             viewMode === 'grid'
               ? 'bg-teal-500/20 text-teal-300'
               : 'text-slate-400 hover:text-white'
           }`}
         >
-          <LayoutGrid className="w-3.5 h-3.5" />
+          <LayoutGrid className="w-3 h-3" />
         </button>
       </div>
 
-      <div
-        className="flex items-center gap-1.5 flex-1 min-w-0 max-w-[165px]"
-        title={`Tile / file size: ${tileSize}px (${pct}%)`}
-      >
-        <button
-          type="button"
-          onClick={() => onChangeTileSize(clamp(tileSize - 16, minSize, maxSize))}
-          className="text-slate-500 hover:text-teal-300 transition-colors shrink-0 p-0.5"
-          title="Smaller items"
-          aria-label="Decrease item size"
+      {!hasSearch && (
+        <div
+          className="flex items-center gap-1 flex-1 min-w-0 max-w-[140px]"
+          title={`Tile / file size: ${tileSize}px (${pct}%)`}
         >
-          <Square className="w-2.5 h-2.5" />
-        </button>
-        <input
-          type="range"
-          min={minSize}
-          max={maxSize}
-          step={4}
-          value={tileSize}
+          <button
+            type="button"
+            onClick={() => onChangeTileSize(clamp(tileSize - 16, minSize, maxSize))}
+            className="text-slate-500 hover:text-teal-300 transition-colors shrink-0 p-0.5"
+            title="Smaller items"
+            aria-label="Decrease item size"
+          >
+            <Square className="w-2.5 h-2.5" />
+          </button>
+          <input
+            type="range"
+            min={minSize}
+            max={maxSize}
+            step={4}
+            value={tileSize}
           onChange={(e) => onChangeTileSize(Number(e.target.value))}
           aria-label="Item size"
           className="w-full h-1 bg-white/[0.12] rounded-full appearance-none cursor-pointer accent-teal-400"
@@ -321,10 +351,13 @@ function BinViewControls({
         >
           <Square className="w-3.5 h-3.5" />
         </button>
-        <span className="text-[9.5px] font-mono tabular-nums text-slate-500 w-7 text-right shrink-0">
-          {pct}%
-        </span>
-      </div>
+          <span className="text-[9.5px] font-mono tabular-nums text-slate-500 w-7 text-right shrink-0">
+            {pct}%
+          </span>
+        </div>
+      )}
+
+      {trailing}
     </div>
   );
 }
@@ -355,11 +388,14 @@ export function MediaBin({
   onDownloadAllMasks,
   onDownloadAllAnimations,
   onDownloadAllCaptionPresets,
+  onDownloadAllPacks,
   onApplyVisualEffect,
+  onAddFxAsLayer,
   onApplyFramePreset,
   onApplyMaskPreset,
   onApplyCustomMask,
   onApplyAnimationPreset,
+  onAddAnimationAsLayer,
   onAddAssetToTimeline,
   onAddAssetsToTimeline,
   onAddTitleTemplate,
@@ -401,6 +437,8 @@ export function MediaBin({
   onChangeDefaultImageDuration,
   width = 272,
   onDeleteAsset,
+  onPreviewAsset,
+  onPreviewItem,
 }: MediaBinProps) {
   const [tab, setTab] = useState<BinTab>('media');
   const [titlesSubTab, setTitlesSubTab] = useState<TitlesSubTab>('titles');
@@ -525,6 +563,43 @@ export function MediaBin({
   const installedTransitions = useMemo(() => new Set(downloadedTransitionIds), [downloadedTransitionIds]);
   const pendingTransitions = useMemo(() => TRANSITIONS_CATALOG.filter(t => !t.builtIn && !installedTransitions.has(t.id)), [installedTransitions]);
   const filteredTransitions = useMemo(() => TRANSITIONS_CATALOG.filter(t => !transitionsQuery || t.label.toLowerCase().includes(transitionsQuery.toLowerCase()) || t.description.toLowerCase().includes(transitionsQuery.toLowerCase())), [transitionsQuery]);
+  const pendingAnimationsCount = useMemo(
+    () => ANIMATION_PRESETS.filter((a) => a.id !== 'none' && !a.builtIn && !installedEffectSet.has(makeAnimationStorageKey(a.id))).length,
+    [installedEffectSet]
+  );
+  const pendingTitlesCount = useMemo(
+    () => TITLE_AND_LOWER_THIRD_TEMPLATES.filter((t) => !t.builtIn && !installedEffectSet.has(makeTitleStorageKey(t.id))).length,
+    [installedEffectSet]
+  );
+  const totalPendingPackCount =
+    pendingEffects.length +
+    pendingFrames.length +
+    pendingMasks.length +
+    pendingTransitions.length +
+    pendingAnimationsCount +
+    pendingTitlesCount;
+  const [isDownloadingAllPacks, setIsDownloadingAllPacks] = useState(false);
+  const triggerDownloadAllPacks = async () => {
+    if (isDownloadingAllPacks) return;
+    setIsDownloadingAllPacks(true);
+    try {
+      if (onDownloadAllPacks) {
+        await onDownloadAllPacks();
+      } else {
+        await Promise.all([
+          onDownloadAllEffects(),
+          onDownloadAllFrames(),
+          onDownloadAllMasks(),
+          onDownloadAllAnimations(),
+          onDownloadAllTransitions(),
+          onDownloadAllTitleTemplates ? onDownloadAllTitleTemplates() : Promise.resolve(),
+          onDownloadAllCaptionPresets ? onDownloadAllCaptionPresets() : Promise.resolve(),
+        ]);
+      }
+    } finally {
+      setIsDownloadingAllPacks(false);
+    }
+  };
 
 
   const runStockSearch = async (opts?: {
@@ -838,6 +913,29 @@ export function MediaBin({
         </div>
       </div>
 
+      {/* One-Click Download All Pack Strip (shows only until everything is unlocked) */}
+      {totalPendingPackCount > 0 && (
+        <div className="shrink-0 px-2 py-1.5 bg-[#0A0F1A] border-b border-sky-500/20 flex items-center justify-between gap-2">
+          <span className="text-[10px] font-medium text-sky-200/90 truncate">
+            {totalPendingPackCount} items ready to unlock
+          </span>
+          <button
+            type="button"
+            disabled={isDownloadingAllPacks}
+            onClick={() => void triggerDownloadAllPacks()}
+            className="glow-btn-prism px-2 py-0.5 rounded text-[10px] font-semibold text-white flex items-center gap-1 shrink-0 disabled:opacity-60"
+            title="Download all Effects, Animations, Frames, Masks, Transitions, Titles & Caption presets in one click"
+          >
+            {isDownloadingAllPacks ? (
+              <Loader2 className="w-2.5 h-2.5 animate-spin" />
+            ) : (
+              <Download className="w-2.5 h-2.5" />
+            )}
+            <span>{isDownloadingAllPacks ? 'Downloading...' : 'Download All'}</span>
+          </button>
+        </div>
+      )}
+
       {tab === 'media' && (
         <div
           tabIndex={0}
@@ -866,55 +964,53 @@ export function MediaBin({
           }}
           className="flex-1 flex flex-col min-h-0 outline-none"
         >
-          <div className="p-3 border-b border-white/[0.08] space-y-2">
-            <div className="flex items-center gap-1.5">
-              <div className="flex-1 min-w-0">
-                <SectionSearchBar
-                  value={mediaQuery}
-                  onChange={setMediaQuery}
-                  placeholder="Search media files..."
-                />
-              </div>
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                disabled={isImporting}
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  onOpenProperties({
-                    kind: 'tool',
-                    toolId: 'import-media',
-                    title: 'Upload Media Tool',
-                    description:
-                      'Upload video, image, or audio files. Multiple files are automatically sorted serial-wise.',
-                  });
-                }}
-                title={isImporting ? 'Importing media...' : 'Upload video, image, or audio'}
-                aria-label="Upload media"
-                className="glow-btn w-8 h-8 rounded-lg bg-[#141822] hover:bg-[#1B212F] border border-white/[0.1] text-sky-300 hover:text-white flex items-center justify-center shrink-0 disabled:opacity-50"
-              >
-                {isImporting ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Upload className="w-3.5 h-3.5" />
-                )}
-              </button>
-              <button
-                type="button"
-                onClick={() => setTab('stock')}
-                title="Browse & download copyright-free stock videos and images"
-                aria-label="Browse free stock media"
-                className="glow-btn w-8 h-8 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/35 text-emerald-300 hover:text-white flex items-center justify-center shrink-0"
-              >
-                <Globe className="w-3.5 h-3.5" />
-              </button>
-            </div>
+          <div className="px-2.5 py-2 border-b border-white/[0.08] space-y-1.5">
             <BinViewControls
               viewMode={viewModesByTab.media}
               onChangeViewMode={(mode) => handleSetTabViewMode('media', mode)}
               tileSize={binTileSize}
               onChangeTileSize={handleSetBinTileSize}
+              searchValue={mediaQuery}
+              onSearchChange={setMediaQuery}
+              searchPlaceholder="Search media..."
+              trailing={
+                <>
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    disabled={isImporting}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      onOpenProperties({
+                        kind: 'tool',
+                        toolId: 'import-media',
+                        title: 'Upload Media Tool',
+                        description:
+                          'Upload video, image, or audio files. Multiple files are automatically sorted serial-wise.',
+                      });
+                    }}
+                    title={isImporting ? 'Importing media...' : 'Upload video, image, or audio'}
+                    aria-label="Upload media"
+                    className="glow-btn w-6.5 h-6.5 rounded-md bg-[#141822] hover:bg-[#1B212F] border border-white/[0.1] text-sky-300 hover:text-white flex items-center justify-center shrink-0 disabled:opacity-50"
+                  >
+                    {isImporting ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <Upload className="w-3 h-3" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTab('stock')}
+                    title="Browse & download copyright-free stock videos and images"
+                    aria-label="Browse free stock media"
+                    className="glow-btn w-6.5 h-6.5 rounded-md bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/35 text-emerald-300 hover:text-white flex items-center justify-center shrink-0"
+                  >
+                    <Globe className="w-3 h-3" />
+                  </button>
+                </>
+              }
             />
 
             <input
@@ -1071,6 +1167,10 @@ export function MediaBin({
                       key={asset.id}
                       draggable
                       onClick={(e) => handleAssetClick(e, asset)}
+                      onDoubleClick={(e) => {
+                        if ((e.target as HTMLElement).closest('button')) return;
+                        onPreviewAsset?.(asset);
+                      }}
                       onContextMenu={(e) => {
                         e.preventDefault();
                         e.stopPropagation();
@@ -1183,6 +1283,10 @@ export function MediaBin({
                       key={asset.id}
                       draggable
                       onClick={(e) => handleAssetClick(e, asset)}
+                      onDoubleClick={(e) => {
+                        if ((e.target as HTMLElement).closest('button')) return;
+                        onPreviewAsset?.(asset);
+                      }}
                       onContextMenu={(e) => {
                         e.preventDefault();
                         e.stopPropagation();
@@ -1340,22 +1444,25 @@ export function MediaBin({
                 e.preventDefault();
                 void runStockSearch({ query: stockQueryInput, page: 1 });
               }}
-              className="flex items-center gap-1.5"
             >
-              <div className="flex-1 min-w-0">
-                <SectionSearchBar
-                  value={stockQueryInput}
-                  onChange={setStockQueryInput}
-                  placeholder="Search free stock videos & images..."
-                />
-              </div>
-              <button
-                type="submit"
-                disabled={isStockLoading}
-                className="glow-btn-prism px-2.5 py-1.5 rounded-lg text-[11px] font-semibold text-white shrink-0 disabled:opacity-50"
-              >
-                {isStockLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : 'Find'}
-              </button>
+              <BinViewControls
+                viewMode={viewModesByTab.stock}
+                onChangeViewMode={(mode) => handleSetTabViewMode('stock', mode)}
+                tileSize={binTileSize}
+                onChangeTileSize={handleSetBinTileSize}
+                searchValue={stockQueryInput}
+                onSearchChange={setStockQueryInput}
+                searchPlaceholder="Search stock..."
+                trailing={
+                  <button
+                    type="submit"
+                    disabled={isStockLoading}
+                    className="glow-btn-prism h-6.5 px-2 rounded-md text-[10px] font-semibold text-white shrink-0 disabled:opacity-50"
+                  >
+                    {isStockLoading ? <Loader2 className="w-3 h-3 animate-spin" /> : 'Go'}
+                  </button>
+                }
+              />
             </form>
 
             <div className="flex flex-wrap items-center justify-between gap-1.5">
@@ -1420,12 +1527,6 @@ export function MediaBin({
                 );
               })}
             </div>
-            <BinViewControls
-              viewMode={viewModesByTab.stock}
-              onChangeViewMode={(mode) => handleSetTabViewMode('stock', mode)}
-              tileSize={binTileSize}
-              onChangeTileSize={handleSetBinTileSize}
-            />
           </div>
 
           <div className="flex-1 overflow-y-auto studio-scroll p-3 space-y-2.5">
@@ -1464,8 +1565,12 @@ export function MediaBin({
                       return (
                         <div
                           key={item.id}
+                          onDoubleClick={(e) => {
+                            if ((e.target as HTMLElement).closest('button')) return;
+                            onPreviewItem?.({ kind: 'stock', item });
+                          }}
                           style={{ padding: `${listPadPx}px` }}
-                          className="glow-card group flex items-center gap-2.5 rounded-lg bg-[#141822] hover:bg-[#191F2C] border border-white/[0.07]"
+                          className="glow-card group flex items-center gap-2.5 rounded-lg bg-[#141822] hover:bg-[#191F2C] border border-white/[0.07] cursor-pointer"
                         >
                           <div
                             style={{ width: `${listThumbW}px`, height: `${listThumbH}px` }}
@@ -1544,7 +1649,11 @@ export function MediaBin({
                       return (
                         <div
                           key={item.id}
-                          className="glow-card group rounded-lg bg-[#141822] hover:bg-[#191F2C] border border-white/[0.07] overflow-hidden flex flex-col"
+                          onDoubleClick={(e) => {
+                            if ((e.target as HTMLElement).closest('button')) return;
+                            onPreviewItem?.({ kind: 'stock', item });
+                          }}
+                          className="glow-card group rounded-lg bg-[#141822] hover:bg-[#191F2C] border border-white/[0.07] overflow-hidden flex flex-col cursor-pointer"
                         >
                           <div className="relative aspect-video bg-[#07090F] overflow-hidden">
                             {item.thumbUrl ? (
@@ -1810,11 +1919,15 @@ export function MediaBin({
             </div>
 
             {titlesSubTab === 'titles' ? (
-              <div className="space-y-2">
-                <SectionSearchBar
-                  value={titlesQuery}
-                  onChange={setTitlesQuery}
-                  placeholder="Search titles & lower thirds..."
+              <div className="space-y-1.5">
+                <BinViewControls
+                  viewMode={viewModesByTab.titles}
+                  onChangeViewMode={(mode) => handleSetTabViewMode('titles', mode)}
+                  tileSize={binTileSize}
+                  onChangeTileSize={handleSetBinTileSize}
+                  searchValue={titlesQuery}
+                  onSearchChange={setTitlesQuery}
+                  searchPlaceholder="Search titles..."
                 />
 
                 <div className="flex items-center gap-1 overflow-x-auto studio-scroll-thin pb-1">
@@ -1844,12 +1957,6 @@ export function MediaBin({
                     </button>
                   ))}
                 </div>
-                <BinViewControls
-                  viewMode={viewModesByTab.titles}
-                  onChangeViewMode={(mode) => handleSetTabViewMode('titles', mode)}
-                  tileSize={binTileSize}
-                  onChangeTileSize={handleSetBinTileSize}
-                />
               </div>
             ) : (
               <div className="space-y-2">
@@ -1994,11 +2101,23 @@ export function MediaBin({
                   viewModesByTab.titles === 'grid' ? (
                     <div
                       key={tpl.id}
-                      onClick={() => onAddTitleTemplate(tpl.name, tpl.config)}
-                      className={`glow-card group rounded-lg bg-[#141822] hover:bg-[#1B212F] border border-white/[0.06] cursor-pointer flex flex-col justify-between overflow-hidden ${
+                      draggable
+                      onDragStart={(e) => {
+                        e.dataTransfer.setData(
+                          'application/x-framecut-title',
+                          JSON.stringify({ name: tpl.name, config: tpl.config })
+                        );
+                        e.dataTransfer.setData('application/x-framecut-kind-t', '1');
+                        e.dataTransfer.effectAllowed = 'copy';
+                      }}
+                      onDoubleClick={(e) => {
+                        if ((e.target as HTMLElement).closest('button')) return;
+                        onPreviewItem?.({ kind: 'title', name: tpl.name, category: tpl.category, config: tpl.config });
+                      }}
+                      className={`glow-card group rounded-lg bg-[#141822] hover:bg-[#1B212F] border border-white/[0.06] cursor-grab active:cursor-grabbing flex flex-col justify-between overflow-hidden ${
                         isCompactTile ? 'p-1.5 gap-1.5' : 'p-2 gap-2'
                       }`}
-                      title={`${tpl.name} — Click to add`}
+                      title={`${tpl.name} — Double-click to preview, click + to add, or drag onto timeline`}
                     >
                       <div
                         className="w-full rounded bg-[#0A0C10] border border-white/[0.06] flex items-center justify-center px-1.5 overflow-hidden text-center"
@@ -2039,8 +2158,22 @@ export function MediaBin({
                   ) : (
                     <div
                       key={tpl.id}
+                      draggable
+                      onDragStart={(e) => {
+                        e.dataTransfer.setData(
+                          'application/x-framecut-title',
+                          JSON.stringify({ name: tpl.name, config: tpl.config })
+                        );
+                        e.dataTransfer.setData('application/x-framecut-kind-t', '1');
+                        e.dataTransfer.effectAllowed = 'copy';
+                      }}
+                      onDoubleClick={(e) => {
+                        if ((e.target as HTMLElement).closest('button')) return;
+                        onPreviewItem?.({ kind: 'title', name: tpl.name, category: tpl.category, config: tpl.config });
+                      }}
+                      title={`${tpl.name} — Double-click to preview or drag directly onto timeline`}
                       style={{ padding: `${listPadPx + 2}px` }}
-                      className="glow-card rounded-lg bg-[#141822] border border-white/[0.06]"
+                      className="glow-card rounded-lg bg-[#141822] border border-white/[0.06] cursor-grab active:cursor-grabbing"
                     >
                       <div className="flex items-center justify-between gap-2">
                         <div className="min-w-0">
@@ -2112,11 +2245,15 @@ export function MediaBin({
 
       {tab === 'stickers' && (
         <div className="flex-1 flex flex-col min-h-0">
-          <div className="p-3 border-b border-white/[0.08] space-y-2">
-            <SectionSearchBar
-              value={stickersQuery}
-              onChange={setStickersQuery}
-              placeholder="Search stickers & widgets..."
+          <div className="px-2.5 py-2 border-b border-white/[0.08] space-y-1.5">
+            <BinViewControls
+              viewMode={viewModesByTab.stickers}
+              onChangeViewMode={(mode) => handleSetTabViewMode('stickers', mode)}
+              tileSize={binTileSize}
+              onChangeTileSize={handleSetBinTileSize}
+              searchValue={stickersQuery}
+              onSearchChange={setStickersQuery}
+              searchPlaceholder="Search stickers..."
             />
             <div className="flex items-center gap-1 overflow-x-auto studio-scroll-thin pb-1">
               {(
@@ -2144,12 +2281,6 @@ export function MediaBin({
                 </button>
               ))}
             </div>
-            <BinViewControls
-              viewMode={viewModesByTab.stickers}
-              onChangeViewMode={(mode) => handleSetTabViewMode('stickers', mode)}
-              tileSize={binTileSize}
-              onChangeTileSize={handleSetBinTileSize}
-            />
           </div>
 
           <div className="flex-1 overflow-y-auto studio-scroll p-3">
@@ -2201,9 +2332,18 @@ export function MediaBin({
                   return (
                     <div
                       key={stk.id}
-                      onClick={() => onAddSticker(stk)}
-                      title={`${stk.label} — ${stk.description}`}
-                      className={`glow-card group relative rounded-lg bg-[#141822] hover:bg-[#1B212F] border border-white/[0.06] cursor-pointer flex flex-col justify-between overflow-hidden ${
+                      draggable
+                      onDragStart={(e) => {
+                        e.dataTransfer.setData('application/x-framecut-sticker', stk.id);
+                        e.dataTransfer.setData('application/x-framecut-kind-t', '1');
+                        e.dataTransfer.effectAllowed = 'copy';
+                      }}
+                      onDoubleClick={(e) => {
+                        if ((e.target as HTMLElement).closest('button')) return;
+                        onPreviewItem?.({ kind: 'sticker', preset: stk });
+                      }}
+                      title={`${stk.label} — Double-click to preview, click + to add, or drag onto timeline`}
+                      className={`glow-card group relative rounded-lg bg-[#141822] hover:bg-[#1B212F] border border-white/[0.06] cursor-grab active:cursor-grabbing flex flex-col justify-between overflow-hidden ${
                         isCompactTile ? 'p-1.5 gap-1' : 'p-2 gap-1.5'
                       }`}
                     >
@@ -2272,8 +2412,19 @@ export function MediaBin({
                 return (
                   <div
                     key={stk.id}
+                    draggable
+                    onDragStart={(e) => {
+                      e.dataTransfer.setData('application/x-framecut-sticker', stk.id);
+                      e.dataTransfer.setData('application/x-framecut-kind-t', '1');
+                      e.dataTransfer.effectAllowed = 'copy';
+                    }}
+                    onDoubleClick={(e) => {
+                      if ((e.target as HTMLElement).closest('button')) return;
+                      onPreviewItem?.({ kind: 'sticker', preset: stk });
+                    }}
+                    title={`${stk.label} — Double-click to preview or drag directly onto timeline`}
                     style={{ padding: `${listPadPx + 1}px` }}
-                    className="glow-card group flex items-center justify-between gap-2 rounded-lg bg-[#141822] hover:bg-[#1B212F] border border-white/[0.06]"
+                    className="glow-card group flex items-center justify-between gap-2 rounded-lg bg-[#141822] hover:bg-[#1B212F] border border-white/[0.06] cursor-grab active:cursor-grabbing"
                   >
                     <div className="flex items-center gap-2.5 min-w-0">
                       {isSub ? (
@@ -2339,11 +2490,15 @@ export function MediaBin({
 
       {tab === 'sfx' && (
         <div className="flex-1 flex flex-col min-h-0">
-          <div className="p-3 border-b border-white/[0.08] space-y-2">
-            <SectionSearchBar
-              value={sfxQuery}
-              onChange={setSfxQuery}
-              placeholder="Search sound effects..."
+          <div className="px-2.5 py-2 border-b border-white/[0.08] space-y-1.5">
+            <BinViewControls
+              viewMode={viewModesByTab.sfx}
+              onChangeViewMode={(mode) => handleSetTabViewMode('sfx', mode)}
+              tileSize={binTileSize}
+              onChangeTileSize={handleSetBinTileSize}
+              searchValue={sfxQuery}
+              onSearchChange={setSfxQuery}
+              searchPlaceholder="Search SFX..."
             />
             <div className="flex items-center gap-1 overflow-x-auto studio-scroll-thin pb-1">
               {(['All', 'UI Clicks', 'Whooshes', 'Impacts', 'Transitions', 'Bells', 'Glitches'] as SfxCategoryFilter[]).map(
@@ -2363,12 +2518,6 @@ export function MediaBin({
                 )
               )}
             </div>
-            <BinViewControls
-              viewMode={viewModesByTab.sfx}
-              onChangeViewMode={(mode) => handleSetTabViewMode('sfx', mode)}
-              tileSize={binTileSize}
-              onChangeTileSize={handleSetBinTileSize}
-            />
           </div>
 
           <div className="flex-1 overflow-y-auto studio-scroll p-3">
@@ -2392,7 +2541,25 @@ export function MediaBin({
                   return (
                     <div
                       key={sfx.id}
-                      className={`glow-card group rounded-lg bg-[#141822] hover:bg-[#1B212F] border border-white/[0.06] flex flex-col justify-between ${
+                      draggable
+                      onDragStart={(e) => {
+                        e.dataTransfer.setData('application/x-framecut-sfx', sfx.id);
+                        e.dataTransfer.setData('application/x-framecut-kind-a', '1');
+                        e.dataTransfer.effectAllowed = 'copy';
+                      }}
+                      onDoubleClick={(e) => {
+                        if ((e.target as HTMLElement).closest('button')) return;
+                        onPreviewItem?.({
+                          kind: 'sfx',
+                          id: sfx.id,
+                          label: sfx.label,
+                          category: sfx.category,
+                          duration: sfx.duration,
+                          description: sfx.description,
+                        });
+                      }}
+                      title={`${sfx.label} — Double-click to preview in monitor or drag onto audio track`}
+                      className={`glow-card group rounded-lg bg-[#141822] hover:bg-[#1B212F] border border-white/[0.06] cursor-grab active:cursor-grabbing flex flex-col justify-between ${
                         isCompactTile ? 'p-1.5 gap-1.5' : 'p-2.5 gap-2'
                       }`}
                     >
@@ -2438,8 +2605,26 @@ export function MediaBin({
                 return (
                   <div
                     key={sfx.id}
+                    draggable
+                    onDragStart={(e) => {
+                      e.dataTransfer.setData('application/x-framecut-sfx', sfx.id);
+                      e.dataTransfer.setData('application/x-framecut-kind-a', '1');
+                      e.dataTransfer.effectAllowed = 'copy';
+                    }}
+                    onDoubleClick={(e) => {
+                      if ((e.target as HTMLElement).closest('button')) return;
+                      onPreviewItem?.({
+                        kind: 'sfx',
+                        id: sfx.id,
+                        label: sfx.label,
+                        category: sfx.category,
+                        duration: sfx.duration,
+                        description: sfx.description,
+                      });
+                    }}
+                    title={`${sfx.label} — Double-click to preview in monitor or drag onto audio track`}
                     style={{ padding: `${listPadPx + 1}px` }}
-                    className="glow-card group flex items-center justify-between gap-2 rounded-lg bg-[#141822] hover:bg-[#1B212F] border border-white/[0.06]"
+                    className="glow-card group flex items-center justify-between gap-2 rounded-lg bg-[#141822] hover:bg-[#1B212F] border border-white/[0.06] cursor-grab active:cursor-grabbing"
                   >
                     <div className="flex items-center gap-2.5 min-w-0">
                       <button
@@ -2489,11 +2674,15 @@ export function MediaBin({
 
       {tab === 'music' && (
         <div className="flex-1 flex flex-col min-h-0">
-          <div className="p-3 border-b border-white/[0.08] space-y-2">
-            <SectionSearchBar
-              value={musicQuery}
-              onChange={setMusicQuery}
-              placeholder="Search copyright-free background music..."
+          <div className="px-2.5 py-2 border-b border-white/[0.08] space-y-1.5">
+            <BinViewControls
+              viewMode={viewModesByTab.music}
+              onChangeViewMode={(mode) => handleSetTabViewMode('music', mode)}
+              tileSize={binTileSize}
+              onChangeTileSize={handleSetBinTileSize}
+              searchValue={musicQuery}
+              onSearchChange={setMusicQuery}
+              searchPlaceholder="Search audio..."
             />
             {/* Emotion Category Filter Tabs */}
             <div className="flex items-center gap-1 overflow-x-auto studio-scroll-thin pb-1">
@@ -2524,21 +2713,15 @@ export function MediaBin({
             </div>
 
             {/* Smart Feature Info Badge */}
-            <div className="p-2 rounded-lg bg-violet-950/30 border border-violet-500/20 text-[10px] text-violet-300 flex items-center justify-between gap-1.5">
+            <div className="p-1.5 rounded-lg bg-violet-950/30 border border-violet-500/20 text-[10px] text-violet-300 flex items-center justify-between gap-1.5">
               <div className="flex items-center gap-1.5 min-w-0">
-                <Sparkles className="w-3.5 h-3.5 text-violet-400 shrink-0" />
-                <span className="truncate">Limitless Procedural Synth · 100% Royalty Free</span>
+                <Sparkles className="w-3 h-3 text-violet-400 shrink-0" />
+                <span className="truncate">Royalty-Free Procedural Synth</span>
               </div>
               <span className="px-1.5 py-0.5 rounded bg-violet-500/20 text-violet-200 font-mono text-[9px] shrink-0 border border-violet-400/30">
                 Auto-Ducking
               </span>
             </div>
-            <BinViewControls
-              viewMode={viewModesByTab.music}
-              onChangeViewMode={(mode) => handleSetTabViewMode('music', mode)}
-              tileSize={binTileSize}
-              onChangeTileSize={handleSetBinTileSize}
-            />
           </div>
 
           <div className="flex-1 overflow-y-auto studio-scroll p-3">
@@ -2564,7 +2747,32 @@ export function MediaBin({
               return viewModesByTab.music === 'grid' ? (
                 <div
                   key={track.id}
-                  className={`glow-card group flex flex-col justify-between rounded-lg bg-[#141822] hover:bg-[#1B212F] border border-white/[0.07] transition-all ${
+                  draggable
+                  onDragStart={(e) => {
+                    e.dataTransfer.setData(
+                      'application/x-framecut-music',
+                      JSON.stringify({
+                        id: track.id,
+                        duration: selectedDuration === 0 ? undefined : selectedDuration,
+                      })
+                    );
+                    e.dataTransfer.setData('application/x-framecut-kind-a', '1');
+                    e.dataTransfer.effectAllowed = 'copy';
+                  }}
+                  onDoubleClick={(e) => {
+                    if ((e.target as HTMLElement).closest('button')) return;
+                    onPreviewItem?.({
+                      kind: 'music',
+                      id: track.id,
+                      label: track.label,
+                      category: track.category,
+                      accent: track.accent,
+                      duration: selectedDuration === 0 ? undefined : selectedDuration,
+                      description: track.description,
+                    });
+                  }}
+                  title={`${track.label} — Double-click to preview in monitor or drag onto audio track`}
+                  className={`glow-card group flex flex-col justify-between rounded-lg bg-[#141822] hover:bg-[#1B212F] border border-white/[0.07] cursor-grab active:cursor-grabbing transition-all ${
                     isCompactTile ? 'p-1.5 gap-1.5' : 'p-2.5 gap-2'
                   }`}
                   style={{ borderTopWidth: '3px', borderTopColor: track.accent }}
@@ -2618,7 +2826,32 @@ export function MediaBin({
               ) : (
                 <div
                   key={track.id}
-                  className="glow-card group flex flex-col rounded-lg bg-[#141822] hover:bg-[#1B212F] border border-white/[0.07] transition-all"
+                  draggable
+                  onDragStart={(e) => {
+                    e.dataTransfer.setData(
+                      'application/x-framecut-music',
+                      JSON.stringify({
+                        id: track.id,
+                        duration: selectedDuration === 0 ? undefined : selectedDuration,
+                      })
+                    );
+                    e.dataTransfer.setData('application/x-framecut-kind-a', '1');
+                    e.dataTransfer.effectAllowed = 'copy';
+                  }}
+                  onDoubleClick={(e) => {
+                    if ((e.target as HTMLElement).closest('button')) return;
+                    onPreviewItem?.({
+                      kind: 'music',
+                      id: track.id,
+                      label: track.label,
+                      category: track.category,
+                      accent: track.accent,
+                      duration: selectedDuration === 0 ? undefined : selectedDuration,
+                      description: track.description,
+                    });
+                  }}
+                  title={`${track.label} — Double-click to preview in monitor or drag onto audio track`}
+                  className="glow-card group flex flex-col rounded-lg bg-[#141822] hover:bg-[#1B212F] border border-white/[0.07] cursor-grab active:cursor-grabbing transition-all"
                   style={{
                     padding: `${listPadPx + 2}px`,
                     borderLeftWidth: '3px',
@@ -2744,9 +2977,13 @@ export function MediaBin({
             </div>
           </div>
 
-          <div className="p-3 border-b border-white/[0.08] space-y-2">
-            <SectionSearchBar
-              value={
+          <div className="px-2.5 py-2 border-b border-white/[0.08]">
+            <BinViewControls
+              viewMode={viewModesByTab.transitions}
+              onChangeViewMode={(mode) => handleSetTabViewMode('transitions', mode)}
+              tileSize={binTileSize}
+              onChangeTileSize={handleSetBinTileSize}
+              searchValue={
                 fxSubTab === 'effects'
                   ? effectsQuery
                   : fxSubTab === 'frames'
@@ -2757,7 +2994,7 @@ export function MediaBin({
                   ? animationsQuery
                   : transitionsQuery
               }
-              onChange={
+              onSearchChange={
                 fxSubTab === 'effects'
                   ? setEffectsQuery
                   : fxSubTab === 'frames'
@@ -2768,13 +3005,7 @@ export function MediaBin({
                   ? setAnimationsQuery
                   : setTransitionsQuery
               }
-              placeholder={`Search ${fxSubTab}...`}
-            />
-            <BinViewControls
-              viewMode={viewModesByTab.transitions}
-              onChangeViewMode={(mode) => handleSetTabViewMode('transitions', mode)}
-              tileSize={binTileSize}
-              onChangeTileSize={handleSetBinTileSize}
+              searchPlaceholder={`Search ${fxSubTab}...`}
             />
           </div>
 
@@ -2869,7 +3100,11 @@ export function MediaBin({
                             e.dataTransfer.setData('application/x-framecut-fx', fx.id);
                             e.dataTransfer.effectAllowed = 'copy';
                           }}
-                          title="Right-click for FX strength & glow settings"
+                          onDoubleClick={(e) => {
+                            if ((e.target as HTMLElement).closest('button')) return;
+                            onPreviewItem?.({ kind: 'fx', fx });
+                          }}
+                          title="Double-click to preview FX · Right-click for strength & glow settings"
                           style={viewModesByTab.transitions === 'list' ? { padding: `${listPadPx + 1}px` } : undefined}
                           className={`glow-card rounded-lg bg-[#141822] border border-white/[0.06] ${
                             viewModesByTab.transitions === 'grid'
@@ -2905,14 +3140,27 @@ export function MediaBin({
                           </div>
 
                           {isReady ? (
-                            <button
-                              type="button"
-                              disabled={!hasSelectedClip}
-                              onClick={() => onApplyVisualEffect(fx.id)}
-                              className="glow-btn w-full py-1.5 px-2.5 text-[11px] font-medium rounded bg-[#07090F] text-slate-200 hover:text-white border border-white/[0.08] disabled:opacity-40 disabled:pointer-events-none"
-                            >
-                              Apply Effect
-                            </button>
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                disabled={!hasSelectedClip}
+                                onClick={() => onApplyVisualEffect(fx.id)}
+                                className="glow-btn flex-1 py-1 px-2 text-[10.5px] font-medium rounded bg-[#07090F] text-slate-200 hover:text-white border border-white/[0.08] disabled:opacity-40 disabled:pointer-events-none"
+                                title="Apply directly onto selected clip"
+                              >
+                                Apply
+                              </button>
+                              {onAddFxAsLayer && fx.id !== 'none' && (
+                                <button
+                                  type="button"
+                                  onClick={() => onAddFxAsLayer(fx.id)}
+                                  className="glow-btn py-1 px-2 text-[10.5px] font-medium rounded bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-200 border border-cyan-400/35 shrink-0"
+                                  title="Add as independent FX overlay track above videos"
+                                >
+                                  + Layer
+                                </button>
+                              )}
+                            </div>
                           ) : (
                             <button
                               type="button"
@@ -3001,7 +3249,11 @@ export function MediaBin({
                             e.dataTransfer.setData('application/x-framecut-frame', frame.id);
                             e.dataTransfer.effectAllowed = 'copy';
                           }}
-                          title="Right-click for frame thickness & color settings"
+                          onDoubleClick={(e) => {
+                            if ((e.target as HTMLElement).closest('button')) return;
+                            onPreviewItem?.({ kind: 'frame', frame });
+                          }}
+                          title="Double-click to preview frame · Right-click for thickness & color settings"
                           style={viewModesByTab.transitions === 'list' ? { padding: `${listPadPx + 1}px` } : undefined}
                           className={`glow-card rounded-lg bg-[#141822] border border-white/[0.06] ${
                             viewModesByTab.transitions === 'grid'
@@ -3105,7 +3357,13 @@ export function MediaBin({
                       {customMasks.map((cm) => (
                         <div
                           key={cm.id}
-                          className="glow-card flex items-center justify-between p-2 rounded-lg bg-[#141822] border border-white/[0.06]"
+                          draggable
+                          onDragStart={(e) => {
+                            e.dataTransfer.setData('application/x-framecut-custom-mask', cm.id);
+                            e.dataTransfer.effectAllowed = 'copy';
+                          }}
+                          title={`${cm.name} — Drag directly onto any visual clip`}
+                          className="glow-card flex items-center justify-between p-2 rounded-lg bg-[#141822] border border-white/[0.06] cursor-grab active:cursor-grabbing"
                         >
                           <div className="flex items-center gap-2 min-w-0">
                             <div className="w-6 h-6 rounded bg-[#07090F] border border-white/[0.1] overflow-hidden flex items-center justify-center shrink-0">
@@ -3133,7 +3391,20 @@ export function MediaBin({
                     return (
                       <div
                         key={mask.id}
-                        className="glow-card p-2.5 rounded-lg bg-[#141822] border border-white/[0.06] space-y-2"
+                        draggable={isReady}
+                        onDragStart={(e) => {
+                          if (!isReady) return;
+                          e.dataTransfer.setData('application/x-framecut-mask', mask.id);
+                          e.dataTransfer.effectAllowed = 'copy';
+                        }}
+                        onDoubleClick={(e) => {
+                          if ((e.target as HTMLElement).closest('button')) return;
+                          onPreviewItem?.({ kind: 'mask', mask });
+                        }}
+                        title={isReady ? `${mask.label} — Double-click to preview or drag onto any clip` : mask.label}
+                        className={`glow-card p-2.5 rounded-lg bg-[#141822] border border-white/[0.06] space-y-2 ${
+                          isReady ? 'cursor-grab active:cursor-grabbing' : ''
+                        }`}
                       >
                         <div className="flex items-start justify-between gap-2">
                           <div>
@@ -3214,8 +3485,18 @@ export function MediaBin({
                   ).map((anim: AnimationPresetInfo) => (
                     <div
                       key={anim.id}
+                      draggable
+                      onDragStart={(e) => {
+                        e.dataTransfer.setData('application/x-framecut-animation', anim.id);
+                        e.dataTransfer.effectAllowed = 'copy';
+                      }}
+                      onDoubleClick={(e) => {
+                        if ((e.target as HTMLElement).closest('button')) return;
+                        onPreviewItem?.({ kind: 'animation', animation: anim });
+                      }}
+                      title={`${anim.label} — Double-click to preview or drag onto any clip`}
                       style={viewModesByTab.transitions === 'list' ? { padding: `${listPadPx + 1}px` } : undefined}
-                      className={`glow-card rounded-lg bg-[#141822] border border-white/[0.06] ${
+                      className={`glow-card rounded-lg bg-[#141822] border border-white/[0.06] cursor-grab active:cursor-grabbing ${
                         viewModesByTab.transitions === 'grid'
                           ? 'p-2 flex flex-col justify-between gap-2'
                           : 'flex items-center justify-between gap-2'
@@ -3227,14 +3508,27 @@ export function MediaBin({
                           {anim.category} · {anim.description}
                         </div>
                       </div>
-                      <button
-                        type="button"
-                        disabled={!hasSelectedClip}
-                        onClick={() => onApplyAnimationPreset(anim.id, anim.category)}
-                        className="glow-btn px-2.5 py-1 rounded text-[11px] font-medium bg-sky-500/20 text-sky-100 border border-sky-400/40 disabled:opacity-40 shrink-0"
-                      >
-                        Apply
-                      </button>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          disabled={!hasSelectedClip}
+                          onClick={() => onApplyAnimationPreset(anim.id, anim.category)}
+                          className="glow-btn px-2 py-1 rounded text-[10.5px] font-medium bg-sky-500/20 text-sky-100 border border-sky-400/40 disabled:opacity-40 shrink-0"
+                          title="Apply directly onto selected clip"
+                        >
+                          Apply
+                        </button>
+                        {onAddAnimationAsLayer && anim.id !== 'none' && (
+                          <button
+                            type="button"
+                            onClick={() => onAddAnimationAsLayer(anim.id, anim.category)}
+                            className="glow-btn px-2 py-1 rounded text-[10.5px] font-medium bg-fuchsia-500/15 hover:bg-fuchsia-500/25 text-fuchsia-200 border border-fuchsia-400/35 shrink-0"
+                            title="Add as independent animation overlay track above videos"
+                          >
+                            + Layer
+                          </button>
+                        )}
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -3295,7 +3589,11 @@ export function MediaBin({
                             e.dataTransfer.setData('application/x-framecut-transition', preset.id);
                             e.dataTransfer.effectAllowed = 'copy';
                           }}
-                          title="Click + to add to timeline, or drag onto any clip/seam (Right-click for duration settings)"
+                          onDoubleClick={(e) => {
+                            if ((e.target as HTMLElement).closest('button')) return;
+                            onPreviewItem?.({ kind: 'transition', transition: preset });
+                          }}
+                          title="Double-click to preview · Click + to add or drag onto seam (Right-click for settings)"
                           className={`glow-card p-2.5 rounded-lg bg-[#141822] border border-white/[0.06] space-y-2 ${
                             isReady ? 'cursor-grab active:cursor-grabbing' : ''
                           }`}
@@ -3392,17 +3690,15 @@ export function MediaBin({
           : motionAssets;
         return (
           <div className="flex-1 flex flex-col min-h-0">
-            <div className="p-3 border-b border-white/[0.08] space-y-2">
-              <SectionSearchBar
-                value={motionQuery}
-                onChange={setMotionQuery}
-                placeholder="Search motion backdrops..."
-              />
+            <div className="px-2.5 py-2 border-b border-white/[0.08]">
               <BinViewControls
                 viewMode={viewModesByTab.backdrops}
                 onChangeViewMode={(mode) => handleSetTabViewMode('backdrops', mode)}
                 tileSize={binTileSize}
                 onChangeTileSize={handleSetBinTileSize}
+                searchValue={motionQuery}
+                onSearchChange={setMotionQuery}
+                searchPlaceholder="Search backdrops..."
               />
             </div>
 
@@ -3433,7 +3729,11 @@ export function MediaBin({
                         e.dataTransfer.setData('application/x-framecut-kind-v', '1');
                         e.dataTransfer.effectAllowed = 'copy';
                       }}
-                      title="Right-click for motion backdrop duration & look settings"
+                      onDoubleClick={(e) => {
+                        if ((e.target as HTMLElement).closest('button')) return;
+                        onPreviewItem?.({ kind: 'asset', asset });
+                      }}
+                      title="Double-click to preview · Right-click for duration & look settings"
                       className="glow-card group rounded-lg bg-[#141822] hover:bg-[#1B212F] border border-white/[0.06] cursor-grab overflow-hidden flex flex-col"
                     >
                       <div
@@ -3487,7 +3787,11 @@ export function MediaBin({
                         e.dataTransfer.setData('application/x-framecut-kind-v', '1');
                         e.dataTransfer.effectAllowed = 'copy';
                       }}
-                      title="Right-click for motion backdrop duration & look settings"
+                      onDoubleClick={(e) => {
+                        if ((e.target as HTMLElement).closest('button')) return;
+                        onPreviewItem?.({ kind: 'asset', asset });
+                      }}
+                      title="Double-click to preview · Right-click for duration & look settings"
                       style={{ padding: `${listPadPx}px` }}
                       className="glow-card group flex items-center gap-2.5 rounded-lg bg-[#141822] hover:bg-[#1B212F] border border-white/[0.06] cursor-grab"
                     >

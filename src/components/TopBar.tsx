@@ -66,31 +66,31 @@ export function TopBar({
     ? `${savedFolderPath}/${savedFileName}`
     : savedFileName || savedFolderPath || '';
   return (
-    <header className="min-h-12 sm:min-h-13 h-auto shrink-0 bg-[#0C101A] border-b border-white/[0.08] px-2.5 sm:px-4 lg:px-5 py-1.5 flex flex-wrap md:flex-nowrap items-center justify-between gap-2 sm:gap-3 lg:gap-5">
+    <header className="min-h-10 h-auto shrink-0 bg-[#0C101A] border-b border-white/[0.08] px-2 sm:px-3 py-1 flex flex-wrap md:flex-nowrap items-center justify-between gap-1.5 sm:gap-2">
       {/* Zone 1: Home Return + Brand Identity */}
-      <div className="order-1 flex items-center gap-2 sm:gap-3 shrink-0 min-w-0">
+      <div className="order-1 flex items-center gap-1.5 sm:gap-2 shrink-0 min-w-0">
         {onGoHome && (
           <button
             type="button"
             onClick={onGoHome}
-            className="glow-btn flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:text-white bg-[#070A11] border border-white/[0.09] rounded-lg whitespace-nowrap shrink-0"
+            className="glow-btn flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-200 hover:text-white bg-[#070A11] border border-white/[0.09] rounded-md whitespace-nowrap shrink-0"
             title="Save & return to Projects"
           >
-            <Home className="w-3.5 h-3.5 text-teal-400" />
+            <Home className="w-3 h-3 text-teal-400" />
             <span className="hidden sm:inline">Projects</span>
           </button>
         )}
         <BrandWordmark size="md" />
         {projectName && (
-          <span className="hidden xl:inline text-xs font-medium text-slate-300 truncate max-w-[180px] border-l border-white/[0.1] pl-3">
+          <span className="hidden xl:inline text-[11px] font-medium text-slate-300 truncate max-w-[160px] border-l border-white/[0.1] pl-2.5">
             {projectName}
           </span>
         )}
       </div>
 
       {/* Zone 2: Clean workspace actions & aspect ratio selector */}
-      <div className="order-3 md:order-2 w-full md:w-auto flex items-center justify-between md:justify-start gap-2 sm:gap-3 lg:gap-4 min-w-0 overflow-x-auto no-scrollbar pt-1 md:pt-0 border-t border-white/[0.06] md:border-t-0">
-        <div className="flex items-center gap-0.5 bg-[#070A11] p-0.5 rounded-lg border border-white/[0.08] shrink-0">
+      <div className="order-3 md:order-2 w-full md:w-auto flex items-center justify-between md:justify-start gap-1.5 sm:gap-2 min-w-0 overflow-x-auto no-scrollbar pt-1 md:pt-0 border-t border-white/[0.06] md:border-t-0">
+        <div className="flex items-center gap-0.5 bg-[#070A11] p-0.5 rounded-md border border-white/[0.08] shrink-0">
           {ASPECT_OPTIONS.map((ratio) => {
             const active = aspectRatio === ratio;
             return (
@@ -109,7 +109,7 @@ export function TopBar({
                       'Configure output aspect ratio, sequence name, and frame rate for preview & export.',
                   });
                 }}
-                className={`glow-btn px-2 sm:px-2.5 py-1 text-[11px] font-mono font-semibold rounded-md border whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-teal-400 ${
+                className={`glow-btn px-1.5 py-0.5 text-[10px] font-mono font-semibold rounded border whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-teal-400 ${
                   active
                     ? 'bg-teal-500/18 text-teal-200 border-teal-400/40'
                     : 'text-slate-400 border-transparent hover:text-white'
@@ -122,7 +122,7 @@ export function TopBar({
           })}
         </div>
 
-        <div className="flex items-center gap-0.5 bg-[#070A11] p-0.5 rounded-lg border border-white/[0.08] shrink-0">
+        <div className="flex items-center gap-0.5 bg-[#070A11] p-0.5 rounded-md border border-white/[0.08] shrink-0">
           <button
             type="button"
             onClick={onUndo}
@@ -138,10 +138,10 @@ export function TopBar({
               });
             }}
             disabled={!canUndo}
-            className="glow-btn flex items-center gap-1.5 px-2 lg:px-2.5 py-1.5 text-xs font-medium text-slate-300 hover:text-white border border-transparent rounded-md disabled:opacity-35 disabled:pointer-events-none whitespace-nowrap shrink-0"
+            className="glow-btn flex items-center gap-1 px-1.5 py-1 text-[10.5px] font-medium text-slate-300 hover:text-white border border-transparent rounded disabled:opacity-35 disabled:pointer-events-none whitespace-nowrap shrink-0"
             title="Undo (Ctrl/Cmd+Z)"
           >
-            <Undo2 className="w-3.5 h-3.5" />
+            <Undo2 className="w-3 h-3" />
             <span className="hidden lg:inline">Undo</span>
           </button>
           <button
@@ -159,10 +159,10 @@ export function TopBar({
               });
             }}
             disabled={!canRedo}
-            className="glow-btn flex items-center gap-1.5 px-2 lg:px-2.5 py-1.5 text-xs font-medium text-slate-300 hover:text-white border border-transparent rounded-md disabled:opacity-35 disabled:pointer-events-none whitespace-nowrap shrink-0"
+            className="glow-btn flex items-center gap-1 px-1.5 py-1 text-[10.5px] font-medium text-slate-300 hover:text-white border border-transparent rounded disabled:opacity-35 disabled:pointer-events-none whitespace-nowrap shrink-0"
             title="Redo (Ctrl/Cmd+Shift+Z)"
           >
-            <Redo2 className="w-3.5 h-3.5" />
+            <Redo2 className="w-3 h-3" />
             <span className="hidden lg:inline">Redo</span>
           </button>
           <button
@@ -180,17 +180,17 @@ export function TopBar({
                   : 'Load the built-in multi-track sample sequence with images, audio, and titles.',
               });
             }}
-            className="glow-btn flex items-center gap-1.5 px-2 lg:px-2.5 py-1.5 text-xs font-medium text-slate-400 hover:text-white border border-transparent rounded-md whitespace-nowrap shrink-0"
+            className="glow-btn flex items-center gap-1 px-1.5 py-1 text-[10.5px] font-medium text-slate-400 hover:text-white border border-transparent rounded whitespace-nowrap shrink-0"
             title={hasContent ? 'Clear timeline and media' : 'Load sample sequence'}
           >
-            <RotateCcw className="w-3.5 h-3.5" />
+            <RotateCcw className="w-3 h-3" />
             <span className="hidden lg:inline">{hasContent ? 'Clear' : 'Load Sample'}</span>
           </button>
         </div>
       </div>
 
       {/* Zone 3: Install App, Save Project, Save As & Export Video */}
-      <div className="order-2 md:order-3 flex items-center gap-1.5 sm:gap-2 shrink-0">
+      <div className="order-2 md:order-3 flex items-center gap-1 sm:gap-1.5 shrink-0">
         <PWAInstallButton compact />
         <div className="flex items-center gap-1 shrink-0">
           <button
@@ -208,7 +208,7 @@ export function TopBar({
                 shortcut: 'Ctrl/Cmd+S',
               });
             }}
-            className={`glow-btn flex items-center gap-1.5 px-2 sm:px-3 py-1.5 sm:py-2 text-xs font-medium rounded-lg border whitespace-nowrap shrink-0 ${
+            className={`glow-btn flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-md border whitespace-nowrap shrink-0 ${
               isProjectSavedFlash
                 ? 'bg-emerald-500/15 border-emerald-500/45 text-emerald-300 shadow-[0_0_16px_rgba(16,185,129,0.25)]'
                 : 'bg-[#070A11] border-white/[0.1] text-slate-200 hover:text-white'
@@ -221,18 +221,16 @@ export function TopBar({
           >
             {isProjectSavedFlash ? (
               <>
-                <Check className="w-3.5 h-3.5" />
-                <span>Auto-Saved</span>
+                <Check className="w-3 h-3" />
+                <span>Saved</span>
               </>
             ) : (
               <>
-                <Save className="w-3.5 h-3.5 text-sky-400" />
-                <span>
-                  Save<span className="hidden md:inline"> Project</span>
-                </span>
+                <Save className="w-3 h-3 text-sky-400" />
+                <span>Save</span>
                 {autoSaveTimeLabel && (
-                  <span className="hidden lg:inline text-[10px] font-mono text-emerald-300/85 border-l border-white/[0.12] pl-1.5">
-                    30s · {autoSaveTimeLabel}
+                  <span className="hidden lg:inline text-[9.5px] font-mono text-emerald-300/85 border-l border-white/[0.12] pl-1.5">
+                    {autoSaveTimeLabel}
                   </span>
                 )}
               </>
@@ -254,16 +252,16 @@ export function TopBar({
                     'Change the linked project folder in Local Storage or save a new project file location.',
                 });
               }}
-              className="glow-btn flex items-center gap-1.5 p-1.5 sm:px-2.5 sm:py-2 text-slate-300 hover:text-white bg-[#070A11] border border-white/[0.1] rounded-lg shrink-0"
+              className="glow-btn flex items-center gap-1 p-1 sm:px-2 sm:py-1 text-slate-300 hover:text-white bg-[#070A11] border border-white/[0.1] rounded-md shrink-0"
               title={
                 savedFolderPath
                   ? `Linked Folder: ${savedFolderPath} (Synced with Local Storage) · Click to change folder (Save As)`
                   : 'Choose a new save folder location (Save As)'
               }
             >
-              <FolderOutput className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+              <FolderOutput className="w-3 h-3 text-sky-400 shrink-0" />
               {savedFolderPath && (
-                <span className="hidden xl:inline text-[11px] font-mono text-sky-200/90 max-w-[130px] truncate">
+                <span className="hidden xl:inline text-[10px] font-mono text-sky-200/90 max-w-[110px] truncate">
                   {savedFolderPath}
                 </span>
               )}
@@ -283,7 +281,7 @@ export function TopBar({
                 ? 'Timeline data rendered & cached on screen (Click to verify/re-render)'
                 : 'Render timeline data manually for fast preview & instant export'
             }
-            className={`relative overflow-hidden glow-btn flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 text-xs font-medium rounded-lg border whitespace-nowrap shrink-0 disabled:opacity-40 disabled:pointer-events-none ${
+            className={`relative overflow-hidden glow-btn flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-md border whitespace-nowrap shrink-0 disabled:opacity-40 disabled:pointer-events-none ${
               prerenderStatus?.state === 'ready'
                 ? 'bg-emerald-500/15 border-emerald-400/45 text-emerald-200 hover:text-white'
                 : prerenderStatus?.state === 'rendering'
@@ -292,15 +290,15 @@ export function TopBar({
             }`}
           >
             {prerenderStatus?.state === 'rendering' ? (
-              <Loader2 className="w-3.5 h-3.5 text-sky-300 animate-spin shrink-0" />
+              <Loader2 className="w-3 h-3 text-sky-300 animate-spin shrink-0" />
             ) : prerenderStatus?.state === 'ready' ? (
-              <Check className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+              <Check className="w-3 h-3 text-emerald-300 shrink-0" />
             ) : (
-              <Cpu className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+              <Cpu className="w-3 h-3 text-sky-400 shrink-0" />
             )}
             <span>
               {prerenderStatus?.state === 'rendering'
-                ? `Rendering ${prerenderStatus.percent}%`
+                ? `${prerenderStatus.percent}%`
                 : prerenderStatus?.state === 'ready'
                 ? 'Rendered'
                 : 'Render'}
@@ -338,12 +336,12 @@ export function TopBar({
               ? `Auto pre-rendering timeline (${prerenderStatus.percent}%)`
               : 'Export Video'
           }
-          className="relative overflow-hidden bg-teal-500 hover:bg-teal-400 text-slate-950 font-semibold px-3 sm:px-4 py-1.5 sm:py-2 text-xs disabled:opacity-40 disabled:pointer-events-none rounded-lg whitespace-nowrap shrink-0 shadow-[0_1px_2px_rgba(0,0,0,0.4)] transition-colors"
+          className="relative overflow-hidden bg-teal-500 hover:bg-teal-400 text-slate-950 font-semibold px-2.5 py-1 text-[11px] disabled:opacity-40 disabled:pointer-events-none rounded-md whitespace-nowrap shrink-0 shadow-[0_1px_2px_rgba(0,0,0,0.4)] transition-colors"
         >
           <span>
             Export
             {prerenderStatus?.state === 'rendering' && prerenderStatus.totalItems > 0 && (
-              <span className="ml-1.5 font-mono text-[10px] text-slate-950/90 tabular-nums">
+              <span className="ml-1 font-mono text-[9.5px] text-slate-950/90 tabular-nums">
                 {prerenderStatus.percent}%
               </span>
             )}

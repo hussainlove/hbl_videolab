@@ -157,39 +157,30 @@ export const WelcomeSplash: React.FC<WelcomeSplashProps> = ({ onFinish }) => {
             />
             <defs>
               <linearGradient id="hblRingGrad" x1="0" y1="0" x2="140" y2="140" gradientUnits="userSpaceOnUse">
-                <stop offset="0%" stopColor="#5EEAD4" />
-                <stop offset="55%" stopColor="#14B8A6" />
-                <stop offset="100%" stopColor="#0F766E" />
+                <stop offset="0%" stopColor="#22D3EE" />
+                <stop offset="50%" stopColor="#3B82F6" />
+                <stop offset="100%" stopColor="#EC4899" />
               </linearGradient>
             </defs>
           </svg>
 
           {/* Emblem squircle */}
-          <div className="relative w-20 h-20 sm:w-[88px] sm:h-[88px] rounded-[24px] bg-gradient-to-br from-[#12262A] via-[#0E1820] to-[#0A1016] border border-teal-400/45 shadow-[0_18px_48px_-12px_rgba(20,184,166,0.5),inset_0_1px_0_rgba(255,255,255,0.18)] flex items-center justify-center overflow-hidden hbl-welcome-emblem">
+          <div className="relative w-20 h-20 sm:w-[88px] sm:h-[88px] rounded-[24px] bg-[#070B14] border border-cyan-400/45 shadow-[0_18px_48px_-12px_rgba(34,211,238,0.45),0_0_32px_rgba(168,85,247,0.3)] flex items-center justify-center overflow-hidden hbl-welcome-emblem">
+            <img
+              src="/app-icon.png"
+              alt=""
+              className="w-full h-full object-cover block"
+              draggable={false}
+            />
             {/* Diagonal glass sheen sweep */}
             <div
               aria-hidden="true"
               className="pointer-events-none absolute inset-0 hbl-welcome-sheen"
               style={{
                 background:
-                  'linear-gradient(115deg, transparent 22%, rgba(94, 234, 212, 0.28) 48%, rgba(255, 255, 255, 0.24) 52%, transparent 74%)',
+                  'linear-gradient(115deg, transparent 22%, rgba(34, 211, 238, 0.25) 48%, rgba(255, 255, 255, 0.26) 52%, transparent 74%)',
               }}
             />
-            <svg viewBox="0 0 24 24" className="relative w-11 h-11 sm:w-12 sm:h-12" fill="none" aria-hidden="true">
-              <path
-                d="M4.2 6.2V17.8M4.2 12H11.6M11.6 6.2V17.8"
-                stroke="#2DD4BF"
-                strokeWidth="2.3"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                className="hbl-welcome-mark-h"
-              />
-              <path
-                d="M15.4 7.3L20.8 12L15.4 16.7V7.3Z"
-                fill="#F8FAFC"
-                className="hbl-welcome-mark-play"
-              />
-            </svg>
           </div>
         </div>
 
@@ -198,7 +189,7 @@ export const WelcomeSplash: React.FC<WelcomeSplashProps> = ({ onFinish }) => {
           <span className="text-slate-50 drop-shadow-[0_2px_18px_rgba(255,255,255,0.14)]">
             HBL
           </span>
-          <span className="bg-gradient-to-r from-teal-300 via-teal-400 to-cyan-300 bg-clip-text text-transparent drop-shadow-[0_2px_24px_rgba(20,184,166,0.35)]">
+          <span className="bg-gradient-to-r from-cyan-300 via-sky-400 to-fuchsia-400 bg-clip-text text-transparent drop-shadow-[0_2px_24px_rgba(34,211,238,0.38)]">
             VidEdit
           </span>
         </h1>
@@ -206,7 +197,7 @@ export const WelcomeSplash: React.FC<WelcomeSplashProps> = ({ onFinish }) => {
         {/* Sweeping laser hairline divider */}
         <div
           aria-hidden="true"
-          className="h-[1.5px] w-44 sm:w-56 mt-4 rounded-full bg-gradient-to-r from-transparent via-teal-400/80 to-transparent hbl-welcome-divider"
+          className="h-[1.5px] w-44 sm:w-56 mt-4 rounded-full bg-gradient-to-r from-transparent via-cyan-400/85 to-transparent hbl-welcome-divider"
         />
 
         {/* Subtitle */}
@@ -222,7 +213,7 @@ export const WelcomeSplash: React.FC<WelcomeSplashProps> = ({ onFinish }) => {
           {WAVE_BARS.map((peak, i) => (
             <span
               key={i}
-              className="w-[3px] rounded-full bg-gradient-to-t from-teal-600/50 via-teal-400 to-teal-200 hbl-welcome-wave"
+              className="w-[3px] rounded-full bg-gradient-to-t from-fuchsia-500/80 via-sky-400 to-cyan-300 hbl-welcome-wave"
               style={{
                 height: `${Math.round(peak * 18)}px`,
                 animationDelay: `${i * 0.065}s`,
@@ -234,15 +225,17 @@ export const WelcomeSplash: React.FC<WelcomeSplashProps> = ({ onFinish }) => {
 
       {/* Bottom studio loading beam */}
       <div className="absolute inset-x-0 bottom-8 sm:bottom-12 flex flex-col items-center gap-2.5 px-6 z-10 hbl-welcome-footer">
-        <div className="w-52 sm:w-64 h-[3px] rounded-full bg-white/[0.08] overflow-hidden">
+        <div className="w-56 sm:w-72 h-1.5 rounded-full bg-white/[0.08] border border-white/[0.06] overflow-hidden shadow-inner">
           <div
-            className="h-full rounded-full bg-gradient-to-r from-teal-600 via-teal-400 to-cyan-300 shadow-[0_0_12px_rgba(45,212,191,0.75)] transition-[width] duration-100 ease-out"
+            className="h-full rounded-full bg-gradient-to-r from-cyan-400 via-blue-500 to-fuchsia-500 shadow-[0_0_16px_rgba(34,211,238,0.85),0_0_24px_rgba(236,72,153,0.45)] transition-[width] duration-100 ease-out"
             style={{ width: `${progress}%` }}
           />
         </div>
-        <div className="flex items-center justify-between w-52 sm:w-64 text-[10.5px] font-mono text-slate-500">
+        <div className="flex items-center justify-between w-56 sm:w-72 text-[10.5px] font-mono text-slate-400">
           <span>{phaseLabel}</span>
-          <span className="tabular-nums text-teal-400/90">{progress}%</span>
+          <span className="tabular-nums font-semibold bg-gradient-to-r from-cyan-300 to-fuchsia-300 bg-clip-text text-transparent">
+            {progress}%
+          </span>
         </div>
       </div>
 

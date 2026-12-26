@@ -3,14 +3,23 @@ productName: HBL VidEdit
 copyright: Copyright © HBL VidEdit
 directories:
   output: release
+  buildResources: build
 files:
   - electron/main.cjs
   - electron/preload.cjs
   - electron/server.mjs
   - dist/**/*
+  - build/icon.ico
+  - build/icon.png
   - package.json
 asar: true
+asarUnpack:
+  - electron/server.mjs
+  - dist/**/*
+  - "**/ffmpeg-static/**"
+  - "**/ffprobe-static/**"
 win:
+  icon: build/icon.ico
   target:
     - target: nsis
       arch:
@@ -26,4 +35,12 @@ nsis:
   createDesktopShortcut: true
   createStartMenuShortcut: true
   shortcutName: HBL VidEdit
+  installerIcon: build/icon.ico
+  uninstallerIcon: build/icon.ico
+  installerHeaderIcon: build/icon.ico
+  installerSidebar: build/installerSidebar.bmp
+  uninstallerSidebar: build/installerSidebar.bmp
+  installerHeader: build/installerHeader.bmp
+  include: build/installer.nsh
+  displayLanguageSelector: false
   artifactName: "${productName}-Setup-${version}.${ext}"

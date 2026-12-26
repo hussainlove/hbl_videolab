@@ -4652,9 +4652,11 @@ ${cleanText}`;
     app.use(vite.middlewares);
   } else {
     const distCandidates = [
+      process.env.HBL_DIST_DIR?.trim(),
       path.resolve(__dirname, "dist"),
-      path.resolve(__dirname, "..", "dist")
-    ];
+      path.resolve(__dirname, "..", "dist"),
+      path.resolve(__dirname, "..", "..", "app.asar", "dist")
+    ].filter((p) => Boolean(p));
     const distPath = distCandidates.find((p) => fs.existsSync(p)) ?? distCandidates[0];
     if (fs.existsSync(distPath)) {
       const assetsDir = path.join(distPath, "assets");

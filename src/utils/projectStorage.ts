@@ -2199,3 +2199,417 @@ export function captureActivePreviewThumbnail(): string | undefined {
     return undefined;
   }
 }
+
+export function getSafeFolderSlug(name: string, fallback = 'HBL-Project'): string {
+  const cleaned = (name || '')
+    .trim()
+    .replace(/[<>:"/\\|?*\x00-\x1F]+/g, '-')
+    .replace(/\s+/g, ' ')
+    .replace(/^[.\s-]+|[.\s-]+$/g, '')
+    .slice(0, 72);
+  return cleaned || fallback;
+}
+
+export interface ProjectFolderSaveProgress {
+  current: number;
+  total: number;
+  label: string;
+}
+
+export interface ProjectFolderSaveResult {
+  projectDirHandle: SaveDirectoryHandleLike;
+  projectFileHandle: SaveFileHandleLike;
+  folderName: string;
+  fileName: string;
+  mediaCount: number;
+  totalBytes: number;
+}
+
+const PROJECT_FOLDER_MANIFEST_FILE = 'project.hblproj.json';
+
+function inferExtensionForAsset(asset: MediaAsset, blob: Blob): string {
+  const nameMatch = (asset.name || '').match(/\.([a-z0-9]{1,8})$/i);
+  if (nameMatch) {
+    return `.${nameMatch[1].toLowerCase()}`;
+  }
+  const mime = (blob.type || '').toLowerCase();
+  if (mime.includes('mp4')) return '.mp4';
+  if (mime.includes('webm')) return '.webm';
+  if (mime.includes('quicktime') || mime.includes('mov')) return '.mov';
+  if (mime.includes('png')) return '.png';
+  if (mime.includes('jpeg') || mime.includes('jpg')) return '.jpg';
+  if (mime.includes('webp')) return '.webp';
+  if (mime.includes('gif')) return '.gif';
+  if (mime.includes('svg')) return '.svg';
+  if (mime.includes('wav')) return '.wav';
+  if (mime.includes('mpeg') || mime.includes('mp3')) return '.mp3';
+  if (mime.includes('ogg')) return '.ogg';
+  if (mime.includes('aac') || mime.includes('m4a')) return '.m4a';
+  if (mime.includes('flac')) return '.flac';
+  if (asset.type === 'video') return '.mp4';
+  if (asset.type === 'audio') return '.wav';
+  return '.png';
+}
+
+function sanitizeMediaFileName(rawName: string, ext: string, used: Set<string>): string {
+  const stripped = (rawName || 'media')
+    .trim()
+    .replace(/\.[^.]+$/, '')
+    .replace(/[^a-zA-Z0-9._ -]+/g, '_')
+    .replace(/\s+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 64) || 'media';
+  let candidate = `${stripped}${ext}`;
+  let idx = 2;
+  while (used.has(candidate.toLowerCase())) {
+    candidate = `${stripped}_${idx}${ext}`;
+    idx += 1;
+  }
+  used.add(candidate.toLowerCase());
+  return candidate;
+}
+
+async function writeTextToDirectoryFile(
+  dirHandle: SaveDirectoryHandleLike,
+  fileName: string,
+  content: string
+): Promise<SaveFileHandleLike> {
+  const fileHandle = await dirHandle.getFileHandle(fileName, { create: true });
+  const writable = await fileHandle.createWritable();
+  await writable.write(content);
+  await writable.close();
+  return fileHandle;
+}
+
+export async function saveProjectFolderBundle(
+  record: StoredProjectRecord,
+  parentDirHandle: SaveDirectoryHandleLike,
+  requestedFolderName: string,
+  includeMedia = true,
+  onProgress?: (progress: ProjectFolderSaveProgress) => void
+): Promise<ProjectFolderSaveResult> {
+  const allowed = await ensureHandleWritePermission(parentDirHandle, true);
+  if (!allowed) {
+    throw new Error('Write permission was denied for the selected folder.');
+  }
+
+  const folderName = getSafeFolderSlug(requestedFolderName || record.projectName);
+  const projectDirHandle =
+    typeof parentDirHandle.getDirectoryHandle === 'function'
+      ? await parentDirHandle.getDirectoryHandle(folderName, { create: true })
+      : parentDirHandle;
+
+  const mediaAssets = includeMedia
+    ? record.assets.filter((a) => a.type !== 'motion' && a.id !== 'sample_ambient_audio')
+    : [];
+  const totalSteps = mediaAssets.length + 1;
+  let mediaCount = 0;
+  let totalBytes = 0;
+
+  const manifestAssets: Array<MediaAsset & { folderMediaPath?: string }> = [];
+  const mediaFileMap = new Map<string, string>();
+
+  if (includeMedia && mediaAssets.length > 0 && typeof projectDirHandle.getDirectoryHandle === 'function') {
+    const mediaDirHandle = await projectDirHandle.getDirectoryHandle('media', { create: true });
+    const usedNames = new Set<string>();
+    const blobMap = await getMediaBlobsByIds(mediaAssets.map((a) => a.id));
+
+    for (let i = 0; i < mediaAssets.length; i++) {
+      const asset = mediaAssets[i];
+      onProgress?.({
+        current: i + 1,
+        total: totalSteps,
+        label: `Copying ${asset.name || 'media file'} (${i + 1}/${mediaAssets.length})`,
+      });
+
+      let blob: Blob | null = blobMap.get(asset.id) ?? null;
+      if (!blob) {
+        blob =
+          (await readMediaBlobFromOpfsBackup(asset.id)) ??
+          (await fetchMediaBlobFromServerBackup(asset.id));
+      }
+      if (!blob && typeof asset.url === 'string' && asset.url.startsWith('data:')) {
+        blob = await dataUrlToBlob(asset.url);
+      }
+      if (blob && blob.size > 0) {
+        const ext = inferExtensionForAsset(asset, blob);
+        const safeName = sanitizeMediaFileName(asset.name, ext, usedNames);
+        const targetHandle = await mediaDirHandle.getFileHandle(safeName, { create: true });
+        const writable = await targetHandle.createWritable();
+        await writable.write(blob);
+        await writable.close();
+        const relPath = `media/${safeName}`;
+        mediaFileMap.set(asset.id, relPath);
+        mediaCount += 1;
+        totalBytes += blob.size;
+      }
+    }
+  }
+
+  for (const asset of record.assets) {
+    const relPath = mediaFileMap.get(asset.id);
+    if (relPath) {
+      manifestAssets.push({
+        ...asset,
+        url: relPath,
+        thumbnailUrl: asset.type === 'image' ? undefined : asset.thumbnailUrl,
+        folderMediaPath: relPath,
+      });
+    } else if (asset.type === 'motion' || asset.id === 'sample_ambient_audio') {
+      manifestAssets.push({ ...asset });
+    } else {
+      manifestAssets.push({ ...asset });
+    }
+  }
+
+  onProgress?.({
+    current: totalSteps,
+    total: totalSteps,
+    label: `Saving ${PROJECT_FOLDER_MANIFEST_FILE}...`,
+  });
+
+  const manifestPayload = {
+    app: 'HBL VidEdit',
+    format: 'hbl-videdit-project-folder',
+    version: 2,
+    savedAt: new Date().toISOString(),
+    folderName,
+    projectName: record.projectName,
+    aspectRatio: record.aspectRatio,
+    fps: record.fps,
+    currentTime: record.currentTime,
+    timelineZoom: record.timelineZoom ?? 68,
+    snapEnabled: record.snapEnabled ?? true,
+    assets: manifestAssets,
+    clips: record.clips,
+    trackSettings: record.trackSettings ?? DEFAULT_TRACK_SETTINGS,
+    extraTrackIds: record.extraTrackIds,
+    trackOrder: record.trackOrder,
+    thumbnailDataUrl: record.thumbnailDataUrl,
+  };
+
+  const json = JSON.stringify(manifestPayload, null, 2);
+  const projectFileHandle = await writeTextToDirectoryFile(
+    projectDirHandle,
+    PROJECT_FOLDER_MANIFEST_FILE,
+    json
+  );
+  totalBytes += json.length;
+
+  const readme = [
+    `HBL VidEdit — Portable Project Folder`,
+    `=====================================`,
+    `Project: ${record.projectName}`,
+    `Saved: ${new Date().toLocaleString()}`,
+    `Media Files: ${mediaCount}`,
+    ``,
+    `How to open this project again anytime:`,
+    `1. Open HBL VidEdit.`,
+    `2. Click "Open Project Folder" on the Projects Home screen.`,
+    `3. Select this folder ("${folderName}").`,
+    ``,
+    `Keep "project.hblproj.json" and the "media/" folder together inside this folder.`,
+  ].join('\r\n');
+  await writeTextToDirectoryFile(projectDirHandle, 'README.txt', readme);
+
+  return {
+    projectDirHandle,
+    projectFileHandle,
+    folderName,
+    fileName: PROJECT_FOLDER_MANIFEST_FILE,
+    mediaCount,
+    totalBytes,
+  };
+}
+
+export async function importProjectFolderFilesToDb(
+  fileList: FileList | File[]
+): Promise<StoredProjectRecord> {
+  const files = Array.from(fileList);
+  if (files.length === 0) {
+    throw new Error('Selected folder is empty.');
+  }
+
+  const getRelPath = (f: File): string => {
+    const ext = f as File & { webkitRelativePath?: string };
+    return (ext.webkitRelativePath || f.name || '').replace(/\\/g, '/');
+  };
+
+  // Pick the project manifest file
+  const manifestCandidates = files.filter((f) => {
+    const lower = f.name.toLowerCase();
+    return (
+      lower === PROJECT_FOLDER_MANIFEST_FILE ||
+      lower.endsWith('.hblproj.json') ||
+      lower.endsWith('.framecut.json') ||
+      lower === 'project.json' ||
+      lower.endsWith('.json')
+    );
+  });
+  manifestCandidates.sort((a, b) => {
+    const score = (name: string) => {
+      const l = name.toLowerCase();
+      if (l === PROJECT_FOLDER_MANIFEST_FILE) return 0;
+      if (l.endsWith('.hblproj.json')) return 1;
+      if (l.endsWith('.framecut.json')) return 2;
+      if (l === 'project.json') return 3;
+      return 4;
+    };
+    return score(a.name) - score(b.name);
+  });
+
+  const manifestFile = manifestCandidates[0];
+  if (!manifestFile) {
+    throw new Error(
+      'No HBL VidEdit project file (project.hblproj.json) was found inside this folder.'
+    );
+  }
+
+  const text = await manifestFile.text();
+  type FolderManifestShape = Partial<PersistedProjectState> & {
+    folderName?: string;
+    thumbnailDataUrl?: string;
+    assets?: Array<MediaAsset & { folderMediaPath?: string }>;
+    clips?: TimelineClip[];
+    project?: Partial<PersistedProjectState> & {
+      assets?: Array<MediaAsset & { folderMediaPath?: string }>;
+      clips?: TimelineClip[];
+    };
+  };
+  const safeParsed = safeParseJsonText<FolderManifestShape>(text, {
+    fallbackMessage: 'Invalid project.hblproj.json file inside folder.',
+  });
+  if (!safeParsed.ok) {
+    throw new Error(safeParsed.error);
+  }
+  const root = safeParsed.data;
+  const parsed =
+    root &&
+    typeof root === 'object' &&
+    !Array.isArray(root.clips) &&
+    root.project &&
+    typeof root.project === 'object'
+      ? root.project
+      : root;
+  if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.clips)) {
+    throw new Error('Selected project folder does not contain a valid timeline.');
+  }
+
+  // Build quick lookup map of all media files inside the folder
+  const bySubPath = new Map<string, File>();
+  const byBaseName = new Map<string, File>();
+  let detectedRootFolder = '';
+  for (const f of files) {
+    const rel = getRelPath(f);
+    const parts = rel.split('/').filter(Boolean);
+    if (!detectedRootFolder && parts.length > 1) {
+      detectedRootFolder = parts[0];
+    }
+    const withoutRoot = parts.length > 1 ? parts.slice(1).join('/') : rel;
+    bySubPath.set(withoutRoot.toLowerCase(), f);
+    byBaseName.set(f.name.toLowerCase(), f);
+  }
+
+  const rawAssets = Array.isArray(parsed.assets) ? parsed.assets : [];
+  const assetIdMap = new Map<string, string>();
+  const importedAssets: MediaAsset[] = [];
+
+  for (const asset of rawAssets) {
+    if (asset.type === 'motion' || asset.id === 'sample_ambient_audio') {
+      assetIdMap.set(asset.id, asset.id);
+      importedAssets.push({ ...asset });
+      continue;
+    }
+
+    const newAssetId = uid(asset.type === 'audio' ? 'aud' : asset.type === 'video' ? 'vid' : 'img');
+    assetIdMap.set(asset.id, newAssetId);
+
+    const refPath = (asset.folderMediaPath || (typeof asset.url === 'string' && asset.url.startsWith('media/') ? asset.url : '')).replace(/\\/g, '/').toLowerCase();
+    const matchedFile =
+      (refPath ? bySubPath.get(refPath) : undefined) ||
+      (refPath ? byBaseName.get(refPath.split('/').pop() || '') : undefined) ||
+      byBaseName.get((asset.name || '').toLowerCase());
+
+    if (matchedFile) {
+      await saveMediaBlobToDb(newAssetId, matchedFile, asset.name || matchedFile.name);
+      importedAssets.push({
+        ...asset,
+        id: newAssetId,
+        url: `blob:stored-${newAssetId}`,
+        thumbnailUrl: asset.type === 'image' ? undefined : asset.thumbnailUrl,
+      });
+      continue;
+    }
+
+    if (typeof asset.url === 'string' && asset.url.startsWith('data:')) {
+      const blob = await dataUrlToBlob(asset.url);
+      if (blob) {
+        await saveMediaBlobToDb(newAssetId, blob, asset.name);
+        importedAssets.push({
+          ...asset,
+          id: newAssetId,
+          url: `blob:stored-${newAssetId}`,
+          thumbnailUrl: asset.type === 'image' ? undefined : asset.thumbnailUrl,
+        });
+        continue;
+      }
+    }
+
+    importedAssets.push({
+      ...asset,
+      id: newAssetId,
+    });
+  }
+
+  const importedClips: TimelineClip[] = (parsed.clips ?? []).map((clip) => ({
+    ...clip,
+    id: uid('clip'),
+    assetId: assetIdMap.get(clip.assetId) ?? clip.assetId,
+    textConfig: clip.textConfig ? { ...clip.textConfig } : undefined,
+    keyframes: clip.keyframes ? clip.keyframes.map((k) => ({ ...k })) : undefined,
+  }));
+
+  const restoredTrackSettings: TrackSettingsMap = { ...DEFAULT_TRACK_SETTINGS };
+  if (parsed.trackSettings && typeof parsed.trackSettings === 'object') {
+    for (const [trackId, cfg] of Object.entries(parsed.trackSettings)) {
+      if (cfg && typeof cfg === 'object') {
+        restoredTrackSettings[trackId] = {
+          locked: Boolean(cfg.locked),
+          hidden: Boolean(cfg.hidden),
+        };
+      }
+    }
+  }
+
+  const now = Date.now();
+  const folderLabel = detectedRootFolder || root.folderName || getSafeFolderSlug(parsed.projectName || 'Project');
+  const record: StoredProjectRecord = {
+    id: uid('proj'),
+    projectName: (parsed.projectName || folderLabel || 'Imported Project').trim(),
+    aspectRatio:
+      parsed.aspectRatio === '9:16' ||
+      parsed.aspectRatio === '1:1' ||
+      parsed.aspectRatio === '4:5'
+        ? parsed.aspectRatio
+        : '16:9',
+    fps: parsed.fps === 24 || parsed.fps === 60 ? parsed.fps : 30,
+    currentTime: Number.isFinite(parsed.currentTime) ? Number(parsed.currentTime) : 0,
+    timelineZoom: typeof parsed.timelineZoom === 'number' ? parsed.timelineZoom : 68,
+    snapEnabled: typeof parsed.snapEnabled === 'boolean' ? parsed.snapEnabled : true,
+    assets: importedAssets,
+    clips: importedClips,
+    trackSettings: restoredTrackSettings,
+    extraTrackIds: Array.isArray(parsed.extraTrackIds) ? parsed.extraTrackIds : undefined,
+    trackOrder: Array.isArray(parsed.trackOrder) ? parsed.trackOrder : undefined,
+    thumbnailDataUrl: root.thumbnailDataUrl,
+    createdAt: now,
+    updatedAt: now,
+    hasSavedOnce: true,
+    savedFileName: manifestFile.name,
+    savedFolderPath: folderLabel,
+  };
+
+  await saveProjectRecordToDb(record, { immediateServerBackup: true });
+  await setCurrentProjectIdInDb(record.id);
+  return record;
+}

@@ -61,6 +61,7 @@ import {
   MediaAsset,
   moveTrackInOrder,
   resolveCompatiblePreferredTrack,
+  SourcePreviewItem,
   StickerPresetInfo,
   TextConfig,
   TimelineClip,
@@ -83,6 +84,7 @@ import {
   shouldUnlockIdleVideo,
 } from './utils/playbackSync';
 import { downloadGoogleFontVariants } from './utils/autoFonts';
+import { downloadStockItemAsFile } from './utils/stockMedia';
 import {
   decodeBase64AudioToPcm16k,
   detectOfflineSpeechSegments,
@@ -158,6 +160,7 @@ import {
   getLastLinkedFolderPathFromLocalStorage,
   getProjectFolderLinkFromLocalStorage,
   importProjectFileJsonToDb,
+  importProjectFolderFilesToDb,
   linkProjectFolderInLocalStorage,
   listBackupFolderProjects,
   listProjectsFromDb,
@@ -165,6 +168,7 @@ import {
   normalizeFolderPath,
   openProjectRecordFromDb,
   PersistedProjectState,
+  ProjectFolderSaveProgress,
   renameProjectInDb,
   restoreProjectFromBackup,
   SaveDirectoryHandleLike,
@@ -172,6 +176,7 @@ import {
   saveFileTargetToDb,
   saveMediaBlobToDb,
   saveMediaBlobsToDb,
+  saveProjectFolderBundle,
   saveProjectRecordToDb,
   serializeProjectFileJson,
   setCurrentProjectIdInDb,
@@ -304,6 +309,15 @@ export default function App() {
   );
   const [downloadedTransitionIds, setDownloadedTransitionIds] = useState<TransitionType[]>([]);
   const [downloadedEffectKeys, setDownloadedEffectKeys] = useState<string[]>([]);
+  const [sourcePreviewItem, setSourcePreviewItem] = useState<SourcePreviewItem | null>(null);
+  const handlePreviewAsset = useCallback((asset: MediaAsset) => {
+    setIsPlaying(false);
+    setSourcePreviewItem({ kind: 'asset', asset });
+  }, []);
+  const handlePreviewItem = useCallback((item: SourcePreviewItem) => {
+    setIsPlaying(false);
+    setSourcePreviewItem(item);
+  }, []);
   const [isFontLibraryOpen, setIsFontLibraryOpen] = useState(false);
   const [isCustomMaskModalOpen, setIsCustomMaskModalOpen] = useState(false);
   const [isCaptionStudioOpen, setIsCaptionStudioOpen] = useState(false);
@@ -775,13 +789,13 @@ export default function App() {
     };
   }, [buildCurrentProjectRecord, syncLinkedFileNow]);
 
-  // Resizable studio panel dimensions
+  // Resizable studio panel dimensions (CapCut-balanced proportions)
   const [panelSizes, setPanelSizes] = useState<{
     mediaWidth: number;
     inspectorWidth: number;
     timelineHeight: number;
   }>(() => {
-    const defaults = { mediaWidth: 256, inspectorWidth: 288, timelineHeight: 216 };
+    const defaults = { mediaWidth: 236, inspectorWidth: 264, timelineHeight: 256 };
     try {
       const saved = localStorage.getItem('framecut_panel_sizes_v1');
       if (!saved) return defaults;
@@ -789,12 +803,13 @@ export default function App() {
       return {
         mediaWidth: clamp(Number(parsed.mediaWidth) || defaults.mediaWidth, 176, 520),
         inspectorWidth: clamp(Number(parsed.inspectorWidth) || defaults.inspectorWidth, 196, 520),
-        timelineHeight: clamp(Number(parsed.timelineHeight) || defaults.timelineHeight, 150, 520),
+        timelineHeight: clamp(Number(parsed.timelineHeight) || defaults.timelineHeight, 140, 620),
       };
     } catch {
       return defaults;
     }
   });
+  const prevTimelineHeightRef = useRef<number>(256);
   const [activeResizer, setActiveResizer] = useState<'media' | 'inspector' | 'timeline' | null>(null);
 
   useEffect(() => {
@@ -812,10 +827,10 @@ export default function App() {
       const vh = window.innerHeight;
       if (vw < 1024) return;
       const minPreviewW = Math.min(360, Math.max(240, Math.floor(vw * 0.36)));
-      const minPreviewH = Math.min(240, Math.max(170, Math.floor(vh * 0.34)));
-      const minMedia = vw < 1160 ? 200 : 210;
-      const minInspector = vw < 1160 ? 220 : 230;
-      const minTimeline = vh < 680 ? 150 : 176;
+      const minPreviewH = Math.min(220, Math.max(150, Math.floor(vh * 0.28)));
+      const minMedia = vw < 1160 ? 192 : 200;
+      const minInspector = vw < 1160 ? 210 : 220;
+      const minTimeline = vh < 680 ? 140 : 168;
 
       setPanelSizes((prev) => {
         const totalAvailSide = Math.max(minMedia + minInspector, vw - minPreviewW);
@@ -826,7 +841,7 @@ export default function App() {
           mediaWidth = Math.max(176, Math.floor(mediaWidth * ratio));
           inspectorWidth = Math.max(196, Math.floor(inspectorWidth * ratio));
         }
-        const maxTimeline = Math.max(minTimeline, vh - minPreviewH - 64);
+        const maxTimeline = Math.max(minTimeline, vh - minPreviewH - 56);
         const timelineHeight = clamp(prev.timelineHeight, minTimeline, maxTimeline);
         if (
           mediaWidth === prev.mediaWidth &&
@@ -863,7 +878,7 @@ export default function App() {
         const vw = window.innerWidth;
         const vh = window.innerHeight;
         const minPreviewW = Math.min(340, Math.max(240, Math.floor(vw * 0.34)));
-        const minPreviewH = Math.min(220, Math.max(170, Math.floor(vh * 0.34)));
+        const minPreviewH = Math.min(220, Math.max(150, Math.floor(vh * 0.28)));
         if (which === 'media') {
           const dx = moveEv.clientX - startX;
           const maxW = Math.max(176, vw - initial.inspectorWidth - minPreviewW);
@@ -880,10 +895,10 @@ export default function App() {
           }));
         } else {
           const dy = startY - moveEv.clientY;
-          const maxH = Math.max(150, vh - minPreviewH - 64);
+          const maxH = Math.max(140, vh - minPreviewH - 56);
           setPanelSizes((p) => ({
             ...p,
-            timelineHeight: Math.round(clamp(initial.timelineHeight + dy, 150, Math.min(560, maxH))),
+            timelineHeight: Math.round(clamp(initial.timelineHeight + dy, 140, Math.min(620, maxH))),
           }));
         }
       };
@@ -2321,6 +2336,48 @@ export default function App() {
     );
   }, [downloadedEffectKeys]);
 
+  const handleDownloadAllPacks = useCallback(async () => {
+    const installedFx = new Set(downloadedEffectKeys);
+    const installedTrans = new Set(downloadedTransitionIds);
+    const allEffectItems = [
+      ...VISUAL_EFFECT_PRESETS.filter(
+        (e) => e.id !== 'none' && !e.builtIn && !installedFx.has(makeFxStorageKey(e.id))
+      ).map((e) => ({ key: makeFxStorageKey(e.id), label: e.label })),
+      ...FRAME_PRESETS.filter(
+        (f) => f.id !== 'none' && !f.builtIn && !installedFx.has(makeFrameStorageKey(f.id))
+      ).map((f) => ({ key: makeFrameStorageKey(f.id), label: f.label })),
+      ...MASK_PRESETS.filter(
+        (m) => m.id !== 'none' && !m.builtIn && !installedFx.has(makeMaskStorageKey(m.id))
+      ).map((m) => ({ key: makeMaskStorageKey(m.id), label: m.label })),
+      ...ANIMATION_PRESETS.filter(
+        (a) => a.id !== 'none' && !a.builtIn && !installedFx.has(makeAnimationStorageKey(a.id))
+      ).map((a) => ({ key: makeAnimationStorageKey(a.id), label: a.label })),
+      ...CAPTION_STYLE_PRESETS.filter(
+        (c) => !c.builtIn && !installedFx.has(makeCaptionPresetStorageKey(c.id))
+      ).map((c) => ({ key: makeCaptionPresetStorageKey(c.id), label: c.label })),
+      ...TITLE_AND_LOWER_THIRD_TEMPLATES.filter(
+        (t) => !t.builtIn && !installedFx.has(makeTitleStorageKey(t.id))
+      ).map((t) => ({ key: makeTitleStorageKey(t.id), label: t.name })),
+    ];
+    const pendingTrans = TRANSITIONS_CATALOG.filter(
+      (t) => !t.builtIn && !installedTrans.has(t.id)
+    );
+    await Promise.all([
+      allEffectItems.length > 0 ? saveManyEffectKeysToDb(allEffectItems) : Promise.resolve(),
+      ...pendingTrans.map((t) => saveTransitionToDb(t)),
+    ]);
+    if (allEffectItems.length > 0) {
+      setDownloadedEffectKeys((prev) =>
+        Array.from(new Set([...prev, ...allEffectItems.map((p) => p.key)]))
+      );
+    }
+    if (pendingTrans.length > 0) {
+      setDownloadedTransitionIds((prev) =>
+        Array.from(new Set([...prev, ...pendingTrans.map((t) => t.id)]))
+      );
+    }
+  }, [downloadedEffectKeys, downloadedTransitionIds]);
+
   const handleApplyVisualEffect = useCallback(
     (presetId: VisualEffectPreset) => {
       if (selectedClipIds.length === 0) return;
@@ -2733,6 +2790,162 @@ export default function App() {
     );
   }, []);
 
+  const handleAddFxAsLayer = useCallback(
+    (presetId: VisualEffectPreset, explicitTime?: number, preferredTrackId?: TrackId) => {
+      if (presetId === 'none') return;
+      const preset = VISUAL_EFFECT_PRESETS.find((e) => e.id === presetId);
+      const selClip =
+        explicitTime === undefined && selectedClipIds.length > 0
+          ? clipsRef.current.find((c) => c.id === selectedClipIds[0] && !isAudioTrack(c.track))
+          : undefined;
+      const startAt =
+        explicitTime !== undefined
+          ? explicitTime
+          : selClip
+          ? selClip.startTime
+          : Number(currentTime.toFixed(2));
+      const clipDur = selClip ? Math.max(0.5, selClip.duration) : 4.0;
+      const prefKind = preferredTrackId ? getTrackKind(preferredTrackId) : 'V';
+      const trackKind = prefKind === 'T' ? 'T' : 'V';
+      const prefTrack =
+        preferredTrackId && preferredTrackId !== 'V1'
+          ? preferredTrackId
+          : trackKind === 'V'
+          ? 'V2'
+          : undefined;
+      const targetTrack = findOrExpandTrackForSpan(
+        clipsRef.current,
+        trackKind,
+        startAt,
+        clipDur,
+        trackSettingsRef.current,
+        prefTrack,
+        extraTrackIdsRef.current
+      );
+      ensureTrackRegistered(targetTrack);
+      const label = preset ? `FX · ${preset.label}` : `FX · ${presetId}`;
+      const newClip: TimelineClip = {
+        id: uid('fx'),
+        assetId: '__overlay_layer__',
+        track: targetTrack,
+        name: label,
+        startTime: startAt,
+        duration: clipDur,
+        sourceOffset: 0,
+        speed: 1,
+        volume: 0,
+        muted: true,
+        opacity: 100,
+        scale: 100,
+        x: 0,
+        y: 0,
+        fadeIn: 0,
+        fadeOut: 0,
+        kenBurns: 'none',
+        filterPreset: 'neutral',
+        brightness: 100,
+        contrast: 100,
+        saturation: 100,
+        warmth: 0,
+        blur: 0,
+        vignette: 0,
+        fxPreset: presetId,
+        fxIntensity: 75,
+        overlayLayerConfig: {
+          kind: 'fx',
+          label: preset?.label ?? presetId,
+          accent: preset?.accent ?? '#22D3EE',
+        },
+      };
+      commitClips((prev) => [...prev, newClip]);
+      setSelectedClipIds([newClip.id]);
+    },
+    [selectedClipIds, currentTime, commitClips, ensureTrackRegistered]
+  );
+
+  const handleAddAnimationAsLayer = useCallback(
+    (
+      animationId: ClipAnimationPreset,
+      category?: AnimationCategory,
+      explicitTime?: number,
+      preferredTrackId?: TrackId
+    ) => {
+      if (animationId === 'none') return;
+      const preset = ANIMATION_PRESETS.find((a) => a.id === animationId);
+      const resolvedCategory = category ?? preset?.category ?? 'In';
+      const animDur = preset?.defaultDuration ?? 0.6;
+      const selClip =
+        explicitTime === undefined && selectedClipIds.length > 0
+          ? clipsRef.current.find((c) => c.id === selectedClipIds[0] && !isAudioTrack(c.track))
+          : undefined;
+      const startAt =
+        explicitTime !== undefined
+          ? explicitTime
+          : selClip
+          ? selClip.startTime
+          : Number(currentTime.toFixed(2));
+      const clipDur = selClip ? Math.max(0.5, selClip.duration) : 3.0;
+      const prefKind = preferredTrackId ? getTrackKind(preferredTrackId) : 'V';
+      const trackKind = prefKind === 'T' ? 'T' : 'V';
+      const prefTrack =
+        preferredTrackId && preferredTrackId !== 'V1'
+          ? preferredTrackId
+          : trackKind === 'V'
+          ? 'V2'
+          : undefined;
+      const targetTrack = findOrExpandTrackForSpan(
+        clipsRef.current,
+        trackKind,
+        startAt,
+        clipDur,
+        trackSettingsRef.current,
+        prefTrack,
+        extraTrackIdsRef.current
+      );
+      ensureTrackRegistered(targetTrack);
+      const newClip: TimelineClip = {
+        id: uid('anim'),
+        assetId: '__overlay_layer__',
+        track: targetTrack,
+        name: `Anim · ${preset?.label ?? animationId}`,
+        startTime: startAt,
+        duration: clipDur,
+        sourceOffset: 0,
+        speed: 1,
+        volume: 0,
+        muted: true,
+        opacity: 100,
+        scale: 100,
+        x: 0,
+        y: 0,
+        fadeIn: 0,
+        fadeOut: 0,
+        kenBurns: 'none',
+        filterPreset: 'neutral',
+        brightness: 100,
+        contrast: 100,
+        saturation: 100,
+        warmth: 0,
+        blur: 0,
+        vignette: 0,
+        animationIn: resolvedCategory === 'In' ? animationId : 'none',
+        animationInDuration: animDur,
+        animationOut: resolvedCategory === 'Out' ? animationId : 'none',
+        animationOutDuration: animDur,
+        animationCombo: resolvedCategory === 'Combo' ? animationId : 'none',
+        animationIntensity: 75,
+        overlayLayerConfig: {
+          kind: 'animation',
+          label: preset?.label ?? animationId,
+          accent: '#E879F9',
+        },
+      };
+      commitClips((prev) => [...prev, newClip]);
+      setSelectedClipIds([newClip.id]);
+    },
+    [selectedClipIds, currentTime, commitClips, ensureTrackRegistered]
+  );
+
   const handleAddTrack = useCallback(
     (kind: TrackKind) => {
       let maxIdx = 1;
@@ -3069,11 +3282,21 @@ export default function App() {
   );
 
   const handleAddTitleTemplate = useCallback(
-    (name: string, config: TextConfig, x = 0, y = 0, duration = 3.0, preferredTrackId?: TrackId) => {
-      const startAt = Number(currentTime.toFixed(2));
+    (
+      name: string,
+      config: TextConfig,
+      x = 0,
+      y = 0,
+      duration = 3.0,
+      preferredTrackId?: TrackId,
+      explicitTime?: number
+    ) => {
+      const startAt = Number(
+        (explicitTime !== undefined ? Math.max(0, explicitTime) : currentTime).toFixed(2)
+      );
       const pref = resolveCompatiblePreferredTrack('T', preferredTrackId);
       const targetTrack = findOrExpandTrackForSpan(
-        clips,
+        clipsRef.current,
         'T',
         startAt,
         duration,
@@ -6080,6 +6303,64 @@ export default function App() {
     [buildCurrentProjectRecord, triggerSavedFlash]
   );
 
+  const handleSaveProjectFolder = useCallback(
+    async (
+      parentDirHandle: SaveDirectoryHandleLike,
+      folderName: string,
+      includeMedia: boolean,
+      onProgress: (p: ProjectFolderSaveProgress) => void
+    ) => {
+      const record = buildCurrentProjectRecord(true);
+      if (!record) return;
+      const result = await saveProjectFolderBundle(
+        record,
+        parentDirHandle,
+        folderName,
+        includeMedia,
+        onProgress
+      );
+      const now = Date.now();
+      projectDirHandleRef.current = result.projectDirHandle;
+      projectFileHandleRef.current = result.projectFileHandle;
+      hasSavedOnceRef.current = true;
+      savedFileNameRef.current = result.fileName;
+      savedFolderPathRef.current = result.folderName;
+      lastAutoSavedAtRef.current = now;
+      setHasSavedOnce(true);
+      setSavedFileName(result.fileName);
+      setSavedFolderPath(result.folderName);
+      setLastAutoSavedAt(now);
+      const targetKey = activeProjectIdRef.current || 'active_target';
+      await saveFileTargetToDb(
+        {
+          handle: result.projectFileHandle,
+          dirHandle: result.projectDirHandle,
+          fileName: result.fileName,
+          folderPath: result.folderName,
+          hasSavedOnce: true,
+        },
+        targetKey
+      );
+      await saveProjectRecordToDb(
+        {
+          ...record,
+          hasSavedOnce: true,
+          savedFileName: result.fileName,
+          savedFolderPath: result.folderName,
+          updatedAt: now,
+        },
+        { immediateServerBackup: true }
+      );
+      linkProjectFolderInLocalStorage(record, {
+        folderPath: result.folderName,
+        fileName: result.fileName,
+        hasSystemFolderHandle: true,
+      });
+      triggerSavedFlash();
+    },
+    [buildCurrentProjectRecord, triggerSavedFlash]
+  );
+
   const handleSaveProject = useCallback(async () => {
     if (!hasSavedOnceRef.current && !projectFileHandleRef.current && !savedFolderPathRef.current) {
       await promptSaveFileLocation('save');
@@ -6479,6 +6760,16 @@ export default function App() {
     [handleOpenProject]
   );
 
+  const handleImportProjectFolder = useCallback(
+    async (files: FileList) => {
+      const imported = await importProjectFolderFilesToDb(files);
+      const updatedList = await listProjectsFromDb();
+      setProjects(updatedList);
+      await handleOpenProject(imported.id);
+    },
+    [handleOpenProject]
+  );
+
   const handleRestoreBackupProject = useCallback(
     async (projectId: string) => {
       const restored = await restoreProjectFromBackup(projectId);
@@ -6708,6 +6999,7 @@ export default function App() {
           onDuplicateProject={handleDuplicateProject}
           onRenameProject={handleRenameProject}
           onImportProjectFile={handleImportProjectFile}
+          onImportProjectFolder={handleImportProjectFolder}
           onListBackupProjects={listBackupFolderProjects}
           onRestoreBackupProject={handleRestoreBackupProject}
           onDownloadBackupJson={async (proj) => {
@@ -6718,6 +7010,73 @@ export default function App() {
       </>
     );
   }
+
+  const handleAddSourcePreviewItem = (item: SourcePreviewItem) => {
+    switch (item.kind) {
+      case 'asset':
+        handleAddAssetToTimeline(item.asset);
+        break;
+      case 'stock': {
+        if (item.item.downloadUrl) {
+          void downloadStockItemAsFile({
+            id: item.item.id,
+            type: item.item.type,
+            title: item.item.title,
+            author: item.item.author || '',
+            license: item.item.license || 'Free',
+            isPublicDomainZero: false,
+            source: item.item.source || 'Stock',
+            width: item.item.width || 1280,
+            height: item.item.height || 720,
+            duration: item.item.duration,
+            mimeType: item.item.mimeType || (item.item.type === 'video' ? 'video/mp4' : 'image/jpeg'),
+            suggestedFilename: item.item.suggestedFilename || `${item.item.title}.${item.item.type === 'video' ? 'mp4' : 'jpg'}`,
+            thumbUrl: item.item.thumbUrl || '',
+            previewUrl: item.item.previewUrl || '',
+            downloadUrl: item.item.downloadUrl,
+          })
+            .then((file) => handleImportStockFile(file, true))
+            .catch(() => {});
+        }
+        break;
+      }
+      case 'title':
+        handleAddTitleTemplate(item.name, item.config);
+        break;
+      case 'sticker':
+        handleAddSticker(item.preset);
+        break;
+      case 'fx':
+        if (selectedClips.some((c) => isVisualPayloadClip(c))) {
+          handleApplyVisualEffect(item.fx.id);
+        } else {
+          handleAddFxAsLayer(item.fx.id);
+        }
+        break;
+      case 'frame':
+        handleApplyFramePreset(item.frame.id);
+        break;
+      case 'mask':
+        handleApplyMaskPreset(item.mask.id);
+        break;
+      case 'animation':
+        if (selectedClips.some((c) => !isAudioTrack(c.track))) {
+          handleApplyAnimationPreset(item.animation.id, item.animation.category);
+        } else {
+          handleAddAnimationAsLayer(item.animation.id, item.animation.category);
+        }
+        break;
+      case 'transition':
+        handleQuickAddTransition(item.transition.id, item.transition.defaultDuration);
+        break;
+      case 'sfx':
+        void handleAddSfxToTimeline(item.id);
+        break;
+      case 'music':
+        void handleAddMusicToTimeline(item.id, item.duration);
+        break;
+    }
+  };
 
   return (
     <div className="animate-fc-editor-enter h-[100dvh] w-screen flex flex-col bg-[#0B0D11] text-slate-100 overflow-hidden">
@@ -6837,11 +7196,14 @@ export default function App() {
           onDownloadAllMasks={handleDownloadAllMasks}
           onDownloadAllAnimations={handleDownloadAllAnimations}
           onDownloadAllCaptionPresets={handleDownloadAllCaptionPresets}
+          onDownloadAllPacks={handleDownloadAllPacks}
           onApplyVisualEffect={handleApplyVisualEffect}
+          onAddFxAsLayer={(fxId) => handleAddFxAsLayer(fxId)}
           onApplyFramePreset={handleApplyFramePreset}
           onApplyMaskPreset={handleApplyMaskPreset}
           onApplyCustomMask={handleApplyCustomMask}
           onApplyAnimationPreset={handleApplyAnimationPreset}
+          onAddAnimationAsLayer={(animId, cat) => handleAddAnimationAsLayer(animId, cat)}
           onAddAssetToTimeline={(asset) => handleAddAssetToTimeline(asset)}
           onAddAssetsToTimeline={(batch) => handleAddAssetsSerialToTimeline(batch)}
           onAddTitleTemplate={handleAddTitleTemplate}
@@ -6885,6 +7247,8 @@ export default function App() {
           defaultImageDuration={defaultImageDuration}
           onChangeDefaultImageDuration={handleChangeDefaultImageDuration}
           onDeleteAsset={handleDeleteAsset}
+          onPreviewAsset={handlePreviewAsset}
+          onPreviewItem={handlePreviewItem}
           width={panelSizes.mediaWidth}
         />
         </div>
@@ -6929,6 +7293,10 @@ export default function App() {
           assets={allAssets}
           mediaMap={mediaMapRef.current}
           selectedClipId={primarySelectedClipId}
+          sourcePreviewItem={sourcePreviewItem}
+          onCloseSourcePreview={() => setSourcePreviewItem(null)}
+          onAddSourceAssetToTimeline={(asset) => handleAddAssetToTimeline(asset)}
+          onAddSourcePreviewItem={handleAddSourcePreviewItem}
           onTogglePlay={handleTogglePlay}
           onSeek={handleSeek}
           onToggleMute={handleToggleMute}
@@ -7084,15 +7452,23 @@ export default function App() {
         aria-orientation="horizontal"
         aria-label="Resize timeline panel"
         onPointerDown={(e) => startResize('timeline', e)}
-        onDoubleClick={() => setPanelSizes((p) => ({ ...p, timelineHeight: 216 }))}
+        onDoubleClick={() => setPanelSizes((p) => ({ ...p, timelineHeight: 256 }))}
         title="Drag to resize timeline (double-click to reset)"
-        className="hidden lg:flex h-2 -my-1 z-20 cursor-row-resize shrink-0 items-center justify-center group"
+        className="hidden lg:flex h-2.5 -my-1 z-20 cursor-row-resize shrink-0 items-center justify-center relative group"
       >
         <div
           className={`h-[2px] w-full transition-colors ${
             activeResizer === 'timeline'
               ? 'bg-gradient-to-r from-cyan-400 via-purple-500 to-pink-500'
-              : 'bg-transparent group-hover:bg-gradient-to-r group-hover:from-cyan-400 group-hover:via-purple-500 group-hover:to-pink-500'
+              : 'bg-white/[0.04] group-hover:bg-gradient-to-r group-hover:from-cyan-400 group-hover:via-purple-500 group-hover:to-pink-500'
+          }`}
+        />
+        <span
+          aria-hidden="true"
+          className={`absolute h-[3px] w-10 rounded-full transition-all ${
+            activeResizer === 'timeline'
+              ? 'bg-cyan-300 shadow-[0_0_8px_rgba(34,211,238,0.85)]'
+              : 'bg-white/20 group-hover:bg-cyan-300 group-hover:w-14'
           }`}
         />
       </div>
@@ -7151,6 +7527,20 @@ export default function App() {
         }}
         onDropStickerAtTime={handleDropStickerAtTime}
         onDropSfxAtTime={handleDropSfxAtTime}
+        onDropTitleAtTime={(payload, dropTime, targetTrackId) => {
+          handleAddTitleTemplate(
+            payload.name,
+            payload.config,
+            payload.x ?? 0,
+            payload.y ?? 0,
+            payload.duration ?? 3.0,
+            targetTrackId,
+            dropTime
+          );
+        }}
+        onDropMusicAtTime={(presetId, duration, dropTime, targetTrackId) => {
+          void handleAddMusicToTimeline(presetId, duration, dropTime, targetTrackId);
+        }}
         onDropTransitionOnClip={(clipId, transitionType) => {
           const preset = TRANSITIONS_CATALOG.find((t) => t.id === transitionType);
           handleUpdateClip(clipId, {
@@ -7247,6 +7637,12 @@ export default function App() {
           }
           setSelectedClipIds([clipId]);
         }}
+        onDropFxAsLayer={(fxPreset, dropTime, targetTrackId) => {
+          handleAddFxAsLayer(fxPreset, dropTime, targetTrackId);
+        }}
+        onDropAnimationAsLayer={(animId, dropTime, targetTrackId) => {
+          handleAddAnimationAsLayer(animId, undefined, dropTime, targetTrackId);
+        }}
         onOpenProperties={setPropertiesTarget}
         snapEnabled={snapEnabled}
         onChangeSnapEnabled={setSnapEnabled}
@@ -7275,6 +7671,20 @@ export default function App() {
         prerenderStatus={prerenderStatus}
         onManualRender={handleManualRender}
         height={panelSizes.timelineHeight}
+        isTimelineExpanded={panelSizes.timelineHeight >= 340}
+        onToggleTimelineExpand={() => {
+          const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+          const minPreviewH = Math.min(220, Math.max(150, Math.floor(vh * 0.28)));
+          const expandedH = Math.round(clamp(Math.floor(vh * 0.44), 340, Math.max(340, vh - minPreviewH - 56)));
+          setPanelSizes((p) => {
+            if (p.timelineHeight >= 340) {
+              const restore = prevTimelineHeightRef.current < 340 ? prevTimelineHeightRef.current : 256;
+              return { ...p, timelineHeight: restore };
+            }
+            prevTimelineHeightRef.current = p.timelineHeight;
+            return { ...p, timelineHeight: expandedH };
+          });
+        }}
       />
       </div>
 
@@ -7402,11 +7812,10 @@ export default function App() {
         projectName={projectName}
         defaultFileName={defaultSaveFileName}
         defaultFolderPath={savedFolderPath ?? undefined}
+        mediaCount={assets.filter((a) => a.type !== 'motion' && a.id !== 'sample_ambient_audio').length}
         hasLinkedSystemFolder={Boolean(projectDirHandleRef.current)}
         onClose={() => setIsSaveLocationOpen(false)}
-        onConfirmSaveFile={(fileName, folderPath, pickedHandles) =>
-          void handleConfirmFallbackSaveFile(fileName, folderPath, pickedHandles)
-        }
+        onSaveProjectFolder={handleSaveProjectFolder}
         onDownloadProjectJson={(fileName) => void handleDownloadProjectJson(fileName)}
       />
 

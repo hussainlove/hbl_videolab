@@ -37,6 +37,7 @@ interface HomePageProps {
   onDuplicateProject: (projectId: string) => Promise<void> | void;
   onRenameProject: (projectId: string, newName: string) => Promise<void> | void;
   onImportProjectFile: (file: File) => Promise<void>;
+  onImportProjectFolder?: (files: FileList) => Promise<void>;
   onListBackupProjects?: () => Promise<Array<StoredProjectRecord & { isArchivedFromHome: boolean }>>;
   onRestoreBackupProject?: (projectId: string) => Promise<void>;
   onDownloadBackupJson?: (project: StoredProjectRecord) => Promise<void>;
@@ -151,6 +152,7 @@ export function HomePage({
   onDuplicateProject,
   onRenameProject,
   onImportProjectFile,
+  onImportProjectFolder,
   onListBackupProjects,
   onRestoreBackupProject,
   onDownloadBackupJson,
@@ -181,6 +183,7 @@ export function HomePage({
   const [restoringBackupId, setRestoringBackupId] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const folderInputRef = useRef<HTMLInputElement>(null);
 
   const handleOpenBackupFolderModal = async () => {
     setIsBackupModalOpen(true);
@@ -322,6 +325,23 @@ export function HomePage({
     }
   };
 
+  const handlePickFolder = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files;
+    if (!files || files.length === 0) return;
+    setImportError(null);
+    try {
+      if (onImportProjectFolder) {
+        await onImportProjectFolder(files);
+      }
+    } catch (err) {
+      setImportError(
+        err instanceof Error ? err.message : 'Could not open the selected project folder.'
+      );
+    } finally {
+      e.target.value = '';
+    }
+  };
+
   return (
     <div className="min-h-[100dvh] h-[100dvh] w-screen flex flex-col bg-[#05070C] text-slate-100 overflow-hidden">
       {/* Zone 1 - Zone 2 - Zone 3 Top Bar */}
@@ -399,8 +419,21 @@ export function HomePage({
               <input
                 ref={fileInputRef}
                 type="file"
-                accept=".json,.framecut.json,application/json"
+                accept=".json,.framecut.json,.hblproj.json,application/json"
                 onChange={handlePickFile}
+                className="hidden"
+              />
+              <input
+                ref={(el) => {
+                  folderInputRef.current = el;
+                  if (el) {
+                    el.setAttribute('webkitdirectory', '');
+                    el.setAttribute('directory', '');
+                  }
+                }}
+                type="file"
+                multiple
+                onChange={(e) => void handlePickFolder(e)}
                 className="hidden"
               />
               {onListBackupProjects && (
@@ -412,6 +445,17 @@ export function HomePage({
                 >
                   <ArchiveRestore className="w-3.5 h-3.5 text-emerald-400" />
                   <span>Backup Folder</span>
+                </button>
+              )}
+              {onImportProjectFolder && (
+                <button
+                  type="button"
+                  onClick={() => folderInputRef.current?.click()}
+                  className="glow-btn flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-teal-200 bg-teal-500/12 border border-teal-400/35 hover:border-teal-400/60 rounded-lg whitespace-nowrap shrink-0 min-h-[40px]"
+                  title="Open any saved HBL VidEdit project folder (loads timeline + media automatically)"
+                >
+                  <FolderOpen className="w-3.5 h-3.5 text-teal-300" />
+                  <span>Open Project Folder</span>
                 </button>
               )}
               <button

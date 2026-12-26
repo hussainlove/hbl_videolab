@@ -1,16 +1,24 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeftRight,
   ChevronLeft,
   ChevronRight,
+  Frame,
   Grid3X3,
   Maximize2,
   Minimize2,
   Monitor,
+  Music,
   Pause,
   Play,
+  Plus,
+  Shapes,
   SkipBack,
+  Sparkles,
   Volume2,
   VolumeX,
+  Wand2,
+  X,
 } from 'lucide-react';
 import {
   ASPECT_RATIO_DIMENSIONS,
@@ -21,10 +29,12 @@ import {
   isAudioTrack,
   isVisualPayloadClip,
   MediaAsset,
+  SourcePreviewItem,
   TimelineClip,
   TrackId,
   TrackSettingsMap,
 } from '../types/editor';
+import { synthesizeMusicTrack, synthesizeSfxTrack } from '../utils/audioSynth';
 import {
   LoadedMediaMap,
   measureStickerSelectionBox,
@@ -63,9 +73,284 @@ interface PreviewCanvasProps {
   mediaRevision?: number;
   trackSettings?: TrackSettingsMap;
   trackOrder?: TrackId[];
+  sourcePreviewAsset?: MediaAsset | null;
+  sourcePreviewItem?: SourcePreviewItem | null;
+  onCloseSourcePreview?: () => void;
+  onAddSourceAssetToTimeline?: (asset: MediaAsset) => void;
+  onAddSourcePreviewItem?: (item: SourcePreviewItem) => void;
 }
 
 type CornerHandle = 'nw' | 'ne' | 'sw' | 'se';
+
+function getPreviewTitleAndMeta(item: SourcePreviewItem): {
+  badge: string;
+  title: string;
+  actionLabel: string;
+  accentClass: string;
+} {
+  switch (item.kind) {
+    case 'asset':
+      return {
+        badge: 'Media',
+        title: item.asset.name,
+        actionLabel: 'Add',
+        accentClass: 'bg-sky-500/20 border-sky-400/45 text-sky-200',
+      };
+    case 'stock':
+      return {
+        badge: item.item.type === 'video' ? 'Stock Video' : 'Stock Image',
+        title: item.item.title,
+        actionLabel: 'Use',
+        accentClass: 'bg-cyan-500/20 border-cyan-400/45 text-cyan-200',
+      };
+    case 'title':
+      return {
+        badge: 'Title',
+        title: item.name,
+        actionLabel: 'Add',
+        accentClass: 'bg-indigo-500/20 border-indigo-400/45 text-indigo-200',
+      };
+    case 'sticker':
+      return {
+        badge: 'Sticker',
+        title: item.preset.label,
+        actionLabel: 'Add',
+        accentClass: 'bg-teal-500/20 border-teal-400/45 text-teal-200',
+      };
+    case 'fx':
+      return {
+        badge: 'FX Effect',
+        title: item.fx.label,
+        actionLabel: 'Apply',
+        accentClass: 'bg-cyan-500/20 border-cyan-400/45 text-cyan-200',
+      };
+    case 'frame':
+      return {
+        badge: 'Frame',
+        title: item.frame.label,
+        actionLabel: 'Apply',
+        accentClass: 'bg-amber-500/20 border-amber-400/45 text-amber-200',
+      };
+    case 'mask':
+      return {
+        badge: 'Mask',
+        title: item.mask.label,
+        actionLabel: 'Apply',
+        accentClass: 'bg-purple-500/20 border-purple-400/45 text-purple-200',
+      };
+    case 'animation':
+      return {
+        badge: `Anim · ${item.animation.category}`,
+        title: item.animation.label,
+        actionLabel: 'Apply',
+        accentClass: 'bg-fuchsia-500/20 border-fuchsia-400/45 text-fuchsia-200',
+      };
+    case 'transition':
+      return {
+        badge: 'Transition',
+        title: item.transition.label,
+        actionLabel: 'Add',
+        accentClass: 'bg-sky-500/20 border-sky-400/45 text-sky-200',
+      };
+    case 'sfx':
+      return {
+        badge: 'SFX',
+        title: item.label,
+        actionLabel: 'Add',
+        accentClass: 'bg-emerald-500/20 border-emerald-400/45 text-emerald-200',
+      };
+    case 'music':
+      return {
+        badge: 'Music',
+        title: item.label,
+        actionLabel: 'Add',
+        accentClass: 'bg-violet-500/20 border-violet-400/45 text-violet-200',
+      };
+  }
+}
+
+function getMaskPreviewClipPath(maskId: string): string {
+  const id = maskId.toLowerCase();
+  if (id.includes('circle') || id.includes('iris')) return 'circle(38% at 50% 50%)';
+  if (id.includes('ellipse') || id.includes('oval')) return 'ellipse(42% 30% at 50% 50%)';
+  if (id.includes('diamond')) return 'polygon(50% 10%, 84% 50%, 50% 90%, 16% 50%)';
+  if (id.includes('triangle')) return 'polygon(50% 12%, 86% 86%, 14% 86%)';
+  if (id.includes('star'))
+    return 'polygon(50% 8%, 61% 36%, 91% 36%, 67% 55%, 76% 84%, 50% 66%, 24% 84%, 33% 55%, 9% 36%, 39% 36%)';
+  if (id.includes('heart'))
+    return 'polygon(50% 86%, 14% 48%, 14% 26%, 32% 14%, 50% 30%, 68% 14%, 86% 26%, 86% 48%)';
+  if (id.includes('split') || id.includes('half')) return 'inset(0 50% 0 0)';
+  if (id.includes('cinema') || id.includes('filmstrip') || id.includes('letterbox'))
+    return 'inset(18% 0 18% 0)';
+  if (id.includes('mirror') || id.includes('strip')) return 'inset(12% 18% 12% 18%)';
+  if (id.includes('hex'))
+    return 'polygon(25% 12%, 75% 12%, 94% 50%, 75% 88%, 25% 88%, 6% 50%)';
+  return 'inset(10% 12% 10% 12% round 22px)';
+}
+
+function getFxPreviewFilter(fxId: string, accent: string): { filter: string; overlayStyle?: React.CSSProperties } {
+  const id = fxId.toLowerCase();
+  if (id.includes('blur') || id.includes('bokeh') || id.includes('frosted')) {
+    return {
+      filter: 'blur(4px) saturate(1.18)',
+      overlayStyle: { background: `radial-gradient(circle at 50% 50%, transparent 25%, ${accent}33 100%)` },
+    };
+  }
+  if (id.includes('mosaic') || id.includes('pixel') || id.includes('halftone') || id.includes('led')) {
+    return {
+      filter: 'contrast(1.25) saturate(1.3)',
+      overlayStyle: {
+        backgroundImage:
+          'linear-gradient(rgba(255,255,255,0.12) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.12) 1px, transparent 1px)',
+        backgroundSize: '14px 14px',
+      },
+    };
+  }
+  if (id.includes('noir') || id.includes('bw') || id.includes('sketch')) {
+    return { filter: 'grayscale(1) contrast(1.45)' };
+  }
+  if (id.includes('sepia') || id.includes('vintage') || id.includes('grain')) {
+    return { filter: 'sepia(0.68) contrast(1.12) brightness(0.98)' };
+  }
+  if (id.includes('matrix') || id.includes('night-vision')) {
+    return {
+      filter: 'hue-rotate(85deg) saturate(2.1) contrast(1.2)',
+      overlayStyle: {
+        backgroundImage: 'repeating-linear-gradient(0deg, rgba(16,185,129,0.12) 0px, transparent 2px, transparent 4px)',
+      },
+    };
+  }
+  if (id.includes('thermal')) {
+    return { filter: 'hue-rotate(190deg) saturate(3.2) contrast(1.4)' };
+  }
+  if (id.includes('scan') || id.includes('vhs') || id.includes('tv-static') || id.includes('noise')) {
+    return {
+      filter: 'contrast(1.18) saturate(1.25)',
+      overlayStyle: {
+        backgroundImage: 'repeating-linear-gradient(0deg, rgba(255,255,255,0.12) 0px, rgba(0,0,0,0.22) 2px, transparent 4px)',
+      },
+    };
+  }
+  if (id.includes('black-fade')) {
+    return {
+      filter: 'brightness(0.75) contrast(1.15)',
+      overlayStyle: { background: 'radial-gradient(circle, transparent 35%, rgba(0,0,0,0.88) 100%)' },
+    };
+  }
+  if (id.includes('electro') || id.includes('border') || id.includes('outline')) {
+    return {
+      filter: 'saturate(1.25)',
+      overlayStyle: { boxShadow: `inset 0 0 0 6px ${accent}, inset 0 0 28px ${accent}` },
+    };
+  }
+  if (id.includes('teal-orange')) {
+    return { filter: 'contrast(1.22) saturate(1.45) hue-rotate(-12deg)' };
+  }
+  return {
+    filter: 'saturate(1.35) contrast(1.12) brightness(1.06)',
+    overlayStyle: { background: `radial-gradient(circle at 30% 30%, ${accent}44, transparent 60%)` },
+  };
+}
+
+function getAnimPreviewStyle(animId: string, category: string): React.CSSProperties {
+  const id = animId.toLowerCase();
+  if (id.includes('spin') || id.includes('swirl') || id.includes('orbit')) {
+    return { animation: 'hbl-preview-spin 2.8s linear infinite' };
+  }
+  if (id.includes('wiggle') || id.includes('pendulum') || id.includes('tada')) {
+    return { animation: 'hbl-preview-wiggle 0.9s ease-in-out infinite' };
+  }
+  if (id.includes('shake') || id.includes('glitch')) {
+    return { animation: 'hbl-preview-wiggle 0.18s linear infinite' };
+  }
+  if (id.includes('slide-up') || id.includes('drop') || id.includes('slide-down')) {
+    return { animation: 'hbl-preview-slide-up 1.9s ease-in-out infinite' };
+  }
+  if (id.includes('slide-left') || id.includes('slide-right') || id.includes('pan-horizontal')) {
+    return { animation: 'hbl-preview-slide-left 2s ease-in-out infinite' };
+  }
+  if (id.includes('zoom') || id.includes('elastic') || id.includes('rubber') || id.includes('pop')) {
+    return { animation: 'hbl-preview-zoom 1.8s ease-in-out infinite' };
+  }
+  if (id.includes('pulse') || id.includes('heartbeat') || id.includes('flash') || id.includes('blink')) {
+    return { animation: 'hbl-preview-pulse 1.1s ease-in-out infinite' };
+  }
+  if (category === 'Out') {
+    return { animation: 'hbl-preview-trans-fade 2s ease-in-out infinite reverse' };
+  }
+  return { animation: 'hbl-preview-float 2.2s ease-in-out infinite' };
+}
+
+function SynthesizedAudioPreview({
+  item,
+  isMuted,
+}: {
+  item: Extract<SourcePreviewItem, { kind: 'sfx' | 'music' }>;
+  isMuted: boolean;
+}) {
+  const audioData = useMemo(() => {
+    try {
+      return item.kind === 'sfx'
+        ? synthesizeSfxTrack(item.id)
+        : synthesizeMusicTrack(item.id, Math.min(30, Math.max(12, item.duration ?? 25)));
+    } catch {
+      return null;
+    }
+  }, [item.kind, item.id, item.duration]);
+
+  const accent = item.kind === 'music' ? item.accent || '#8B5CF6' : '#10B981';
+
+  return (
+    <div className="w-full h-full flex flex-col items-center justify-center gap-4 px-6 bg-gradient-to-b from-[#0C1220] to-[#05070C]">
+      <div
+        className="w-16 h-16 rounded-2xl border flex items-center justify-center"
+        style={{
+          background: `${accent}22`,
+          borderColor: `${accent}70`,
+          boxShadow: `0 0 30px ${accent}40`,
+        }}
+      >
+        <Music className="w-8 h-8" style={{ color: accent }} />
+      </div>
+      <div className="flex items-end justify-center gap-1 h-10">
+        {Array.from({ length: 18 }).map((_, idx) => (
+          <span
+            key={idx}
+            className="w-1.5 rounded-full"
+            style={{
+              height: `${24 + ((idx * 17) % 72)}%`,
+              background:
+                item.kind === 'music'
+                  ? 'linear-gradient(to top, #06b6d4, #8b5cf6, #ec4899)'
+                  : 'linear-gradient(to top, #10b981, #22d3ee)',
+              animation: `hbl-preview-wave ${0.55 + (idx % 5) * 0.14}s ease-in-out ${idx * 0.05}s infinite`,
+            }}
+          />
+        ))}
+      </div>
+      <div className="text-center max-w-sm">
+        <div className="text-sm font-semibold text-slate-100 truncate">{item.label}</div>
+        <div className="text-[11px] font-mono text-slate-400 mt-0.5">
+          {item.category || (item.kind === 'sfx' ? 'Sound FX' : 'Music')} ·{' '}
+          {(audioData?.duration ?? item.duration ?? 0).toFixed(1)}s
+        </div>
+        {item.description && (
+          <div className="text-[11px] text-slate-500 mt-1 line-clamp-2">{item.description}</div>
+        )}
+      </div>
+      {audioData?.url && (
+        <audio
+          key={`${item.kind}-${item.id}`}
+          src={audioData.url}
+          controls
+          autoPlay
+          muted={isMuted}
+          className="w-full max-w-sm"
+        />
+      )}
+    </div>
+  );
+}
 
 export function PreviewCanvas({
   aspectRatio,
@@ -96,7 +381,14 @@ export function PreviewCanvas({
   mediaRevision = 0,
   trackSettings,
   trackOrder,
+  sourcePreviewAsset = null,
+  sourcePreviewItem = null,
+  onCloseSourcePreview,
+  onAddSourceAssetToTimeline,
+  onAddSourcePreviewItem,
 }: PreviewCanvasProps) {
+  const activeSourcePreview: SourcePreviewItem | null =
+    sourcePreviewItem ?? (sourcePreviewAsset ? { kind: 'asset', asset: sourcePreviewAsset } : null);
   const sectionRef = useRef<HTMLElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -113,6 +405,16 @@ export function PreviewCanvas({
     latestTimeRef.current = currentTime;
   }
   const [stageSize, setStageSize] = useState({ width: 640, height: 360 });
+  useEffect(() => {
+    if (!activeSourcePreview || !onCloseSourcePreview) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onCloseSourcePreview();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [activeSourcePreview, onCloseSourcePreview]);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [showGuides, setShowGuides] = useState(false);
   const [internalPreviewScale, setInternalPreviewScale] = useState<'auto' | 'half'>('auto');
@@ -700,18 +1002,75 @@ export function PreviewCanvas({
       {/* Top Monitor Header Bar — compact single strip, nothing overlaps the video */}
       <div className="h-8 shrink-0 px-2.5 bg-[#0C101A] border-b border-white/[0.08] flex items-center justify-between gap-2 min-w-0">
         <div className="flex items-center gap-1.5 min-w-0">
-          <span className="w-4.5 h-4.5 rounded bg-teal-500/15 border border-teal-400/35 text-teal-300 flex items-center justify-center shrink-0">
+          <span
+            className={`w-4.5 h-4.5 rounded border flex items-center justify-center shrink-0 ${
+              activeSourcePreview
+                ? 'bg-sky-500/20 border-sky-400/45 text-sky-300'
+                : 'bg-teal-500/15 border-teal-400/35 text-teal-300'
+            }`}
+          >
             <Monitor className="w-2.5 h-2.5" aria-hidden="true" />
           </span>
-          <span className="text-[11px] font-semibold text-slate-100 tracking-wide whitespace-nowrap">
-            Program Monitor
-          </span>
-          <span className="hidden @[440px]:inline-flex items-center px-1.5 py-0.5 rounded bg-[#070A11] border border-white/[0.08] text-[9.5px] font-mono text-slate-400 tabular-nums whitespace-nowrap shrink-0">
-            {aspectRatio} · {fps}fps
-          </span>
-          <span className="hidden @[620px]:inline-flex items-center px-1.5 py-0.5 rounded bg-[#070A11] border border-white/[0.06] text-[9.5px] font-mono text-slate-500 tabular-nums whitespace-nowrap shrink-0">
-            {dims.width}×{dims.height}
-          </span>
+          {activeSourcePreview ? (
+            (() => {
+              const meta = getPreviewTitleAndMeta(activeSourcePreview);
+              return (
+                <>
+                  <span
+                    className={`px-1.5 py-0.5 rounded border text-[9.5px] font-semibold tracking-wide whitespace-nowrap shrink-0 ${meta.accentClass}`}
+                  >
+                    {meta.badge}
+                  </span>
+                  <span
+                    className="min-w-0 truncate max-w-[200px] px-1.5 py-0.5 rounded bg-[#070A11] border border-white/[0.12] text-[10px] font-mono text-slate-200"
+                    title={meta.title}
+                  >
+                    {meta.title}
+                  </span>
+                  {(onAddSourcePreviewItem || (activeSourcePreview.kind === 'asset' && onAddSourceAssetToTimeline)) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (activeSourcePreview.kind === 'asset' && onAddSourceAssetToTimeline) {
+                          onAddSourceAssetToTimeline(activeSourcePreview.asset);
+                        } else if (onAddSourcePreviewItem) {
+                          onAddSourcePreviewItem(activeSourcePreview);
+                        }
+                      }}
+                      className="glow-btn-prism h-5.5 px-2 rounded text-[10px] font-semibold text-white flex items-center gap-1 whitespace-nowrap shrink-0"
+                      title={`${meta.actionLabel} to timeline`}
+                    >
+                      <Plus className="w-2.5 h-2.5" />
+                      <span>{meta.actionLabel}</span>
+                    </button>
+                  )}
+                  {onCloseSourcePreview && (
+                    <button
+                      type="button"
+                      onClick={onCloseSourcePreview}
+                      className="glow-btn h-5.5 px-1.5 rounded bg-white/[0.06] hover:bg-white/[0.14] border border-white/[0.12] text-[10px] font-medium text-slate-200 hover:text-white flex items-center gap-1 whitespace-nowrap shrink-0"
+                      title="Back to timeline program preview (Esc)"
+                    >
+                      <X className="w-2.5 h-2.5" />
+                      <span className="hidden @[480px]:inline">Timeline</span>
+                    </button>
+                  )}
+                </>
+              );
+            })()
+          ) : (
+            <>
+              <span className="text-[11px] font-semibold text-slate-100 tracking-wide whitespace-nowrap">
+                Program Monitor
+              </span>
+              <span className="hidden @[440px]:inline-flex items-center px-1.5 py-0.5 rounded bg-[#070A11] border border-white/[0.08] text-[9.5px] font-mono text-slate-400 tabular-nums whitespace-nowrap shrink-0">
+                {aspectRatio} · {fps}fps
+              </span>
+              <span className="hidden @[620px]:inline-flex items-center px-1.5 py-0.5 rounded bg-[#070A11] border border-white/[0.06] text-[9.5px] font-mono text-slate-500 tabular-nums whitespace-nowrap shrink-0">
+                {dims.width}×{dims.height}
+              </span>
+            </>
+          )}
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
@@ -785,7 +1144,7 @@ export function PreviewCanvas({
       {/* Unobstructed Viewport Canvas Stage */}
       <div
         ref={containerRef}
-        className="flex-1 min-h-0 min-w-0 flex items-center justify-center relative overflow-hidden p-2.5 @[420px]:p-3.5 bg-[#05070C] studio-stage-aura"
+        className="flex-1 min-h-0 min-w-0 flex items-center justify-center relative overflow-hidden p-1.5 @[420px]:p-2 bg-[#05070C] studio-stage-aura"
       >
         <div
           className="relative rounded-md overflow-hidden border border-white/[0.12] bg-black shadow-[0_24px_56px_-18px_rgba(0,0,0,0.92)] max-w-full max-h-full"
@@ -880,7 +1239,7 @@ export function PreviewCanvas({
             </div>
           )}
 
-          {clips.length === 0 && (
+          {clips.length === 0 && !activeSourcePreview && (
             <div className="absolute inset-0 flex flex-col items-center justify-center text-center px-6 pointer-events-none bg-[#05070C]/70">
               <div className="w-10 h-10 rounded-xl bg-white/[0.04] border border-white/[0.1] flex items-center justify-center mb-3">
                 <Monitor className="w-5 h-5 text-slate-400" aria-hidden="true" />
@@ -889,8 +1248,327 @@ export function PreviewCanvas({
                 No media on the timeline
               </p>
               <p className="text-xs text-slate-500 mt-1 max-w-xs">
-                Import video, image, or audio from the Media panel or drop a Title overlay to preview
+                Import media or double-click any item, sticker, title, effect, or sound to preview
               </p>
+            </div>
+          )}
+
+          {activeSourcePreview && (
+            <div className="absolute inset-0 z-30 bg-[#05070C] flex flex-col items-center justify-center overflow-hidden">
+              {activeSourcePreview.kind === 'asset' &&
+                (activeSourcePreview.asset.type === 'video' ? (
+                  <video
+                    key={activeSourcePreview.asset.id}
+                    src={activeSourcePreview.asset.url}
+                    controls
+                    autoPlay
+                    playsInline
+                    muted={isAudioMuted}
+                    className="w-full h-full object-contain bg-black"
+                  />
+                ) : activeSourcePreview.asset.type === 'image' ? (
+                  <img
+                    key={activeSourcePreview.asset.id}
+                    src={activeSourcePreview.asset.url || activeSourcePreview.asset.thumbnailUrl}
+                    alt={activeSourcePreview.asset.name}
+                    className="w-full h-full object-contain bg-black"
+                  />
+                ) : activeSourcePreview.asset.type === 'audio' ? (
+                  <div className="w-full h-full flex flex-col items-center justify-center gap-4 px-6 bg-gradient-to-b from-[#0C1220] to-[#05070C]">
+                    <div className="w-16 h-16 rounded-2xl bg-emerald-500/15 border border-emerald-400/35 flex items-center justify-center shadow-[0_0_28px_rgba(16,185,129,0.22)]">
+                      <Music className="w-8 h-8 text-emerald-300" />
+                    </div>
+                    <div className="text-center max-w-sm">
+                      <div className="text-sm font-semibold text-slate-100 truncate">
+                        {activeSourcePreview.asset.name}
+                      </div>
+                      <div className="text-[11px] font-mono text-slate-400 mt-1">
+                        Audio Preview ·{' '}
+                        {activeSourcePreview.asset.duration > 0
+                          ? `${activeSourcePreview.asset.duration.toFixed(1)}s`
+                          : 'Ready'}
+                      </div>
+                    </div>
+                    <audio
+                      key={activeSourcePreview.asset.id}
+                      src={activeSourcePreview.asset.url}
+                      controls
+                      autoPlay
+                      muted={isAudioMuted}
+                      className="w-full max-w-sm"
+                    />
+                  </div>
+                ) : (
+                  <div
+                    className="w-full h-full flex flex-col items-center justify-center gap-3 px-6 text-center"
+                    style={{
+                      background:
+                        activeSourcePreview.asset.motionVariant === 'amber-horizon'
+                          ? 'linear-gradient(135deg, #0F172A, #92400E, #F59E0B)'
+                          : activeSourcePreview.asset.motionVariant === 'kinetic-grid'
+                          ? 'radial-gradient(circle, rgba(59,130,246,0.55), #05070C)'
+                          : 'linear-gradient(135deg, #0B1120, #1D4ED8, #0F172A)',
+                    }}
+                  >
+                    <Sparkles
+                      className="w-9 h-9 text-white/90"
+                      style={{ animation: 'hbl-preview-pulse 2s ease-in-out infinite' }}
+                    />
+                    <div className="text-base font-bold text-white drop-shadow">
+                      {activeSourcePreview.asset.name}
+                    </div>
+                    <div className="text-xs font-mono text-white/75">
+                      Motion Backdrop · {activeSourcePreview.asset.duration.toFixed(1)}s
+                    </div>
+                  </div>
+                ))}
+
+              {activeSourcePreview.kind === 'stock' &&
+                (activeSourcePreview.item.type === 'video' && activeSourcePreview.item.previewUrl ? (
+                  <video
+                    key={activeSourcePreview.item.id}
+                    src={activeSourcePreview.item.previewUrl}
+                    poster={activeSourcePreview.item.thumbUrl}
+                    controls
+                    autoPlay
+                    loop
+                    playsInline
+                    muted={isAudioMuted}
+                    className="w-full h-full object-contain bg-black"
+                  />
+                ) : (
+                  <img
+                    key={activeSourcePreview.item.id}
+                    src={activeSourcePreview.item.previewUrl || activeSourcePreview.item.thumbUrl}
+                    alt={activeSourcePreview.item.title}
+                    className="w-full h-full object-contain bg-black"
+                  />
+                ))}
+
+              {activeSourcePreview.kind === 'title' && (
+                <div className="w-full h-full flex flex-col items-center justify-center px-6 bg-[radial-gradient(circle_at_50%_40%,#172033,#05070C)]">
+                  <div
+                    className="max-w-[85%] px-5 py-3 rounded-lg text-center shadow-2xl border border-white/10"
+                    style={{
+                      backgroundColor: activeSourcePreview.config.hasScrim
+                        ? activeSourcePreview.config.captionBgColor || 'rgba(5,7,12,0.78)'
+                        : 'transparent',
+                      animation: 'hbl-preview-slide-up 2.6s ease-in-out infinite',
+                    }}
+                  >
+                    <div
+                      className="font-bold whitespace-pre-wrap break-words leading-snug"
+                      style={{
+                        color: activeSourcePreview.config.color || '#FFFFFF',
+                        fontFamily: activeSourcePreview.config.fontFamily || 'inherit',
+                        fontSize: 'clamp(16px, 4.2vw, 38px)',
+                        direction: activeSourcePreview.config.textDirection === 'rtl' ? 'rtl' : 'ltr',
+                        textShadow: '0 4px 18px rgba(0,0,0,0.65)',
+                      }}
+                    >
+                      {activeSourcePreview.config.text || activeSourcePreview.name}
+                    </div>
+                  </div>
+                  <div className="mt-4 text-[11px] font-mono text-slate-400">
+                    {activeSourcePreview.category || 'Title Template'} · Double-click Preview
+                  </div>
+                </div>
+              )}
+
+              {activeSourcePreview.kind === 'sticker' && (
+                <div className="w-full h-full flex flex-col items-center justify-center gap-4 px-6 bg-[radial-gradient(circle_at_50%_45%,#151c2e,#05070C)]">
+                  <div
+                    style={{
+                      animation:
+                        activeSourcePreview.preset.kind === 'audio-wave'
+                          ? undefined
+                          : 'hbl-preview-pulse 1.4s ease-in-out infinite',
+                    }}
+                  >
+                    {activeSourcePreview.preset.kind === 'subscribe-btn' ? (
+                      <div
+                        className="px-7 py-3 rounded-full font-extrabold tracking-wider text-base sm:text-xl flex items-center gap-2.5 border-2 shadow-2xl"
+                        style={{
+                          background: activeSourcePreview.preset.primaryColor || '#EF4444',
+                          borderColor: activeSourcePreview.preset.accentColor || '#FFFFFF',
+                          color: activeSourcePreview.preset.textColor || '#FFFFFF',
+                          boxShadow: `0 0 36px ${activeSourcePreview.preset.primaryColor || '#EF4444'}66`,
+                        }}
+                      >
+                        {activeSourcePreview.preset.emoji && (
+                          <span>{activeSourcePreview.preset.emoji}</span>
+                        )}
+                        <span>
+                          {activeSourcePreview.preset.subscribeVariant === 'urdu-bell'
+                            ? 'سبسکرائب'
+                            : activeSourcePreview.preset.label}
+                        </span>
+                      </div>
+                    ) : activeSourcePreview.preset.kind === 'audio-wave' ? (
+                      <div className="flex items-end justify-center gap-1.5 h-20 px-4">
+                        {Array.from({ length: 16 }).map((_, idx) => (
+                          <span
+                            key={idx}
+                            className="w-2 rounded-full"
+                            style={{
+                              height: `${28 + ((idx * 19) % 70)}%`,
+                              background: `linear-gradient(to top, ${activeSourcePreview.preset.primaryColor}, ${activeSourcePreview.preset.accentColor})`,
+                              animation: `hbl-preview-wave ${0.5 + (idx % 4) * 0.16}s ease-in-out ${idx * 0.06}s infinite`,
+                            }}
+                          />
+                        ))}
+                      </div>
+                    ) : (
+                      <div
+                        className="flex flex-col items-center justify-center gap-2 px-6 py-4 rounded-2xl border border-white/10"
+                        style={{
+                          background: activeSourcePreview.preset.showBadgeBg
+                            ? `${activeSourcePreview.preset.primaryColor}28`
+                            : 'transparent',
+                        }}
+                      >
+                        <span className="text-6xl leading-none drop-shadow-2xl">
+                          {activeSourcePreview.preset.emoji || '✨'}
+                        </span>
+                        <span className="text-sm font-bold text-slate-100">
+                          {activeSourcePreview.preset.label}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                  <div className="text-[11px] font-mono text-slate-400 text-center max-w-sm">
+                    {activeSourcePreview.preset.category} · {activeSourcePreview.preset.description}
+                  </div>
+                </div>
+              )}
+
+              {activeSourcePreview.kind === 'fx' &&
+                (() => {
+                  const fxStyle = getFxPreviewFilter(
+                    activeSourcePreview.fx.id,
+                    activeSourcePreview.fx.accent
+                  );
+                  return (
+                    <div className="w-full h-full flex flex-col items-center justify-center gap-3 px-6 bg-[#070A12]">
+                      <div className="relative w-full max-w-md aspect-video rounded-xl overflow-hidden border border-white/15 shadow-2xl">
+                        <div
+                          className="w-full h-full bg-gradient-to-br from-sky-500 via-indigo-700 to-rose-500 flex items-center justify-center"
+                          style={{ filter: fxStyle.filter }}
+                        >
+                          <div className="text-center">
+                            <Sparkles className="w-8 h-8 text-white mx-auto drop-shadow" />
+                            <div className="text-lg font-extrabold tracking-wide text-white mt-1 drop-shadow">
+                              {activeSourcePreview.fx.label}
+                            </div>
+                          </div>
+                        </div>
+                        {fxStyle.overlayStyle && (
+                          <div className="absolute inset-0 pointer-events-none" style={fxStyle.overlayStyle} />
+                        )}
+                      </div>
+                      <div className="text-[11px] font-mono text-slate-400 text-center max-w-md">
+                        {activeSourcePreview.fx.category} FX · {activeSourcePreview.fx.description}
+                      </div>
+                    </div>
+                  );
+                })()}
+
+              {activeSourcePreview.kind === 'frame' && (
+                <div className="w-full h-full flex flex-col items-center justify-center gap-3 px-6 bg-[#070A12]">
+                  <div
+                    className="relative w-full max-w-md aspect-video rounded-lg overflow-hidden bg-gradient-to-br from-slate-800 via-sky-900 to-slate-950 flex items-center justify-center"
+                    style={{
+                      border: `6px solid ${activeSourcePreview.frame.accent}`,
+                      boxShadow: `0 0 28px ${activeSourcePreview.frame.accent}55`,
+                    }}
+                  >
+                    <Frame className="w-9 h-9 text-white/85" />
+                    <span className="ml-2 text-base font-bold text-white">
+                      {activeSourcePreview.frame.label}
+                    </span>
+                  </div>
+                  <div className="text-[11px] font-mono text-slate-400 text-center max-w-md">
+                    Frame Preset · {activeSourcePreview.frame.description}
+                  </div>
+                </div>
+              )}
+
+              {activeSourcePreview.kind === 'mask' && (
+                <div className="w-full h-full flex flex-col items-center justify-center gap-3 px-6 bg-[#070A12]">
+                  <div className="relative w-full max-w-md aspect-video rounded-xl overflow-hidden border border-white/10 bg-[repeating-conic-gradient(#111827_0%_25%,#0b0f19_0%_50%)] bg-[length:20px_20px] flex items-center justify-center">
+                    <div
+                      className="w-full h-full bg-gradient-to-br from-purple-500 via-sky-500 to-emerald-400 flex items-center justify-center"
+                      style={{ clipPath: getMaskPreviewClipPath(activeSourcePreview.mask.id) }}
+                    >
+                      <Shapes className="w-9 h-9 text-white drop-shadow" />
+                    </div>
+                  </div>
+                  <div className="text-[11px] font-mono text-slate-400 text-center max-w-md">
+                    Mask Shape · {activeSourcePreview.mask.label} — {activeSourcePreview.mask.description}
+                  </div>
+                </div>
+              )}
+
+              {activeSourcePreview.kind === 'animation' && (
+                <div className="w-full h-full flex flex-col items-center justify-center gap-4 px-6 bg-[radial-gradient(circle_at_50%_45%,#171b30,#05070C)]">
+                  <div
+                    className="w-48 h-28 rounded-xl border border-white/25 flex flex-col items-center justify-center gap-1.5 shadow-2xl"
+                    style={{
+                      background: `linear-gradient(135deg, ${activeSourcePreview.animation.accent}cc, #0f172a)`,
+                      ...getAnimPreviewStyle(
+                        activeSourcePreview.animation.id,
+                        activeSourcePreview.animation.category
+                      ),
+                    }}
+                  >
+                    <Wand2 className="w-6 h-6 text-white" />
+                    <span className="text-xs font-bold text-white px-2 text-center truncate max-w-full">
+                      {activeSourcePreview.animation.label}
+                    </span>
+                  </div>
+                  <div className="text-[11px] font-mono text-slate-400 text-center max-w-md">
+                    {activeSourcePreview.animation.category} Animation ·{' '}
+                    {activeSourcePreview.animation.description}
+                  </div>
+                </div>
+              )}
+
+              {activeSourcePreview.kind === 'transition' && (
+                <div className="w-full h-full flex flex-col items-center justify-center gap-3 px-6 bg-[#070A12]">
+                  <div className="relative w-full max-w-md aspect-video rounded-xl overflow-hidden border border-white/15 shadow-2xl">
+                    <div className="absolute inset-0 bg-gradient-to-br from-slate-800 to-indigo-950 flex items-center justify-center">
+                      <span className="text-2xl font-black text-white/35 tracking-widest">CLIP A</span>
+                    </div>
+                    <div
+                      className="absolute inset-0 bg-gradient-to-br from-cyan-500 via-blue-600 to-violet-700 flex items-center justify-center"
+                      style={{
+                        animation: activeSourcePreview.transition.id.toLowerCase().includes('fade')
+                          ? 'hbl-preview-trans-fade 2.1s ease-in-out infinite'
+                          : 'hbl-preview-trans-wipe 2.1s ease-in-out infinite',
+                      }}
+                    >
+                      <span className="text-2xl font-black text-white tracking-widest drop-shadow">
+                        CLIP B
+                      </span>
+                    </div>
+                    <div className="absolute bottom-2 inset-x-0 flex justify-center">
+                      <span className="px-2 py-0.5 rounded bg-black/70 border border-white/15 text-[10px] font-mono text-cyan-200 flex items-center gap-1">
+                        <ArrowLeftRight className="w-3 h-3" />
+                        {activeSourcePreview.transition.label} ·{' '}
+                        {activeSourcePreview.transition.defaultDuration.toFixed(1)}s
+                      </span>
+                    </div>
+                  </div>
+                  <div className="text-[11px] font-mono text-slate-400 text-center max-w-md">
+                    {activeSourcePreview.transition.category} Transition ·{' '}
+                    {activeSourcePreview.transition.description}
+                  </div>
+                </div>
+              )}
+
+              {(activeSourcePreview.kind === 'sfx' || activeSourcePreview.kind === 'music') && (
+                <SynthesizedAudioPreview item={activeSourcePreview} isMuted={isAudioMuted} />
+              )}
             </div>
           )}
         </div>
@@ -994,12 +1672,12 @@ export function PreviewCanvas({
           {formatTimecode(sliderTime, fps)}
         </span>
 
-        {/* Inline Seek Slider */}
+        {/* Inline Seek Slider with glowing cyan→violet gradient */}
         <div className="relative flex-1 min-w-[54px] flex items-center h-5 group">
-          <div className="pointer-events-none absolute inset-x-0 h-1 rounded-full bg-[#070A11] border border-white/[0.08] overflow-hidden">
+          <div className="pointer-events-none absolute inset-x-0 h-1.5 rounded-full bg-[#070A11] border border-white/[0.08] overflow-hidden">
             <div
               ref={progressFillRef}
-              className="h-full rounded-full bg-teal-400"
+              className="h-full rounded-full bg-gradient-to-r from-emerald-400 via-cyan-400 to-violet-500 shadow-[0_0_8px_rgba(34,211,238,0.65)]"
               style={{
                 width: `${totalDuration > 0 ? clamp((sliderTime / totalDuration) * 100, 0, 100) : 0}%`,
               }}
@@ -1078,14 +1756,34 @@ export function PreviewCanvas({
             max={100}
             value={isMuted ? 0 : previewVolume}
             onChange={(e) => onChangePreviewVolume?.(Number(e.target.value))}
-            className="w-12 @[520px]:w-16 @[680px]:w-20 studio-slider cursor-pointer"
+            className={`w-12 @[520px]:w-16 @[680px]:w-20 audio-glow-slider cursor-pointer ${
+              isAudioMuted ? 'audio-glow-slider-muted' : ''
+            }`}
+            style={{
+              background: isAudioMuted
+                ? 'linear-gradient(90deg, rgba(244,63,94,0.65) 0%, rgba(15,23,42,0.85) 100%)'
+                : `linear-gradient(90deg, #10b981 0%, #06b6d4 ${Math.max(
+                    10,
+                    previewVolume * 0.45
+                  )}%, #3b82f6 ${Math.max(
+                    20,
+                    previewVolume * 0.78
+                  )}%, #8b5cf6 ${previewVolume}%, rgba(30,41,59,0.92) ${previewVolume}%)`,
+              boxShadow: isAudioMuted
+                ? '0 0 8px rgba(244,63,94,0.35)'
+                : previewVolume > 0
+                ? '0 0 10px rgba(34,211,238,0.45), 0 0 14px rgba(139,92,246,0.28)'
+                : 'none',
+            }}
             aria-label="Preview audio volume"
             title={`Preview audio volume: ${isMuted ? 0 : previewVolume}%`}
           />
 
           <span
             className={`hidden @[580px]:inline font-mono text-[9.5px] font-semibold tabular-nums w-8 text-right shrink-0 ${
-              isAudioMuted ? 'text-rose-400' : 'text-slate-300'
+              isAudioMuted
+                ? 'text-rose-400'
+                : 'bg-gradient-to-r from-emerald-300 via-cyan-300 to-violet-300 bg-clip-text text-transparent'
             }`}
           >
             {isAudioMuted ? 'MUTE' : `${previewVolume}%`}

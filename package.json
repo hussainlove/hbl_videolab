@@ -1,7 +1,9 @@
 {
-  "name": "react-example",
+  "name": "hbl-videdit",
+  "description": "HBL VidEdit — Multi-track Desktop Video Editing Studio",
+  "author": "HBL VidEdit",
   "private": true,
-  "version": "0.0.0",
+  "version": "1.0.0",
   "type": "module",
   "main": "electron/main.cjs",
   "scripts": {

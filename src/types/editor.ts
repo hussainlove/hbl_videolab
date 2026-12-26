@@ -56,8 +56,21 @@ export function isVisualPayloadClip(clip: {
   track: string;
   textConfig?: unknown;
   stickerConfig?: unknown;
+  overlayLayerConfig?: unknown;
 }): boolean {
-  return !isAudioTrack(clip.track) && !clip.textConfig && !clip.stickerConfig;
+  return (
+    !isAudioTrack(clip.track) &&
+    !clip.textConfig &&
+    !clip.stickerConfig &&
+    !clip.overlayLayerConfig
+  );
+}
+
+export function isOverlayLayerClip(clip: {
+  track: string;
+  overlayLayerConfig?: unknown;
+}): boolean {
+  return !isAudioTrack(clip.track) && Boolean(clip.overlayLayerConfig);
 }
 
 export function isTextPayloadClip(clip: {
@@ -463,7 +476,17 @@ export type VisualEffectPreset =
   | 'frame-electro'
   | 'black-fade'
   | 'border'
-  | 'outline';
+  | 'outline'
+  | 'golden-hour'
+  | 'ice-frost'
+  | 'sunset-glow'
+  | 'cyberpunk-duo'
+  | 'rain-drops'
+  | 'snowfall-glow'
+  | 'diamond-sparkle'
+  | 'confetti-party'
+  | 'light-rays'
+  | 'rainbow-prism';
 
 export type VisualEffectCategory = 'Glow' | 'Blur' | 'Mosaic' | 'Cinema' | 'Glitch' | 'Stylize';
 
@@ -985,6 +1008,106 @@ export const VISUAL_EFFECT_PRESETS: VisualEffectInfo[] = [
     defaultGlowIntensity: 0,
     builtIn: true,
   },
+  {
+    id: 'golden-hour',
+    label: 'Golden Hour Warmth',
+    category: 'Cinema',
+    description: 'Warm sunset amber film sunlight glaze & soft golden halo',
+    accent: '#F59E0B',
+    defaultGlowColor: '#FBBF24',
+    defaultGlowIntensity: 34,
+    builtIn: true,
+  },
+  {
+    id: 'ice-frost',
+    label: 'Arctic Ice Frost',
+    category: 'Cinema',
+    description: 'Crisp cool cyan winter grade with crystalline edge sheen',
+    accent: '#38BDF8',
+    defaultGlowColor: '#7DD3FC',
+    defaultGlowIntensity: 28,
+    builtIn: true,
+  },
+  {
+    id: 'sunset-glow',
+    label: 'Sunset Rose Haze',
+    category: 'Glow',
+    description: 'Dreamy magenta-coral horizon bloom across frame highlights',
+    accent: '#FB7185',
+    defaultGlowColor: '#F43F5E',
+    defaultGlowIntensity: 42,
+    builtIn: true,
+  },
+  {
+    id: 'cyberpunk-duo',
+    label: 'Cyberpunk Neon Duo',
+    category: 'Glow',
+    description: 'Electric cyan left / hot magenta right split neon wash',
+    accent: '#E879F9',
+    defaultGlowColor: '#22D3EE',
+    defaultGlowIntensity: 52,
+    builtIn: true,
+  },
+  {
+    id: 'rain-drops',
+    label: 'Animated Rain Drops',
+    category: 'Stylize',
+    description: 'Falling cinematic rain streaks for moody & lo-fi edits',
+    accent: '#60A5FA',
+    defaultGlowColor: '#38BDF8',
+    defaultGlowIntensity: 18,
+    builtIn: true,
+  },
+  {
+    id: 'snowfall-glow',
+    label: 'Winter Snowfall',
+    category: 'Stylize',
+    description: 'Gentle drifting glowing snowflakes across the entire scene',
+    accent: '#E0F2FE',
+    defaultGlowColor: '#FFFFFF',
+    defaultGlowIntensity: 22,
+    builtIn: true,
+  },
+  {
+    id: 'diamond-sparkle',
+    label: 'Diamond Sparkle Glint',
+    category: 'Glow',
+    description: 'Twinkling 4-point star sparkles for glam, reels & weddings',
+    accent: '#FDE047',
+    defaultGlowColor: '#FEF08A',
+    defaultGlowIntensity: 48,
+    builtIn: true,
+  },
+  {
+    id: 'confetti-party',
+    label: 'Party Confetti Burst',
+    category: 'Stylize',
+    description: 'Colorful falling celebration confetti for hype moments',
+    accent: '#F472B6',
+    defaultGlowColor: '#EC4899',
+    defaultGlowIntensity: 24,
+    builtIn: true,
+  },
+  {
+    id: 'light-rays',
+    label: 'Heavenly Light Rays',
+    category: 'Glow',
+    description: 'Volumetric angled sunbeam god-rays sweeping diagonally',
+    accent: '#FCD34D',
+    defaultGlowColor: '#FDE68A',
+    defaultGlowIntensity: 45,
+    builtIn: true,
+  },
+  {
+    id: 'rainbow-prism',
+    label: 'Prism Rainbow Leak',
+    category: 'Glow',
+    description: 'Vibrant animated prism spectrum light leak wash',
+    accent: '#A855F7',
+    defaultGlowColor: '#C084FC',
+    defaultGlowIntensity: 44,
+    builtIn: true,
+  },
 ];
 
 export type FramePreset =
@@ -1476,7 +1599,15 @@ export type ClipAnimationPreset =
   | 'pan-vertical'
   | 'pan-diagonal'
   | 'pan-ken-loop'
-  | 'pan-zoom';
+  | 'pan-zoom'
+  | 'zoom-bounce-in'
+  | 'stomp-slam-in'
+  | 'spiral-pop-in'
+  | 'blur-fade-out'
+  | 'glitch-out'
+  | 'jello-loop'
+  | 'wave-drift-loop'
+  | 'spotlight-pulse';
 
 export interface AnimationPresetInfo {
   id: ClipAnimationPreset;
@@ -1915,6 +2046,78 @@ export const ANIMATION_PRESETS: AnimationPresetInfo[] = [
     defaultDuration: 1.0,
     builtIn: true,
   },
+  {
+    id: 'zoom-bounce-in',
+    label: 'Zoom Bounce Slam',
+    category: 'In',
+    description: 'Fast elastic zoom pop entrance with crisp settle bounce',
+    accent: '#22D3EE',
+    defaultDuration: 0.55,
+    builtIn: true,
+  },
+  {
+    id: 'stomp-slam-in',
+    label: 'Beat Stomp Slam',
+    category: 'In',
+    description: 'High-impact oversized bass drop slam into place',
+    accent: '#F43F5E',
+    defaultDuration: 0.4,
+    builtIn: true,
+  },
+  {
+    id: 'spiral-pop-in',
+    label: 'Spiral Pop Twist',
+    category: 'In',
+    description: 'Energetic half-spin spring pop reveal for stickers & titles',
+    accent: '#C084FC',
+    defaultDuration: 0.6,
+    builtIn: true,
+  },
+  {
+    id: 'blur-fade-out',
+    label: 'Cinema Dissolve Out',
+    category: 'Out',
+    description: 'Smooth slight-zoom fade exit for cinematic cuts',
+    accent: '#94A3B8',
+    defaultDuration: 0.55,
+    builtIn: true,
+  },
+  {
+    id: 'glitch-out',
+    label: 'Cyber Glitch Exit',
+    category: 'Out',
+    description: 'Digital jitter flicker & horizontal tear exit',
+    accent: '#06B6D4',
+    defaultDuration: 0.45,
+    builtIn: true,
+  },
+  {
+    id: 'jello-loop',
+    label: 'Viral Jello Squash',
+    category: 'Combo',
+    description: 'Bouncy cartoon squash-and-stretch jello pulse loop',
+    accent: '#FBBF24',
+    defaultDuration: 0.6,
+    builtIn: true,
+  },
+  {
+    id: 'wave-drift-loop',
+    label: 'Smooth Wave Drift',
+    category: 'Combo',
+    description: 'Silky underwater wave sway & gentle floating tilt',
+    accent: '#34D399',
+    defaultDuration: 0.8,
+    builtIn: true,
+  },
+  {
+    id: 'spotlight-pulse',
+    label: 'Club Beat Glow',
+    category: 'Combo',
+    description: 'Punchy rhythmic brightness & beat scale thump loop',
+    accent: '#E879F9',
+    defaultDuration: 0.5,
+    builtIn: true,
+  },
 ];
 
 export type StickerCategory = 'Subscribe' | 'Social' | 'Reactions' | 'Badges' | 'Arrows' | 'Audio Wave';
@@ -1966,7 +2169,15 @@ export type AudioWaveStyle =
   | 'dj-strip'
   | 'ai-orb'
   | 'mp3-player'
-  | 'mp3-player-borderless';
+  | 'mp3-player-borderless'
+  | 'spectrum-arc'
+  | 'vinyl-spin'
+  | 'cassette-tape'
+  | 'equalizer-3d'
+  | 'heart-ecg'
+  | 'neon-pill-eq'
+  | 'stereo-wings'
+  | 'beat-rings';
 
 export const AUDIO_WAVE_STYLE_OPTIONS: Array<{ id: AudioWaveStyle; label: string }> = [
   { id: 'classic-bars', label: 'Classic Equalizer Bars' },
@@ -1987,6 +2198,14 @@ export const AUDIO_WAVE_STYLE_OPTIONS: Array<{ id: AudioWaveStyle; label: string
   { id: 'ai-orb', label: 'AI Voice Harmonic Ribbon' },
   { id: 'mp3-player', label: 'MP3 Player + Audio Wave' },
   { id: 'mp3-player-borderless', label: 'mp3-2 (Media Player + Wave, No Border)' },
+  { id: 'spectrum-arc', label: 'Rainbow Spectrum Arc' },
+  { id: 'vinyl-spin', label: 'Spinning Vinyl Record + Beat Bars' },
+  { id: 'cassette-tape', label: 'Retro Cassette Tape Deck' },
+  { id: 'equalizer-3d', label: '3D Glowing Capsule Equalizer' },
+  { id: 'heart-ecg', label: 'Heartbeat ECG Pulse Wave' },
+  { id: 'neon-pill-eq', label: 'Floating Neon Pill Soundbar' },
+  { id: 'stereo-wings', label: 'Symmetrical Stereo Wings Wave' },
+  { id: 'beat-rings', label: 'Triple Sonic Beat Rings' },
 ];
 
 export interface StickerConfig {
@@ -3352,6 +3571,443 @@ export const FAMOUS_STICKERS: StickerPresetInfo[] = [
     textColor: '#FFFFFF',
     showBadgeBg: false,
     defaultSize: 200,
+  },
+  // Extra Audio Wave Stickers (New!)
+  {
+    id: 'wave-spectrum-arc',
+    label: 'SPECTRUM ARC',
+    emoji: '🌈',
+    category: 'Audio Wave',
+    kind: 'audio-wave',
+    waveStyle: 'spectrum-arc',
+    description: 'Semi-circular DJ rainbow audio spectrum analyzer arc',
+    primaryColor: '#06B6D4',
+    accentColor: '#EC4899',
+    textColor: '#FFFFFF',
+    showBadgeBg: false,
+    defaultSize: 205,
+  },
+  {
+    id: 'wave-vinyl-spin',
+    label: 'VINYL BEAT',
+    emoji: '💿',
+    category: 'Audio Wave',
+    kind: 'audio-wave',
+    waveStyle: 'vinyl-spin',
+    description: 'Spinning retro vinyl LP disc with glowing radial beat bars',
+    primaryColor: '#F59E0B',
+    accentColor: '#22D3EE',
+    textColor: '#FFFFFF',
+    showBadgeBg: false,
+    defaultSize: 200,
+  },
+  {
+    id: 'wave-cassette-deck',
+    label: 'MIXTAPE 90S',
+    emoji: '📼',
+    category: 'Audio Wave',
+    kind: 'audio-wave',
+    waveStyle: 'cassette-tape',
+    description: 'Classic 90s cassette tape deck with dual spinning reels & live wave',
+    primaryColor: '#F97316',
+    accentColor: '#38BDF8',
+    textColor: '#F8FAFC',
+    showBadgeBg: true,
+    defaultSize: 215,
+  },
+  {
+    id: 'wave-equalizer-3d',
+    label: '3D EQ STUDIO',
+    emoji: '📊',
+    category: 'Audio Wave',
+    kind: 'audio-wave',
+    waveStyle: 'equalizer-3d',
+    description: 'Glowing stacked LED capsule equalizer columns with peak caps',
+    primaryColor: '#10B981',
+    accentColor: '#FACC15',
+    textColor: '#FFFFFF',
+    showBadgeBg: true,
+    defaultSize: 205,
+  },
+  {
+    id: 'wave-heart-ecg',
+    label: 'PULSE ECG',
+    emoji: '💓',
+    category: 'Audio Wave',
+    kind: 'audio-wave',
+    waveStyle: 'heart-ecg',
+    description: 'Live neon heartbeat ECG pulse monitor sweep line',
+    primaryColor: '#F43F5E',
+    accentColor: '#FB7185',
+    textColor: '#FFE4E6',
+    showBadgeBg: false,
+    defaultSize: 205,
+  },
+  {
+    id: 'wave-neon-pill',
+    label: 'SOUNDBAR NEON',
+    emoji: '🔊',
+    category: 'Audio Wave',
+    kind: 'audio-wave',
+    waveStyle: 'neon-pill-eq',
+    description: 'Sleek floating glass pill equalizer bar for reels & lyrics',
+    primaryColor: '#38BDF8',
+    accentColor: '#A855F7',
+    textColor: '#FFFFFF',
+    showBadgeBg: true,
+    defaultSize: 210,
+  },
+  {
+    id: 'wave-stereo-wings',
+    label: 'STEREO WINGS',
+    emoji: '🎧',
+    category: 'Audio Wave',
+    kind: 'audio-wave',
+    waveStyle: 'stereo-wings',
+    description: 'Symmetrical mirrored wing beat bars radiating from center',
+    primaryColor: '#22D3EE',
+    accentColor: '#F43F5E',
+    textColor: '#FFFFFF',
+    showBadgeBg: false,
+    defaultSize: 215,
+  },
+  {
+    id: 'wave-sonic-rings',
+    label: 'SONIC RINGS',
+    emoji: '🌀',
+    category: 'Audio Wave',
+    kind: 'audio-wave',
+    waveStyle: 'beat-rings',
+    description: 'Triple concentric pulsing neon subwoofer soundwave rings',
+    primaryColor: '#A855F7',
+    accentColor: '#22D3EE',
+    textColor: '#FFFFFF',
+    showBadgeBg: false,
+    defaultSize: 195,
+  },
+  {
+    id: 'wave-gold-podcast',
+    label: 'GOLD PODCAST',
+    emoji: '🎙️',
+    category: 'Audio Wave',
+    kind: 'audio-wave',
+    waveStyle: 'podcast-mic',
+    description: 'Luxury gold & obsidian stereo studio podcast waveform',
+    primaryColor: '#FBBF24',
+    accentColor: '#F97316',
+    textColor: '#FEF3C7',
+    showBadgeBg: true,
+    defaultSize: 205,
+  },
+  {
+    id: 'wave-emerald-bass',
+    label: 'BASS DROP EQ',
+    emoji: '🔥',
+    category: 'Audio Wave',
+    kind: 'audio-wave',
+    waveStyle: 'classic-bars',
+    description: 'High-contrast emerald-to-cyan club bass equalizer bars',
+    primaryColor: '#10B981',
+    accentColor: '#06B6D4',
+    textColor: '#ECFDF5',
+    showBadgeBg: false,
+    defaultSize: 200,
+  },
+  // Famous Social, Viral, Badge, Reaction & Arrow Stickers
+  {
+    id: 'social-follow-me',
+    label: 'FOLLOW ME',
+    emoji: '➕',
+    category: 'Social',
+    kind: 'neon-tag',
+    description: 'Glowing viral Follow Me creator callout pill',
+    primaryColor: '#0EA5E9',
+    accentColor: '#22D3EE',
+    textColor: '#FFFFFF',
+    showBadgeBg: true,
+    defaultSize: 126,
+    defaultCombo: 'pulse-beat',
+  },
+  {
+    id: 'social-like-share',
+    label: 'LIKE & SHARE',
+    emoji: '👍',
+    category: 'Social',
+    kind: 'pill-badge',
+    description: 'Clean creator engagement Like & Share badge',
+    primaryColor: '#2563EB',
+    accentColor: '#38BDF8',
+    textColor: '#FFFFFF',
+    showBadgeBg: true,
+    defaultSize: 126,
+  },
+  {
+    id: 'social-comment-below',
+    label: 'COMMENT BELOW',
+    emoji: '💬',
+    category: 'Social',
+    kind: 'pill-badge',
+    description: 'Eye-catching comment call-to-action pill',
+    primaryColor: '#7C3AED',
+    accentColor: '#C084FC',
+    textColor: '#FFFFFF',
+    showBadgeBg: true,
+    defaultSize: 126,
+  },
+  {
+    id: 'social-link-in-bio',
+    label: 'LINK IN BIO',
+    emoji: '🔗',
+    category: 'Social',
+    kind: 'neon-tag',
+    description: 'High-converting Link in Bio neon reels sticker',
+    primaryColor: '#EC4899',
+    accentColor: '#F472B6',
+    textColor: '#FFFFFF',
+    showBadgeBg: true,
+    defaultSize: 122,
+    defaultCombo: 'float-hover',
+  },
+  {
+    id: 'social-save-post',
+    label: 'SAVE THIS',
+    emoji: '🔖',
+    category: 'Social',
+    kind: 'pill-badge',
+    description: 'Bookmark Save This reminder badge for tutorials',
+    primaryColor: '#10B981',
+    accentColor: '#34D399',
+    textColor: '#052E16',
+    showBadgeBg: true,
+    defaultSize: 120,
+  },
+  {
+    id: 'social-watch-full',
+    label: 'WATCH FULL VIDEO',
+    emoji: '🎬',
+    category: 'Social',
+    kind: 'callout-stamp',
+    description: 'Teaser trailer Watch Full Video callout badge',
+    primaryColor: '#EF4444',
+    accentColor: '#FCA5A5',
+    textColor: '#FFFFFF',
+    showBadgeBg: true,
+    defaultSize: 128,
+  },
+  {
+    id: 'badge-4k-uhd',
+    label: '4K ULTRA HD',
+    emoji: '✨',
+    category: 'Badges',
+    kind: 'hud-indicator',
+    description: 'Broadcast studio 4K Ultra HD corner quality badge',
+    primaryColor: '#0EA5E9',
+    accentColor: '#F8FAFC',
+    textColor: '#FFFFFF',
+    showBadgeBg: true,
+    defaultSize: 112,
+  },
+  {
+    id: 'badge-breaking-news',
+    label: 'BREAKING NEWS',
+    emoji: '🚨',
+    category: 'Badges',
+    kind: 'callout-stamp',
+    description: 'High-urgency red newsroom Breaking News alert stamp',
+    primaryColor: '#DC2626',
+    accentColor: '#FDE047',
+    textColor: '#FFFFFF',
+    showBadgeBg: true,
+    defaultSize: 132,
+    defaultCombo: 'blink-strobe',
+  },
+  {
+    id: 'badge-live-stream',
+    label: 'LIVE NOW',
+    emoji: '🔴',
+    category: 'Badges',
+    kind: 'hud-indicator',
+    description: 'Glowing broadcast LIVE NOW indicator pill',
+    primaryColor: '#EF4444',
+    accentColor: '#FCA5A5',
+    textColor: '#FFFFFF',
+    showBadgeBg: true,
+    defaultSize: 114,
+    defaultCombo: 'pulse-beat',
+  },
+  {
+    id: 'badge-trending-1',
+    label: 'TRENDING #1',
+    emoji: '🔥',
+    category: 'Badges',
+    kind: 'neon-tag',
+    description: 'Viral Trending #1 glowing flame badge',
+    primaryColor: '#F97316',
+    accentColor: '#FACC15',
+    textColor: '#FFFFFF',
+    showBadgeBg: true,
+    defaultSize: 124,
+  },
+  {
+    id: 'badge-new-episode',
+    label: 'NEW EPISODE',
+    emoji: '🆕',
+    category: 'Badges',
+    kind: 'pill-badge',
+    description: 'Fresh New Episode podcast & vlog release badge',
+    primaryColor: '#14B8A6',
+    accentColor: '#5EEAD4',
+    textColor: '#042F2E',
+    showBadgeBg: true,
+    defaultSize: 122,
+  },
+  {
+    id: 'badge-verified',
+    label: 'VERIFIED',
+    emoji: '✅',
+    category: 'Badges',
+    kind: 'pill-badge',
+    description: 'Clean blue checkmark Verified creator badge',
+    primaryColor: '#3B82F6',
+    accentColor: '#93C5FD',
+    textColor: '#FFFFFF',
+    showBadgeBg: true,
+    defaultSize: 116,
+  },
+  {
+    id: 'badge-sale-50',
+    label: '50% OFF',
+    emoji: '🏷️',
+    category: 'Badges',
+    kind: 'callout-stamp',
+    description: 'Bold promo e-commerce 50% OFF discount stamp',
+    primaryColor: '#F59E0B',
+    accentColor: '#FEF08A',
+    textColor: '#1C1917',
+    showBadgeBg: true,
+    defaultSize: 122,
+    defaultCombo: 'wiggle-jiggle',
+  },
+  {
+    id: 'badge-5-stars',
+    label: 'TOP RATED',
+    emoji: '⭐',
+    category: 'Badges',
+    kind: 'star-rating',
+    description: 'Five-star glowing Top Rated product review badge',
+    primaryColor: '#FACC15',
+    accentColor: '#F59E0B',
+    textColor: '#FEF9C3',
+    showBadgeBg: true,
+    defaultSize: 124,
+  },
+  {
+    id: 'react-100-viral',
+    label: '100% REAL',
+    emoji: '💯',
+    category: 'Reactions',
+    kind: 'emoji-badge',
+    description: 'Viral 100% reaction sticker with bold pop',
+    primaryColor: '#EF4444',
+    accentColor: '#F87171',
+    textColor: '#FFFFFF',
+    showBadgeBg: true,
+    defaultSize: 116,
+    defaultCombo: 'pop-bounce',
+  },
+  {
+    id: 'react-boom-fire',
+    label: 'VIRAL FIRE',
+    emoji: '🔥',
+    category: 'Reactions',
+    kind: 'emoji-badge',
+    description: 'Hype fire emoji burst reaction sticker',
+    primaryColor: '#F97316',
+    accentColor: '#FACC15',
+    textColor: '#FFFFFF',
+    showBadgeBg: false,
+    defaultSize: 116,
+    defaultCombo: 'pulse-beat',
+  },
+  {
+    id: 'react-mind-blown',
+    label: 'WOW!',
+    emoji: '🤯',
+    category: 'Reactions',
+    kind: 'emoji-badge',
+    description: 'Mind-blown shocked reaction sticker for big reveals',
+    primaryColor: '#A855F7',
+    accentColor: '#E879F9',
+    textColor: '#FFFFFF',
+    showBadgeBg: true,
+    defaultSize: 116,
+  },
+  {
+    id: 'react-trophy-win',
+    label: 'WINNER',
+    emoji: '🏆',
+    category: 'Reactions',
+    kind: 'emoji-badge',
+    description: 'Golden trophy celebration winner sticker',
+    primaryColor: '#F59E0B',
+    accentColor: '#FDE047',
+    textColor: '#FEF9C3',
+    showBadgeBg: true,
+    defaultSize: 118,
+  },
+  {
+    id: 'react-clap-bravo',
+    label: 'BRAVO!',
+    emoji: '👏',
+    category: 'Reactions',
+    kind: 'emoji-badge',
+    description: 'Applause reaction sticker for highlights & wins',
+    primaryColor: '#10B981',
+    accentColor: '#6EE7B7',
+    textColor: '#FFFFFF',
+    showBadgeBg: true,
+    defaultSize: 114,
+  },
+  {
+    id: 'arrow-swipe-up',
+    label: 'SWIPE UP',
+    emoji: '⬆️',
+    category: 'Arrows',
+    kind: 'arrow-vector',
+    description: 'Animated neon Swipe Up pointer for Shorts & Reels',
+    primaryColor: '#22D3EE',
+    accentColor: '#0EA5E9',
+    textColor: '#FFFFFF',
+    showBadgeBg: true,
+    defaultSize: 120,
+    defaultCombo: 'float-hover',
+  },
+  {
+    id: 'arrow-tap-here',
+    label: 'TAP HERE',
+    emoji: '👉',
+    category: 'Arrows',
+    kind: 'arrow-vector',
+    description: 'Bright pointer arrow urging viewers to tap or click',
+    primaryColor: '#FACC15',
+    accentColor: '#F97316',
+    textColor: '#1C1917',
+    showBadgeBg: true,
+    defaultSize: 120,
+    defaultCombo: 'pulse-beat',
+  },
+  {
+    id: 'arrow-look-here',
+    label: 'LOOK HERE',
+    emoji: '🎯',
+    category: 'Arrows',
+    kind: 'arrow-vector',
+    description: 'Precision neon focus pointer for tutorials & highlights',
+    primaryColor: '#EC4899',
+    accentColor: '#A855F7',
+    textColor: '#FFFFFF',
+    showBadgeBg: true,
+    defaultSize: 120,
   },
 ];
 
@@ -4887,6 +5543,11 @@ export interface TimelineClip {
   vignette: number;
   textConfig?: TextConfig;
   stickerConfig?: StickerConfig;
+  overlayLayerConfig?: {
+    kind: 'fx' | 'animation';
+    label: string;
+    accent?: string;
+  };
   transitionIn?: TransitionType;
   transitionInDuration?: number;
   transitionOut?: TransitionType;
@@ -6305,4 +6966,33 @@ export const TITLE_AND_LOWER_THIRD_TEMPLATES: TitleTemplateItem[] = [
   }),
 ];
 
-
+export type SourcePreviewItem =
+  | { kind: 'asset'; asset: MediaAsset }
+  | {
+      kind: 'stock';
+      item: {
+        id: string;
+        title: string;
+        type: 'video' | 'image';
+        thumbUrl?: string;
+        previewUrl?: string;
+        downloadUrl?: string;
+        duration?: number;
+        width?: number;
+        height?: number;
+        license?: string;
+        source?: string;
+        author?: string;
+        suggestedFilename?: string;
+        mimeType?: string;
+      };
+    }
+  | { kind: 'title'; name: string; category?: string; config: TextConfig }
+  | { kind: 'sticker'; preset: StickerPresetInfo }
+  | { kind: 'fx'; fx: VisualEffectInfo }
+  | { kind: 'frame'; frame: FramePresetInfo }
+  | { kind: 'mask'; mask: MaskPresetInfo }
+  | { kind: 'animation'; animation: AnimationPresetInfo }
+  | { kind: 'transition'; transition: TransitionPreset }
+  | { kind: 'sfx'; id: string; label: string; category?: string; duration: number; description?: string }
+  | { kind: 'music'; id: string; label: string; category?: string; accent?: string; duration?: number; description?: string };

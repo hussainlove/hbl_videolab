@@ -1,11 +1,39 @@
 const { app, BrowserWindow, shell, dialog } = require('electron');
 const path = require('path');
+const fs = require('fs');
 const http = require('http');
 const net = require('net');
-const { fork } = require('child_process');
+const { pathToFileURL } = require('url');
 
 let mainWindow = null;
-let serverProcess = null;
+let serverStarted = false;
+
+function writeStartupLog(message) {
+  try {
+    const logDir = app.getPath('userData');
+    fs.mkdirSync(logDir, { recursive: true });
+    fs.appendFileSync(
+      path.join(logDir, 'startup.log'),
+      `[${new Date().toISOString()}] ${message}\n`
+    );
+  } catch {
+    // ignore log write errors
+  }
+}
+
+function resolvePackagedBinary(pkgName) {
+  try {
+    const raw = require(pkgName);
+    const binPath = typeof raw === 'string' ? raw : raw && typeof raw.path === 'string' ? raw.path : null;
+    if (!binPath) return null;
+    const unpacked = binPath.replace(/app\.asar([\\/])/i, 'app.asar.unpacked$1');
+    if (fs.existsSync(unpacked)) return unpacked;
+    if (fs.existsSync(binPath)) return binPath;
+  } catch {
+    // optional bundled binary not installed
+  }
+  return null;
+}
 
 function findFreePort(preferredPort = 3417) {
   return new Promise((resolve, reject) => {
@@ -51,11 +79,38 @@ function waitForServer(url, timeoutMs = 20000) {
         reject(new Error('Local studio server timed out while starting.'));
         return;
       }
-      setTimeout(attempt, 250);
+      setTimeout(attempt, 200);
     };
 
     attempt();
   });
+}
+
+function getAppIconPath() {
+  const candidates = [
+    path.join(__dirname, '..', 'build', 'icon.ico'),
+    path.join(__dirname, '..', 'build', 'icon.png'),
+  ];
+  for (const c of candidates) {
+    if (fs.existsSync(c)) return c;
+  }
+  return undefined;
+}
+
+function resolveServerEntryPath() {
+  const appPath = app.getAppPath();
+  const unpackedBase = appPath.replace(/app\.asar([\\/]?)$/i, 'app.asar.unpacked$1');
+  const candidates = [
+    path.join(unpackedBase, 'electron', 'server.mjs'),
+    path.join(appPath, 'electron', 'server.mjs'),
+    path.join(__dirname, 'server.mjs'),
+  ];
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  throw new Error(`Could not locate server bundle. Checked: ${candidates.join(', ')}`);
 }
 
 async function startLocalServer() {
@@ -64,46 +119,51 @@ async function startLocalServer() {
   }
 
   const port = await findFreePort(3417);
-  const appRoot = app.isPackaged
-    ? app.getAppPath()
-    : path.resolve(__dirname, '..');
+  const userDataDir = app.getPath('userData');
+  fs.mkdirSync(userDataDir, { recursive: true });
 
-  const serverEntry = path.join(appRoot, 'electron', 'server.mjs');
+  // Configure env BEFORE loading server.mjs in-process (eliminates child_process ENOENT inside app.asar!)
+  process.env.NODE_ENV = 'production';
+  process.env.PORT = String(port);
+  process.env.HOST = '127.0.0.1';
+  process.env.HBL_DATA_DIR = userDataDir;
+  const appPath = app.getAppPath();
+  const unpackedDist = path.join(
+    appPath.replace(/app\.asar([\\/]?)$/i, 'app.asar.unpacked$1'),
+    'dist'
+  );
+  const packedDist = path.join(appPath, 'dist');
+  process.env.HBL_DIST_DIR = fs.existsSync(unpackedDist) ? unpackedDist : packedDist;
 
-  serverProcess = fork(serverEntry, [], {
-    cwd: appRoot,
-    env: {
-      ...process.env,
-      NODE_ENV: 'production',
-      PORT: String(port),
-      HOST: '127.0.0.1',
-      HBL_DATA_DIR: app.getPath('userData'),
-    },
-    stdio: 'ignore',
-  });
+  // Point server to bundled FFmpeg / FFprobe binaries if installed inside app.asar.unpacked
+  const bundledFfmpeg = resolvePackagedBinary('ffmpeg-static');
+  if (bundledFfmpeg && !process.env.FFMPEG_PATH) {
+    process.env.FFMPEG_PATH = bundledFfmpeg;
+  }
+  const bundledFfprobe = resolvePackagedBinary('ffprobe-static');
+  if (bundledFfprobe && !process.env.FFPROBE_PATH) {
+    process.env.FFPROBE_PATH = bundledFfprobe;
+  }
 
-  serverProcess.on('error', (err) => {
-    dialog.showErrorBox('HBL VidEdit Server Error', err.message);
-  });
+  const serverEntry = resolveServerEntryPath();
+  writeStartupLog(
+    `Starting in-process server: ${serverEntry} on 127.0.0.1:${port} (ffmpeg=${process.env.FFMPEG_PATH || 'system'})`
+  );
+
+  if (!serverStarted) {
+    serverStarted = true;
+    await import(pathToFileURL(serverEntry).href);
+  }
 
   const serverUrl = `http://127.0.0.1:${port}`;
   await waitForServer(`${serverUrl}/api/health`);
+  writeStartupLog(`Server healthy at ${serverUrl}`);
   return serverUrl;
-}
-
-function stopLocalServer() {
-  if (serverProcess && !serverProcess.killed) {
-    try {
-      serverProcess.kill('SIGTERM');
-    } catch {
-      // ignore
-    }
-    serverProcess = null;
-  }
 }
 
 async function createWindow() {
   const startUrl = await startLocalServer();
+  const iconPath = getAppIconPath();
 
   mainWindow = new BrowserWindow({
     width: 1440,
@@ -111,6 +171,7 @@ async function createWindow() {
     minWidth: 1024,
     minHeight: 640,
     title: 'HBL VidEdit',
+    icon: iconPath,
     backgroundColor: '#05070C',
     autoHideMenuBar: true,
     show: false,
@@ -144,6 +205,8 @@ app.whenReady().then(async () => {
   try {
     await createWindow();
   } catch (err) {
+    const detail = err instanceof Error ? err.stack || err.message : String(err);
+    writeStartupLog(`Startup error: ${detail}`);
     dialog.showErrorBox(
       'HBL VidEdit Startup Error',
       err instanceof Error ? err.message : String(err)
@@ -158,12 +221,7 @@ app.whenReady().then(async () => {
   });
 });
 
-app.on('before-quit', () => {
-  stopLocalServer();
-});
-
 app.on('window-all-closed', () => {
-  stopLocalServer();
   if (process.platform !== 'darwin') {
     app.quit();
   }
