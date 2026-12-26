@@ -105,3 +105,24 @@ export async function registerStoredFontRecord(rec: StoredFontRecord): Promise<b
   }
   return loadedCount > 0;
 }
+
+export async function deleteCustomFontFromDb(fontId: string): Promise<void> {
+  try {
+    const db = await openFontsDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      const store = tx.objectStore(STORE_NAME);
+      store.delete(fontId);
+      tx.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+      tx.onerror = () => {
+        db.close();
+        reject(tx.error);
+      };
+    });
+  } catch {
+    // Graceful fallback if storage is restricted
+  }
+}

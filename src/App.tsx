@@ -131,6 +131,7 @@ import {
   saveManyEffectKeysToDb,
 } from './utils/effectsStorage';
 import {
+  deleteCustomFontFromDb,
   getAllSavedFonts,
   registerStoredFontRecord,
   saveCustomFontToDb,
@@ -271,16 +272,7 @@ export default function App() {
       return 'home';
     }
   });
-  const [showWelcome, setShowWelcome] = useState<boolean>(() => {
-    try {
-      const savedView = localStorage.getItem('framecut_active_view');
-      const savedProjId = localStorage.getItem('framecut_active_project_id');
-      // Only skip the intro splash when directly resuming an open project after refresh/reload
-      return !(savedView === 'editor' && savedProjId);
-    } catch {
-      return true;
-    }
-  });
+  const [showWelcome, setShowWelcome] = useState<boolean>(true);
   const [projects, setProjects] = useState<StoredProjectRecord[]>([]);
   const [isProjectsLoading, setIsProjectsLoading] = useState(true);
   const [currentProjectId, setCurrentProjectId] = useState<string | null>(null);
@@ -353,6 +345,7 @@ export default function App() {
   previewVolumeRef.current = previewVolume;
   const lastNonZeroVolumeRef = useRef(100);
   const [previewScale, setPreviewScale] = useState<'auto' | 'half'>('auto');
+  const [canvasEditMode, setCanvasEditMode] = useState<'transform' | 'crop' | 'freehand'>('transform');
   const [autoSyncCaptions, setAutoSyncCaptions] = useState(true);
   const autoSyncCaptionsRef = useRef(autoSyncCaptions);
   autoSyncCaptionsRef.current = autoSyncCaptions;
@@ -1910,25 +1903,27 @@ export default function App() {
     [customFonts]
   );
 
-  // Download any famous font from Google Fonts and save permanently in IndexedDB
+  // Download any famous font from Google Fonts or direct URL and save permanently in IndexedDB
   const handleDownloadAutoFont = useCallback(
-    async (requestedFamily: string): Promise<CustomFont | null> => {
+    async (requestedFamilyOrUrl: string): Promise<CustomFont | null> => {
+      const cleaned = requestedFamilyOrUrl.trim();
       const existing = customFonts.find(
-        (f) => f.family.toLowerCase() === requestedFamily.trim().toLowerCase()
+        (f) => f.family.toLowerCase() === cleaned.toLowerCase()
       );
       if (existing) return existing;
 
-      const { family, variants } = await downloadGoogleFontVariants(requestedFamily);
+      const { family, variants, fileName } = await downloadGoogleFontVariants(cleaned);
       const alreadyByResolved = customFonts.find(
         (f) => f.family.toLowerCase() === family.toLowerCase()
       );
       if (alreadyByResolved) return alreadyByResolved;
 
       const fontId = uid('autofont');
+      const resolvedFileName = fileName || `${family}.woff2`;
       const record = {
         id: fontId,
         family,
-        fileName: `${family}.woff2`,
+        fileName: resolvedFileName,
         variants,
         source: 'auto' as const,
         createdAt: Date.now(),
@@ -1944,7 +1939,7 @@ export default function App() {
       const newFont: CustomFont = {
         id: fontId,
         family,
-        fileName: record.fileName,
+        fileName: resolvedFileName,
       };
       setCustomFonts((prev) =>
         prev.some((f) => f.family.toLowerCase() === family.toLowerCase()) ? prev : [...prev, newFont]
@@ -1954,6 +1949,12 @@ export default function App() {
     },
     [customFonts]
   );
+
+  const handleRemoveCustomFont = useCallback(async (fontId: string) => {
+    await deleteCustomFontFromDb(fontId);
+    setCustomFonts((prev) => prev.filter((f) => f.id !== fontId));
+    setMediaLoadTick((t) => t + 1);
+  }, []);
 
   const handleDownloadTransition = useCallback(async (preset: TransitionPreset) => {
     await saveTransitionToDb(preset);
@@ -3000,17 +3001,52 @@ export default function App() {
     (sourceTrackId: TrackId) => {
       if (getTrackControl(trackSettingsRef.current, sourceTrackId).locked) return;
       const sourceClips = clipsRef.current.filter((c) => c.track === sourceTrackId);
-      if (sourceClips.length === 0) return;
+      const kind = getTrackKind(sourceTrackId);
 
-      const earliestStart = Math.min(...sourceClips.map((t) => t.startTime));
-      const latestEnd = Math.max(...sourceClips.map((t) => t.startTime + t.duration));
-      const shift = latestEnd - earliestStart || 4;
+      let maxIdx = 1;
+      const allIds = [
+        ...clipsRef.current.map((c) => c.track),
+        ...extraTrackIdsRef.current,
+        ...Object.keys(trackSettingsRef.current),
+        ...trackOrderRef.current,
+      ];
+      for (const id of allIds) {
+        if (getTrackKind(id) === kind) {
+          const idx = getTrackIndex(id);
+          if (idx > maxIdx) maxIdx = idx;
+        }
+      }
+      const newTrackId = makeTrackId(kind, maxIdx + 1);
+      const ordered = getOrderedTracks(
+        clipsRef.current,
+        extraTrackIdsRef.current,
+        trackSettingsRef.current,
+        trackOrderRef.current
+      ).map((t) => t.id);
+      const renderable = ordered.filter((id) => !isAudioTrack(id));
+      const audio = ordered.filter((id) => isAudioTrack(id));
+      let nextOrder: TrackId[];
+      if (kind === 'A') {
+        const idx = audio.indexOf(sourceTrackId);
+        const nextAudio = [...audio];
+        if (idx >= 0) nextAudio.splice(idx + 1, 0, newTrackId);
+        else nextAudio.push(newTrackId);
+        nextOrder = [...renderable, ...nextAudio];
+      } else {
+        const idx = renderable.indexOf(sourceTrackId);
+        const nextRenderable = [...renderable];
+        if (idx >= 0) nextRenderable.splice(idx, 0, newTrackId);
+        else nextRenderable.unshift(newTrackId);
+        nextOrder = [...nextRenderable, ...audio];
+      }
+
+      ensureTrackRegistered(newTrackId);
+      setTrackOrder(nextOrder);
 
       const clones: TimelineClip[] = sourceClips.map((target) => ({
         ...target,
         id: uid('clip'),
-        track: sourceTrackId,
-        startTime: Number((target.startTime + shift).toFixed(2)),
+        track: newTrackId,
         textConfig: target.textConfig ? { ...target.textConfig } : undefined,
         stickerConfig: target.stickerConfig ? { ...target.stickerConfig } : undefined,
         keyframes: target.keyframes ? target.keyframes.map((k) => ({ ...k })) : undefined,
@@ -3019,11 +3055,11 @@ export default function App() {
       if (clones.length > 0) {
         commitClips((prev) => [...prev, ...clones]);
       }
-      setSelectedTrackId(sourceTrackId);
-      selectedTrackIdRef.current = sourceTrackId;
+      setSelectedTrackId(newTrackId);
+      selectedTrackIdRef.current = newTrackId;
       setSelectedClipIds(clones.map((c) => c.id));
     },
-    [commitClips]
+    [commitClips, ensureTrackRegistered]
   );
 
   const handleRemoveEmptyTrack = useCallback(
@@ -5648,18 +5684,37 @@ export default function App() {
     const latestEnd = Math.max(...targets.map((t) => t.startTime + t.duration));
     const shift = latestEnd - earliestStart;
 
-    const clones: TimelineClip[] = targets.map((target) => ({
-      ...target,
-      id: uid('clip'),
-      startTime: Number((target.startTime + shift).toFixed(2)),
-      textConfig: target.textConfig ? { ...target.textConfig } : undefined,
-      stickerConfig: target.stickerConfig ? { ...target.stickerConfig } : undefined,
-      keyframes: target.keyframes ? target.keyframes.map((k) => ({ ...k })) : undefined,
-    }));
+    const workingClips = [...clips];
+    const clones: TimelineClip[] = [];
+    for (const target of targets) {
+      const clonedStart = Number((target.startTime + shift).toFixed(2));
+      const kind = getExpectedTrackKindForClip(target);
+      const targetTrack = findOrExpandTrackForSpan(
+        workingClips,
+        kind,
+        clonedStart,
+        target.duration,
+        trackSettingsRef.current,
+        target.track,
+        extraTrackIdsRef.current
+      );
+      ensureTrackRegistered(targetTrack);
+      const cloned: TimelineClip = {
+        ...target,
+        id: uid('clip'),
+        track: targetTrack,
+        startTime: clonedStart,
+        textConfig: target.textConfig ? { ...target.textConfig } : undefined,
+        stickerConfig: target.stickerConfig ? { ...target.stickerConfig } : undefined,
+        keyframes: target.keyframes ? target.keyframes.map((k) => ({ ...k })) : undefined,
+      };
+      workingClips.push(cloned);
+      clones.push(cloned);
+    }
 
     commitClips((prev) => [...prev, ...clones]);
     setSelectedClipIds(clones.map((c) => c.id));
-  }, [selectedClipIds, clips, commitClips, handleDuplicateTrack]);
+  }, [selectedClipIds, clips, commitClips, handleDuplicateTrack, ensureTrackRegistered]);
 
   const handleDeleteSelected = useCallback(() => {
     if (selectedClipIds.length === 0) return;
@@ -5815,10 +5870,23 @@ export default function App() {
     (clipId: string) => {
       const target = clips.find((c) => c.id === clipId);
       if (!target || getTrackControl(trackSettingsRef.current, target.track).locked) return;
+      const clonedStart = Number((target.startTime + target.duration).toFixed(2));
+      const kind = getExpectedTrackKindForClip(target);
+      const targetTrack = findOrExpandTrackForSpan(
+        clips,
+        kind,
+        clonedStart,
+        target.duration,
+        trackSettingsRef.current,
+        target.track,
+        extraTrackIdsRef.current
+      );
+      ensureTrackRegistered(targetTrack);
       const clone: TimelineClip = {
         ...target,
         id: uid('clip'),
-        startTime: Number((target.startTime + target.duration).toFixed(2)),
+        track: targetTrack,
+        startTime: clonedStart,
         textConfig: target.textConfig ? { ...target.textConfig } : undefined,
         stickerConfig: target.stickerConfig ? { ...target.stickerConfig } : undefined,
         keyframes: target.keyframes ? target.keyframes.map((k) => ({ ...k })) : undefined,
@@ -5826,7 +5894,7 @@ export default function App() {
       commitClips((prev) => [...prev, clone]);
       setSelectedClipIds([clone.id]);
     },
-    [clips, commitClips]
+    [clips, commitClips, ensureTrackRegistered]
   );
 
   const handleDeleteSingleClip = useCallback(
@@ -6902,10 +6970,10 @@ export default function App() {
         handleTogglePlay();
       } else if (!mod && !e.altKey && lowerKey === 'j') {
         e.preventDefault();
-        handleSeek(currentTime - 1);
+        handleSeek(currentTimeRef.current - 1);
       } else if (!mod && !e.altKey && lowerKey === 'l') {
         e.preventDefault();
-        handleSeek(currentTime + 1);
+        handleSeek(currentTimeRef.current + 1);
       } else if (!mod && !e.altKey && lowerKey === 'm') {
         e.preventDefault();
         handleToggleMute();
@@ -6919,26 +6987,37 @@ export default function App() {
           e.key === 'ArrowUp' ||
           e.key === 'ArrowDown')
       ) {
-        if (target?.tagName === 'INPUT' && inputType === 'range') return;
-        const step = e.shiftKey ? 5 : e.altKey ? 0.2 : 1;
-        const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
-        const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
-        const moved = handleNudgeSelectedObjects(dx, dy, !e.repeat);
-        if (moved) {
+        const isRangeInput = target?.tagName === 'INPUT' && inputType === 'range';
+        const isSeekRange = isRangeInput && target?.dataset?.previewSeek === 'true';
+        if (isRangeInput && !isSeekRange) return;
+
+        const isCanvasFocused = target?.dataset?.framecutPreview === 'true';
+        const isVerticalArrow = e.key === 'ArrowUp' || e.key === 'ArrowDown';
+
+        if (e.altKey || isCanvasFocused || isVerticalArrow) {
+          const step = e.shiftKey ? 5 : e.altKey ? 0.5 : 1;
+          const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
+          const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
+          const moved = handleNudgeSelectedObjects(dx, dy, !e.repeat);
+          if (moved) {
+            e.preventDefault();
+            return;
+          }
+        }
+
+        if (e.key === 'ArrowLeft') {
           e.preventDefault();
-        } else if (e.key === 'ArrowLeft') {
-          e.preventDefault();
-          handleSeek(currentTime - (e.shiftKey ? 1 : 1 / fps));
+          handleSeek(currentTimeRef.current - (e.shiftKey ? 1 : 1 / fps));
         } else if (e.key === 'ArrowRight') {
           e.preventDefault();
-          handleSeek(currentTime + (e.shiftKey ? 1 : 1 / fps));
+          handleSeek(currentTimeRef.current + (e.shiftKey ? 1 : 1 / fps));
         }
       } else if (!mod && !e.altKey && (e.key === ',' || e.key === '<')) {
         e.preventDefault();
-        handleSeek(currentTime - (e.shiftKey ? 1 : 1 / fps));
+        handleSeek(currentTimeRef.current - (e.shiftKey ? 1 : 1 / fps));
       } else if (!mod && !e.altKey && (e.key === '.' || e.key === '>')) {
         e.preventDefault();
-        handleSeek(currentTime + (e.shiftKey ? 1 : 1 / fps));
+        handleSeek(currentTimeRef.current + (e.shiftKey ? 1 : 1 / fps));
       } else if (e.key === 'Home') {
         e.preventDefault();
         handleSeek(0);
@@ -7374,6 +7453,9 @@ export default function App() {
             }
           }}
           onUpdateStickerSize={handleUpdateStickerSize}
+          onUpdateClipPatch={handleUpdateClip}
+          canvasEditMode={canvasEditMode}
+          onChangeCanvasEditMode={setCanvasEditMode}
           onOpenProperties={setPropertiesTarget}
           trackSettings={trackSettings}
           trackOrder={trackOrder}
@@ -7441,6 +7523,8 @@ export default function App() {
           onApplyTransitionToAll={handleApplyTransitionToAll}
           onSetBatchDuration={handleSetBatchDuration}
           externalToolFocus={inspectorToolFocus}
+          canvasEditMode={canvasEditMode}
+          onChangeCanvasEditMode={setCanvasEditMode}
           width={panelSizes.inspectorWidth}
         />
         </div>
@@ -7694,6 +7778,8 @@ export default function App() {
         customFonts={customFonts}
         hasSelectedTitle={selectedClips.some((c) => !isAudioTrack(c.track) && Boolean(c.textConfig))}
         onDownloadAutoFont={handleDownloadAutoFont}
+        onImportFonts={handleImportFonts}
+        onRemoveCustomFont={handleRemoveCustomFont}
         onUseFont={(family) => {
           const selectedTitleIds = selectedClips
             .filter(

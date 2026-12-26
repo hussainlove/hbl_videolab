@@ -3,15 +3,19 @@ import {
   ArrowLeftRight,
   ChevronLeft,
   ChevronRight,
+  Crop,
   Frame,
   Grid3X3,
   Maximize2,
   Minimize2,
   Monitor,
+  Move,
   Music,
   Pause,
+  PenTool,
   Play,
   Plus,
+  RotateCcw,
   Shapes,
   SkipBack,
   Sparkles,
@@ -66,9 +70,12 @@ interface PreviewCanvasProps {
   onSelectClip: (id: string | null) => void;
   onUpdateClipPosition: (id: string, x: number, y: number) => void;
   onUpdateClipScale?: (id: string, scale: number, isCaption?: boolean) => void;
+  onUpdateClipPatch?: (id: string, patch: Partial<TimelineClip>, recordHistory?: boolean) => void;
   onUpdateTextFontSize: (id: string, fontSize: number) => void;
   onUpdateStickerSize?: (id: string, size: number) => void;
   onOpenProperties: (target: ContextPropertiesTarget) => void;
+  canvasEditMode?: 'transform' | 'crop' | 'freehand';
+  onChangeCanvasEditMode?: (mode: 'transform' | 'crop' | 'freehand') => void;
   fontRevision?: number;
   mediaRevision?: number;
   trackSettings?: TrackSettingsMap;
@@ -80,7 +87,7 @@ interface PreviewCanvasProps {
   onAddSourcePreviewItem?: (item: SourcePreviewItem) => void;
 }
 
-type CornerHandle = 'nw' | 'ne' | 'sw' | 'se';
+type BoxHandle = 'nw' | 'ne' | 'sw' | 'se' | 'n' | 's' | 'e' | 'w';
 
 function getPreviewTitleAndMeta(item: SourcePreviewItem): {
   badge: string;
@@ -374,9 +381,12 @@ export function PreviewCanvas({
   onSelectClip,
   onUpdateClipPosition,
   onUpdateClipScale,
+  onUpdateClipPatch,
   onUpdateTextFontSize,
   onUpdateStickerSize,
   onOpenProperties,
+  canvasEditMode: controlledCanvasEditMode,
+  onChangeCanvasEditMode,
   fontRevision = 0,
   mediaRevision = 0,
   trackSettings,
@@ -417,6 +427,14 @@ export function PreviewCanvas({
   }, [activeSourcePreview, onCloseSourcePreview]);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [showGuides, setShowGuides] = useState(false);
+  const [internalCanvasEditMode, setInternalCanvasEditMode] = useState<'transform' | 'crop' | 'freehand'>('transform');
+  const activeCanvasMode = controlledCanvasEditMode ?? internalCanvasEditMode;
+  const setCanvasEditMode = (mode: 'transform' | 'crop' | 'freehand') => {
+    if (onChangeCanvasEditMode) onChangeCanvasEditMode(mode);
+    else setInternalCanvasEditMode(mode);
+  };
+  const [freehandDraftPoints, setFreehandDraftPoints] = useState<Array<{ x: number; y: number }>>([]);
+  const isDrawingFreehandRef = useRef(false);
   const [internalPreviewScale, setInternalPreviewScale] = useState<'auto' | 'half'>('auto');
   const previewScale = controlledPreviewScale ?? internalPreviewScale;
   const handleToggleScale = () => {
@@ -500,6 +518,7 @@ export function PreviewCanvas({
       }
     | {
         mode: 'resize';
+        handle: BoxHandle;
         kind: 'text' | 'sticker' | 'visual';
         clipId: string;
         isCaption?: boolean;
@@ -509,6 +528,23 @@ export function PreviewCanvas({
         startCanvasY: number;
         origSize: number;
         origScale: number;
+        origScaleX: number;
+        origScaleY: number;
+        origBoxW: number;
+        origBoxH: number;
+      }
+    | {
+        mode: 'crop';
+        handle: BoxHandle;
+        clipId: string;
+        startCanvasX: number;
+        startCanvasY: number;
+        fullBoxW: number;
+        fullBoxH: number;
+        origCropLeft: number;
+        origCropRight: number;
+        origCropTop: number;
+        origCropBottom: number;
       }
     | null
   >(null);
@@ -552,6 +588,7 @@ export function PreviewCanvas({
     stageWidth: stageSize.width,
     previewScale,
     selectedClipId,
+    canvasEditMode: activeCanvasMode,
     isPlaying,
     isFullscreen,
     trackSettings,
@@ -568,6 +605,7 @@ export function PreviewCanvas({
     stageWidth: stageSize.width,
     previewScale,
     selectedClipId,
+    canvasEditMode: activeCanvasMode,
     isPlaying,
     isFullscreen,
     trackSettings,
@@ -639,6 +677,7 @@ export function PreviewCanvas({
     renderFrameToContext(ctx, renderW, renderH, time, st.clips, st.assets, st.mediaMap, {
       selectedTextClipId,
       selectedVisualClipId,
+      canvasEditMode: st.canvasEditMode,
       hideSelectionOutline: st.isPlaying,
       hiddenTracks,
       trackOrder: st.trackOrder,
@@ -682,6 +721,7 @@ export function PreviewCanvas({
     stageSize.width,
     previewScale,
     selectedClipId,
+    activeCanvasMode,
     isPlaying,
     isFullscreen,
     fontRevision,
@@ -715,28 +755,46 @@ export function PreviewCanvas({
     };
   };
 
-  const hitTestCorners = (
+  const hitTestHandles = (
     box: { boxX: number; boxY: number; boxW: number; boxH: number },
     px: number,
     py: number,
     hitRadius: number,
     canvasW: number,
     canvasH: number
-  ): CornerHandle | null => {
+  ): BoxHandle | null => {
     const edgePad = Math.max(8, hitRadius * 0.45);
     const clampX = (v: number) => clamp(v, edgePad, Math.max(edgePad, canvasW - edgePad));
     const clampY = (v: number) => clamp(v, edgePad, Math.max(edgePad, canvasH - edgePad));
-    const corners: Array<{ key: CornerHandle; cx: number; cy: number }> = [
-      { key: 'nw', cx: clampX(box.boxX), cy: clampY(box.boxY) },
-      { key: 'ne', cx: clampX(box.boxX + box.boxW), cy: clampY(box.boxY) },
-      { key: 'sw', cx: clampX(box.boxX), cy: clampY(box.boxY + box.boxH) },
-      { key: 'se', cx: clampX(box.boxX + box.boxW), cy: clampY(box.boxY + box.boxH) },
+    const left = clampX(box.boxX);
+    const right = clampX(box.boxX + box.boxW);
+    const top = clampY(box.boxY);
+    const bottom = clampY(box.boxY + box.boxH);
+
+    // 1. Prioritize 4 corners
+    const corners: Array<{ key: BoxHandle; cx: number; cy: number }> = [
+      { key: 'nw', cx: left, cy: top },
+      { key: 'ne', cx: right, cy: top },
+      { key: 'sw', cx: left, cy: bottom },
+      { key: 'se', cx: right, cy: bottom },
     ];
     for (const c of corners) {
       if (Math.abs(px - c.cx) <= hitRadius && Math.abs(py - c.cy) <= hitRadius) {
         return c.key;
       }
     }
+
+    // 2. Hit-test full Left / Right / Top / Bottom edges (plus midpoint handles) for effortless side dragging
+    const sideTol = Math.max(12, hitRadius * 0.85);
+    if (px >= left - sideTol && px <= right + sideTol) {
+      if (Math.abs(py - top) <= sideTol) return 'n';
+      if (Math.abs(py - bottom) <= sideTol) return 's';
+    }
+    if (py >= top - sideTol && py <= bottom + sideTol) {
+      if (Math.abs(px - left) <= sideTol) return 'w';
+      if (Math.abs(px - right) <= sideTol) return 'e';
+    }
+
     return null;
   };
 
@@ -787,35 +845,58 @@ export function PreviewCanvas({
     const activeClips = getActiveInteractiveClips(currentTime);
     if (activeClips.length === 0) return;
 
-    // 1. Check resize corner handles on currently selected visual / text / sticker clip
+    // 1. Check 8 corner & side handles on currently selected visual / text / sticker clip
     if (!isPlaying && selectedClipId) {
       const selectedItem = activeClips.find((c) => c.id === selectedClipId);
       if (selectedItem && !getTrackControl(trackSettings, selectedItem.track).locked) {
         const box = measureElementBox(ctx, canvas.width, canvas.height, currentTime, selectedItem);
         if (box) {
-          const corner = hitTestCorners(box, pt.x, pt.y, pt.hitRadius, canvas.width, canvas.height);
-          if (corner) {
+          const handle = hitTestHandles(box, pt.x, pt.y, pt.hitRadius, canvas.width, canvas.height);
+          if (handle) {
             e.currentTarget.setPointerCapture(e.pointerId);
-            dragStateRef.current = {
-              mode: 'resize',
-              kind: selectedItem.textConfig
-                ? 'text'
-                : selectedItem.stickerConfig
-                ? 'sticker'
-                : 'visual',
-              clipId: selectedItem.id,
-              isCaption: Boolean(selectedItem.textConfig?.isCaption),
-              anchorX: box.centerX,
-              anchorY: box.centerY,
-              startCanvasX: pt.x,
-              startCanvasY: pt.y,
-              origSize: selectedItem.textConfig
-                ? selectedItem.textConfig.fontSize
-                : selectedItem.stickerConfig
-                ? selectedItem.stickerConfig.size
-                : 100,
-              origScale: selectedItem.scale ?? 100,
-            };
+            const isVisual = isVisualPayloadClip(selectedItem);
+            if (isVisual && activeCanvasMode === 'crop') {
+              const vBox = box as { fullBoxW?: number; fullBoxH?: number; boxW: number; boxH: number };
+              dragStateRef.current = {
+                mode: 'crop',
+                handle,
+                clipId: selectedItem.id,
+                startCanvasX: pt.x,
+                startCanvasY: pt.y,
+                fullBoxW: Math.max(24, vBox.fullBoxW ?? vBox.boxW),
+                fullBoxH: Math.max(24, vBox.fullBoxH ?? vBox.boxH),
+                origCropLeft: selectedItem.cropLeft ?? 0,
+                origCropRight: selectedItem.cropRight ?? 0,
+                origCropTop: selectedItem.cropTop ?? 0,
+                origCropBottom: selectedItem.cropBottom ?? 0,
+              };
+            } else {
+              dragStateRef.current = {
+                mode: 'resize',
+                handle,
+                kind: selectedItem.textConfig
+                  ? 'text'
+                  : selectedItem.stickerConfig
+                  ? 'sticker'
+                  : 'visual',
+                clipId: selectedItem.id,
+                isCaption: Boolean(selectedItem.textConfig?.isCaption),
+                anchorX: box.centerX,
+                anchorY: box.centerY,
+                startCanvasX: pt.x,
+                startCanvasY: pt.y,
+                origSize: selectedItem.textConfig
+                  ? selectedItem.textConfig.fontSize
+                  : selectedItem.stickerConfig
+                  ? selectedItem.stickerConfig.size
+                  : 100,
+                origScale: selectedItem.scale ?? 100,
+                origScaleX: selectedItem.scaleX ?? 100,
+                origScaleY: selectedItem.scaleY ?? 100,
+                origBoxW: Math.max(24, box.boxW),
+                origBoxH: Math.max(24, box.boxH),
+              };
+            }
             return;
           }
         }
@@ -889,13 +970,21 @@ export function PreviewCanvas({
       if (selectedItem && !getTrackControl(trackSettings, selectedItem.track).locked) {
         const box = measureElementBox(ctx, canvas.width, canvas.height, currentTime, selectedItem);
         if (box) {
-          const corner = hitTestCorners(box, pt.x, pt.y, pt.hitRadius, canvas.width, canvas.height);
-          if (corner === 'nw' || corner === 'se') {
+          const handle = hitTestHandles(box, pt.x, pt.y, pt.hitRadius, canvas.width, canvas.height);
+          if (handle === 'nw' || handle === 'se') {
             updateCanvasCursor('nwse-resize');
             return;
           }
-          if (corner === 'ne' || corner === 'sw') {
+          if (handle === 'ne' || handle === 'sw') {
             updateCanvasCursor('nesw-resize');
+            return;
+          }
+          if (handle === 'n' || handle === 's') {
+            updateCanvasCursor('ns-resize');
+            return;
+          }
+          if (handle === 'e' || handle === 'w') {
+            updateCanvasCursor('ew-resize');
             return;
           }
         }
@@ -927,9 +1016,60 @@ export function PreviewCanvas({
       return;
     }
 
+    if (drag.mode === 'crop') {
+      const pt = getCanvasPoint(e);
+      if (!pt) return;
+      const dxPct = ((pt.x - drag.startCanvasX) / drag.fullBoxW) * 100;
+      const dyPct = ((pt.y - drag.startCanvasY) / drag.fullBoxH) * 100;
+      let nextL = drag.origCropLeft;
+      let nextR = drag.origCropRight;
+      let nextT = drag.origCropTop;
+      let nextB = drag.origCropBottom;
+
+      if (drag.handle === 'w' || drag.handle === 'nw' || drag.handle === 'sw') {
+        nextL = Math.round(clamp(drag.origCropLeft + dxPct, 0, Math.max(0, 94 - nextR)));
+      }
+      if (drag.handle === 'e' || drag.handle === 'ne' || drag.handle === 'se') {
+        nextR = Math.round(clamp(drag.origCropRight - dxPct, 0, Math.max(0, 94 - nextL)));
+      }
+      if (drag.handle === 'n' || drag.handle === 'nw' || drag.handle === 'ne') {
+        nextT = Math.round(clamp(drag.origCropTop + dyPct, 0, Math.max(0, 94 - nextB)));
+      }
+      if (drag.handle === 's' || drag.handle === 'sw' || drag.handle === 'se') {
+        nextB = Math.round(clamp(drag.origCropBottom - dyPct, 0, Math.max(0, 94 - nextT)));
+      }
+      scheduleDragCommit(() =>
+        onUpdateClipPatch?.(
+          drag.clipId,
+          { cropLeft: nextL, cropRight: nextR, cropTop: nextT, cropBottom: nextB },
+          false
+        )
+      );
+      return;
+    }
+
     if (drag.mode === 'resize') {
       const pt = getCanvasPoint(e);
       if (!pt) return;
+
+      // Side handles on visual clip resize independently on Left/Right (scaleX) or Top/Bottom (scaleY)
+      if (drag.kind === 'visual' && (drag.handle === 'e' || drag.handle === 'w')) {
+        const sideSign = drag.handle === 'e' ? 1 : -1;
+        const dx = (pt.x - drag.startCanvasX) * sideSign;
+        const ratio = Math.max(0.08, 1 + (dx * 2) / drag.origBoxW);
+        const nextScaleX = Math.round(clamp(drag.origScaleX * ratio, 10, 500));
+        scheduleDragCommit(() => onUpdateClipPatch?.(drag.clipId, { scaleX: nextScaleX }, false));
+        return;
+      }
+      if (drag.kind === 'visual' && (drag.handle === 'n' || drag.handle === 's')) {
+        const sideSign = drag.handle === 's' ? 1 : -1;
+        const dy = (pt.y - drag.startCanvasY) * sideSign;
+        const ratio = Math.max(0.08, 1 + (dy * 2) / drag.origBoxH);
+        const nextScaleY = Math.round(clamp(drag.origScaleY * ratio, 10, 500));
+        scheduleDragCommit(() => onUpdateClipPatch?.(drag.clipId, { scaleY: nextScaleY }, false));
+        return;
+      }
+
       const dirX = drag.startCanvasX - drag.anchorX;
       const dirY = drag.startCanvasY - drag.anchorY;
       const distStart = Math.hypot(dirX, dirY) || 1;
@@ -1074,6 +1214,84 @@ export function PreviewCanvas({
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
+          {/* Transform / Crop / Free-Hand Canvas Mode Controls (when a visual clip is selected) */}
+          {!activeSourcePreview &&
+            (() => {
+              const selVisual = clips.find(
+                (c) =>
+                  c.id === selectedClipId &&
+                  isVisualPayloadClip(c) &&
+                  !getTrackControl(trackSettings, c.track).hidden &&
+                  !getTrackControl(trackSettings, c.track).locked &&
+                  currentTime >= c.startTime &&
+                  currentTime < c.startTime + c.duration
+              );
+              if (!selVisual) return null;
+              return (
+                <div className="flex items-center gap-0.5 p-0.5 rounded bg-[#070A11] border border-white/[0.08]">
+                  <button
+                    type="button"
+                    onClick={() => setCanvasEditMode('transform')}
+                    title="Transform & Resize from any side or corner"
+                    className={`glow-btn h-4.5 px-1.5 rounded text-[9.5px] font-medium flex items-center gap-1 ${
+                      activeCanvasMode === 'transform'
+                        ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/45'
+                        : 'text-slate-400 hover:text-white border border-transparent'
+                    }`}
+                  >
+                    <Move className="w-2.5 h-2.5 shrink-0" />
+                    <span className="hidden @[520px]:inline">Transform</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCanvasEditMode('crop')}
+                    title="Crop video from Left, Right, Top, Bottom or corners"
+                    className={`glow-btn h-4.5 px-1.5 rounded text-[9.5px] font-medium flex items-center gap-1 ${
+                      activeCanvasMode === 'crop'
+                        ? 'bg-amber-500/20 text-amber-200 border border-amber-400/45'
+                        : 'text-slate-400 hover:text-white border border-transparent'
+                    }`}
+                  >
+                    <Crop className="w-2.5 h-2.5 shrink-0" />
+                    <span className="hidden @[520px]:inline">Crop</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCanvasEditMode('freehand')}
+                    title="Draw Free-Hand shape directly on video"
+                    className={`glow-btn h-4.5 px-1.5 rounded text-[9.5px] font-medium flex items-center gap-1 ${
+                      activeCanvasMode === 'freehand'
+                        ? 'bg-sky-500/20 text-sky-200 border border-sky-400/45'
+                        : 'text-slate-400 hover:text-white border border-transparent'
+                    }`}
+                  >
+                    <PenTool className="w-2.5 h-2.5 shrink-0" />
+                    <span className="hidden @[520px]:inline">Free-Hand</span>
+                  </button>
+                  {activeCanvasMode === 'crop' &&
+                    ((selVisual.cropLeft ?? 0) > 0 ||
+                      (selVisual.cropRight ?? 0) > 0 ||
+                      (selVisual.cropTop ?? 0) > 0 ||
+                      (selVisual.cropBottom ?? 0) > 0) && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateClipPatch?.(
+                            selVisual.id,
+                            { cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0 },
+                            true
+                          )
+                        }
+                        title="Reset crop"
+                        className="glow-btn h-4.5 px-1 rounded text-[9px] text-rose-300 hover:text-white"
+                      >
+                        <RotateCcw className="w-2.5 h-2.5" />
+                      </button>
+                    )}
+                </div>
+              );
+            })()}
+
           {/* Safe Area & Rule-of-Thirds Grid Overlay Toggle */}
           <button
             type="button"
@@ -1220,6 +1438,102 @@ export function PreviewCanvas({
             data-framecut-preview="true"
             className="w-full h-full block touch-none outline-none"
           />
+
+          {/* Interactive Free-Hand Lasso Mask Drawing Overlay */}
+          {!activeSourcePreview &&
+            !isPlaying &&
+            activeCanvasMode === 'freehand' &&
+            (() => {
+              const selVisual = clips.find(
+                (c) =>
+                  c.id === selectedClipId &&
+                  isVisualPayloadClip(c) &&
+                  !getTrackControl(trackSettings, c.track).hidden &&
+                  !getTrackControl(trackSettings, c.track).locked &&
+                  currentTime >= c.startTime &&
+                  currentTime < c.startTime + c.duration
+              );
+              if (!selVisual) return null;
+              const previewPts =
+                freehandDraftPoints.length >= 2
+                  ? freehandDraftPoints
+                  : selVisual.maskShape === 'freehand' && selVisual.freehandPoints
+                  ? selVisual.freehandPoints
+                  : [];
+              const polyAttr = previewPts
+                .map((p) => `${(p.x * 100).toFixed(2)},${(p.y * 100).toFixed(2)}`)
+                .join(' ');
+              const getNormPt = (ev: React.PointerEvent<SVGSVGElement>) => {
+                const r = ev.currentTarget.getBoundingClientRect();
+                if (r.width <= 0 || r.height <= 0) return { x: 0.5, y: 0.5 };
+                return {
+                  x: clamp((ev.clientX - r.left) / r.width, 0, 1),
+                  y: clamp((ev.clientY - r.top) / r.height, 0, 1),
+                };
+              };
+              return (
+                <div className="absolute inset-0 z-20">
+                  <svg
+                    viewBox="0 0 100 100"
+                    preserveAspectRatio="none"
+                    className="w-full h-full cursor-crosshair touch-none block"
+                    onPointerDown={(ev) => {
+                      ev.preventDefault();
+                      ev.currentTarget.setPointerCapture(ev.pointerId);
+                      isDrawingFreehandRef.current = true;
+                      const pt = getNormPt(ev);
+                      setFreehandDraftPoints([pt]);
+                    }}
+                    onPointerMove={(ev) => {
+                      if (!isDrawingFreehandRef.current) return;
+                      const pt = getNormPt(ev);
+                      setFreehandDraftPoints((prev) => {
+                        const last = prev[prev.length - 1];
+                        if (last && Math.hypot(pt.x - last.x, pt.y - last.y) < 0.008) {
+                          return prev;
+                        }
+                        return [...prev, pt];
+                      });
+                    }}
+                    onPointerUp={(ev) => {
+                      if (!isDrawingFreehandRef.current) return;
+                      isDrawingFreehandRef.current = false;
+                      try {
+                        ev.currentTarget.releasePointerCapture(ev.pointerId);
+                      } catch {
+                        // ignore
+                      }
+                      setFreehandDraftPoints((pts) => {
+                        if (pts.length >= 3) {
+                          onUpdateClipPatch?.(
+                            selVisual.id,
+                            {
+                              maskShape: 'freehand',
+                              freehandPoints: pts,
+                              maskCenterX: 0,
+                              maskCenterY: 0,
+                              maskFeather: selVisual.maskFeather ?? 4,
+                            },
+                            true
+                          );
+                        }
+                        return [];
+                      });
+                    }}
+                  >
+                    {previewPts.length >= 2 && (
+                      <polygon
+                        points={polyAttr}
+                        fill="rgba(52, 211, 153, 0.14)"
+                        stroke="#34D399"
+                        strokeWidth="0.6"
+                        strokeDasharray="1.8 1.2"
+                      />
+                    )}
+                  </svg>
+                </div>
+              );
+            })()}
 
           {/* Optional Safe Guides & Rule-of-Thirds Overlay */}
           {showGuides && (
@@ -1685,13 +1999,19 @@ export function PreviewCanvas({
           </div>
           <input
             ref={seekInputRef}
+            data-preview-seek="true"
             type="range"
             min={0}
             max={Math.max(0.01, Number(totalDuration.toFixed(3)))}
             step={Number((1 / fps).toFixed(4))}
             disabled={totalDuration <= 0}
             value={totalDuration > 0 ? clamp(sliderTime, 0, totalDuration) : 0}
-            onChange={(e) => onSeek(Number(e.target.value))}
+            onChange={(e) => {
+              const nextTime = Number(e.target.value);
+              latestTimeRef.current = nextTime;
+              paintAtTimeRef.current(nextTime, false);
+              onSeek(nextTime);
+            }}
             aria-label="Preview playback position"
             title="Scrub video playback (linked with timeline playhead)"
             className="relative z-10 w-full studio-slider !bg-transparent cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"

@@ -202,6 +202,9 @@ async function createWindow() {
 }
 
 app.whenReady().then(async () => {
+  if (process.platform === 'win32') {
+    app.setAppUserModelId('com.hbl.videdit');
+  }
   try {
     await createWindow();
   } catch (err) {

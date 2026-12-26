@@ -20,6 +20,7 @@ import {
   Smile,
   Sparkles,
   Square,
+  Star,
   Trash2,
   Type,
   Upload,
@@ -204,13 +205,104 @@ function compareSerialWise(a: MediaAsset, b: MediaAsset): number {
 type BinTab = 'media' | 'stock' | 'music' | 'titles' | 'stickers' | 'sfx' | 'transitions' | 'backdrops';
 type MusicCategoryFilter = 'All' | MusicCategory;
 type TitlesSubTab = 'titles' | 'captions';
-type TitleCategoryFilter = 'All' | TitleTemplateCategory;
+type TitleCategoryFilter =
+  | 'All'
+  | 'Lower Thirds'
+  | 'Titles'
+  | 'Gaming'
+  | 'Subscribe'
+  | 'WhatsApp'
+  | 'TikTok'
+  | 'Facebook'
+  | 'Instagram'
+  | 'YouTube'
+  | 'News'
+  | 'Urdu / RTL';
 type SfxCategoryFilter = 'All' | SfxCategory;
 type MediaViewMode = 'list' | 'grid';
 type StickerCategoryFilter = 'All' | StickerCategory;
 type FxSubTab = 'effects' | 'frames' | 'masks' | 'animations' | 'transitions';
 type FxCategoryFilter = 'All' | VisualEffectCategory;
 type AnimCategoryFilter = 'All' | AnimationCategory;
+type FavoriteSection =
+  | 'media'
+  | 'stock'
+  | 'music'
+  | 'titles'
+  | 'stickers'
+  | 'sfx'
+  | 'effects'
+  | 'frames'
+  | 'masks'
+  | 'animations'
+  | 'transitions'
+  | 'backdrops';
+
+function FavoriteStarButton({
+  active,
+  onToggle,
+  size = 'sm',
+  className = '',
+  label,
+}: {
+  active: boolean;
+  onToggle: () => void;
+  size?: 'xs' | 'sm';
+  className?: string;
+  label?: string;
+}) {
+  const boxCls = size === 'xs' ? 'w-5.5 h-5.5' : 'w-6 h-6';
+  const iconCls = size === 'xs' ? 'w-2.5 h-2.5' : 'w-3 h-3';
+  return (
+    <button
+      type="button"
+      onClick={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        onToggle();
+      }}
+      onMouseDown={(e) => e.stopPropagation()}
+      aria-pressed={active}
+      title={active ? `Remove ${label ? `"${label}" ` : ''}from Favorites` : `Add ${label ? `"${label}" ` : ''}to Favorites`}
+      className={`glow-btn ${boxCls} rounded border flex items-center justify-center shrink-0 transition-colors ${
+        active
+          ? 'bg-amber-500/25 border-amber-400/60 text-amber-300 hover:bg-amber-500/35'
+          : 'bg-[#07090F]/80 border-white/[0.1] text-slate-400 hover:text-amber-300 hover:border-amber-400/40'
+      } ${className}`}
+    >
+      <Star className={`${iconCls} ${active ? 'fill-amber-300 text-amber-300' : ''}`} />
+    </button>
+  );
+}
+
+function FavoritesFilterButton({
+  active,
+  count,
+  onClick,
+  compact = false,
+}: {
+  active: boolean;
+  count: number;
+  onClick: () => void;
+  compact?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-pressed={active}
+      title="Filter by Favorites"
+      className={`glow-btn ${compact ? 'h-6.5 px-1.5 text-[10px]' : 'px-2 py-1 text-[10px]'} font-medium rounded-md border whitespace-nowrap shrink-0 flex items-center gap-1 transition-colors ${
+        active
+          ? 'bg-amber-500/25 border-amber-400/60 text-amber-200'
+          : 'bg-[#07090F] border-white/[0.08] text-slate-400 hover:text-amber-200 hover:border-amber-400/35'
+      }`}
+    >
+      <Star className={`w-2.5 h-2.5 ${active ? 'fill-amber-300 text-amber-300' : ''}`} />
+      <span>Fav{count > 0 ? ` (${count})` : ''}</span>
+    </button>
+  );
+}
 
 function SectionSearchBar({
   value,
@@ -257,6 +349,7 @@ function BinViewControls({
   searchValue,
   onSearchChange,
   searchPlaceholder,
+  afterSearch,
   trailing,
 }: {
   viewMode: MediaViewMode;
@@ -268,12 +361,13 @@ function BinViewControls({
   searchValue?: string;
   onSearchChange?: (next: string) => void;
   searchPlaceholder?: string;
+  afterSearch?: React.ReactNode;
   trailing?: React.ReactNode;
 }) {
   const pct = Math.round(((tileSize - minSize) / (maxSize - minSize)) * 100);
   const hasSearch = typeof searchValue === 'string' && Boolean(onSearchChange);
   return (
-    <div className="flex items-center gap-1.5 min-w-0">
+    <div className="flex items-center gap-1 min-w-0">
       {hasSearch && onSearchChange && (
         <SectionSearchBar
           value={searchValue}
@@ -282,6 +376,31 @@ function BinViewControls({
           compact
         />
       )}
+
+      {afterSearch}
+
+      {/* Compact inline View Size Slider on the same row as search bar */}
+      <div
+        className="flex items-center gap-0.5 shrink-0 px-1 h-6.5 rounded-md bg-[#0A0C10] border border-white/[0.08]"
+        title={`Tile / file size: ${tileSize}px (${pct}%)`}
+      >
+        <input
+          type="range"
+          min={minSize}
+          max={maxSize}
+          step={4}
+          value={tileSize}
+          onChange={(e) => onChangeTileSize(Number(e.target.value))}
+          aria-label="Item size"
+          className="w-10 @[320px]:w-12 @[380px]:w-16 h-1 rounded-full appearance-none cursor-pointer accent-cyan-400"
+          style={{
+            background: `linear-gradient(90deg, #14b8a6 0%, #22d3ee ${pct}%, rgba(255,255,255,0.14) ${pct}%)`,
+          }}
+        />
+        <span className="hidden @[380px]:inline text-[9px] font-mono tabular-nums text-slate-400 w-6 text-right shrink-0">
+          {pct}%
+        </span>
+      </div>
 
       <div
         role="group"
@@ -317,45 +436,6 @@ function BinViewControls({
           <LayoutGrid className="w-3 h-3" />
         </button>
       </div>
-
-      {!hasSearch && (
-        <div
-          className="flex items-center gap-1 flex-1 min-w-0 max-w-[140px]"
-          title={`Tile / file size: ${tileSize}px (${pct}%)`}
-        >
-          <button
-            type="button"
-            onClick={() => onChangeTileSize(clamp(tileSize - 16, minSize, maxSize))}
-            className="text-slate-500 hover:text-teal-300 transition-colors shrink-0 p-0.5"
-            title="Smaller items"
-            aria-label="Decrease item size"
-          >
-            <Square className="w-2.5 h-2.5" />
-          </button>
-          <input
-            type="range"
-            min={minSize}
-            max={maxSize}
-            step={4}
-            value={tileSize}
-          onChange={(e) => onChangeTileSize(Number(e.target.value))}
-          aria-label="Item size"
-          className="w-full h-1 bg-white/[0.12] rounded-full appearance-none cursor-pointer accent-teal-400"
-        />
-        <button
-          type="button"
-          onClick={() => onChangeTileSize(clamp(tileSize + 16, minSize, maxSize))}
-          className="text-slate-400 hover:text-teal-300 transition-colors shrink-0 p-0.5"
-          title="Larger items"
-          aria-label="Increase item size"
-        >
-          <Square className="w-3.5 h-3.5" />
-        </button>
-          <span className="text-[9.5px] font-mono tabular-nums text-slate-500 w-7 text-right shrink-0">
-            {pct}%
-          </span>
-        </div>
-      )}
 
       {trailing}
     </div>
@@ -508,6 +588,90 @@ export function MediaBin({
   const [animCategory, setAnimCategory] = useState<AnimCategoryFilter>('All');
   const [stickerCategory, setStickerCategory] = useState<StickerCategoryFilter>('All');
 
+  // Unified persistent Favorites across every section
+  const [favoritesMap, setFavoritesMap] = useState<Record<string, boolean>>(() => {
+    try {
+      const raw = window.localStorage.getItem('hblvidedit.favorites.v1');
+      if (raw) {
+        const parsed = JSON.parse(raw) as Record<string, unknown>;
+        const clean: Record<string, boolean> = {};
+        for (const [k, v] of Object.entries(parsed)) {
+          if (v === true) clean[k] = true;
+        }
+        return clean;
+      }
+    } catch {
+      // ignore storage failure
+    }
+    return {};
+  });
+  const [favoriteStockItems, setFavoriteStockItems] = useState<Record<string, StockMediaItem>>(() => {
+    try {
+      const raw = window.localStorage.getItem('hblvidedit.favoriteStockItems.v1');
+      if (raw) return JSON.parse(raw) as Record<string, StockMediaItem>;
+    } catch {
+      // ignore storage failure
+    }
+    return {};
+  });
+  const [favoritesOnlySections, setFavoritesOnlySections] = useState<Record<FavoriteSection, boolean>>({
+    media: false,
+    stock: false,
+    music: false,
+    titles: false,
+    stickers: false,
+    sfx: false,
+    effects: false,
+    frames: false,
+    masks: false,
+    animations: false,
+    transitions: false,
+    backdrops: false,
+  });
+
+  const makeFavKey = (section: FavoriteSection, id: string) => `${section}:${id}`;
+  const isFavoriteItem = (section: FavoriteSection, id: string) =>
+    Boolean(favoritesMap[makeFavKey(section, id)]);
+  const toggleFavoriteItem = (section: FavoriteSection, id: string, stockItem?: StockMediaItem) => {
+    const key = makeFavKey(section, id);
+    const willBeFav = !favoritesMap[key];
+    setFavoritesMap((prev) => {
+      const next = { ...prev };
+      if (willBeFav) next[key] = true;
+      else delete next[key];
+      try {
+        window.localStorage.setItem('hblvidedit.favorites.v1', JSON.stringify(next));
+      } catch {
+        // ignore storage failure
+      }
+      return next;
+    });
+    if (section === 'stock') {
+      setFavoriteStockItems((prev) => {
+        const next = { ...prev };
+        if (willBeFav && stockItem) next[id] = stockItem;
+        else if (!willBeFav) delete next[id];
+        try {
+          window.localStorage.setItem('hblvidedit.favoriteStockItems.v1', JSON.stringify(next));
+        } catch {
+          // ignore storage failure
+        }
+        return next;
+      });
+    }
+  };
+  const toggleFavOnlySection = (section: FavoriteSection) => {
+    setFavoritesOnlySections((prev) => ({ ...prev, [section]: !prev[section] }));
+  };
+  const countSectionFavorites = (section: FavoriteSection) => {
+    const prefix = `${section}:`;
+    let count = 0;
+    for (const k of Object.keys(favoritesMap)) {
+      if (k.startsWith(prefix) && favoritesMap[k]) count++;
+    }
+    return count;
+  };
+
   // Dedicated search queries per section box
   const [mediaQuery, setMediaQuery] = useState('');
   const [titlesQuery, setTitlesQuery] = useState('');
@@ -552,17 +716,58 @@ export function MediaBin({
   const maskCatalog = MASK_PRESETS;
   const installedEffectSet = useMemo(() => new Set(downloadedEffectKeys), [downloadedEffectKeys]);
   const pendingEffects = useMemo(() => effectCatalog.filter(e => !e.builtIn && !installedEffectSet.has(makeFxStorageKey(e.id))), [effectCatalog, installedEffectSet]);
-  const filteredEffects = useMemo(() => effectCatalog.filter(e => (fxCategory === 'All' || e.category === fxCategory) && (!effectsQuery || e.label.toLowerCase().includes(effectsQuery.toLowerCase()) || e.description.toLowerCase().includes(effectsQuery.toLowerCase()))), [effectCatalog, fxCategory, effectsQuery]);
+  const filteredEffects = useMemo(
+    () =>
+      effectCatalog.filter(
+        (e) =>
+          (!favoritesOnlySections.effects || Boolean(favoritesMap[`effects:${e.id}`])) &&
+          (fxCategory === 'All' || e.category === fxCategory) &&
+          (!effectsQuery ||
+            e.label.toLowerCase().includes(effectsQuery.toLowerCase()) ||
+            e.description.toLowerCase().includes(effectsQuery.toLowerCase()))
+      ),
+    [effectCatalog, fxCategory, effectsQuery, favoritesOnlySections.effects, favoritesMap]
+  );
 
   const pendingFrames = useMemo(() => frameCatalog.filter(f => !f.builtIn && !installedEffectSet.has(makeFrameStorageKey(f.id))), [frameCatalog, installedEffectSet]);
-  const filteredFrames = useMemo(() => frameCatalog.filter(f => !framesQuery || f.label.toLowerCase().includes(framesQuery.toLowerCase()) || f.description.toLowerCase().includes(framesQuery.toLowerCase())), [frameCatalog, framesQuery]);
+  const filteredFrames = useMemo(
+    () =>
+      frameCatalog.filter(
+        (f) =>
+          (!favoritesOnlySections.frames || Boolean(favoritesMap[`frames:${f.id}`])) &&
+          (!framesQuery ||
+            f.label.toLowerCase().includes(framesQuery.toLowerCase()) ||
+            f.description.toLowerCase().includes(framesQuery.toLowerCase()))
+      ),
+    [frameCatalog, framesQuery, favoritesOnlySections.frames, favoritesMap]
+  );
 
   const pendingMasks = useMemo(() => maskCatalog.filter(m => !m.builtIn && !installedEffectSet.has(makeMaskStorageKey(m.id))), [maskCatalog, installedEffectSet]);
-  const filteredMasks = useMemo(() => maskCatalog.filter(m => !masksQuery || m.label.toLowerCase().includes(masksQuery.toLowerCase()) || m.description.toLowerCase().includes(masksQuery.toLowerCase())), [maskCatalog, masksQuery]);
+  const filteredMasks = useMemo(
+    () =>
+      maskCatalog.filter(
+        (m) =>
+          (!favoritesOnlySections.masks || Boolean(favoritesMap[`masks:${m.id}`])) &&
+          (!masksQuery ||
+            m.label.toLowerCase().includes(masksQuery.toLowerCase()) ||
+            m.description.toLowerCase().includes(masksQuery.toLowerCase()))
+      ),
+    [maskCatalog, masksQuery, favoritesOnlySections.masks, favoritesMap]
+  );
 
   const installedTransitions = useMemo(() => new Set(downloadedTransitionIds), [downloadedTransitionIds]);
   const pendingTransitions = useMemo(() => TRANSITIONS_CATALOG.filter(t => !t.builtIn && !installedTransitions.has(t.id)), [installedTransitions]);
-  const filteredTransitions = useMemo(() => TRANSITIONS_CATALOG.filter(t => !transitionsQuery || t.label.toLowerCase().includes(transitionsQuery.toLowerCase()) || t.description.toLowerCase().includes(transitionsQuery.toLowerCase())), [transitionsQuery]);
+  const filteredTransitions = useMemo(
+    () =>
+      TRANSITIONS_CATALOG.filter(
+        (t) =>
+          (!favoritesOnlySections.transitions || Boolean(favoritesMap[`transitions:${t.id}`])) &&
+          (!transitionsQuery ||
+            t.label.toLowerCase().includes(transitionsQuery.toLowerCase()) ||
+            t.description.toLowerCase().includes(transitionsQuery.toLowerCase()))
+      ),
+    [transitionsQuery, favoritesOnlySections.transitions, favoritesMap]
+  );
   const pendingAnimationsCount = useMemo(
     () => ANIMATION_PRESETS.filter((a) => a.id !== 'none' && !a.builtIn && !installedEffectSet.has(makeAnimationStorageKey(a.id))).length,
     [installedEffectSet]
@@ -799,13 +1004,15 @@ export function MediaBin({
   const mediaNeedle = mediaQuery.trim().toLowerCase();
   const filteredMediaAssets = useMemo(() => {
     const sorted = [...mediaAssets].sort(compareSerialWise);
-    if (!mediaNeedle) return sorted;
-    return sorted.filter(
-      (a) =>
+    return sorted.filter((a) => {
+      if (favoritesOnlySections.media && !favoritesMap[`media:${a.id}`]) return false;
+      if (!mediaNeedle) return true;
+      return (
         a.name.toLowerCase().includes(mediaNeedle) ||
         a.type.toLowerCase().includes(mediaNeedle)
-    );
-  }, [mediaAssets, mediaNeedle]);
+      );
+    });
+  }, [mediaAssets, mediaNeedle, favoritesOnlySections.media, favoritesMap]);
 
   const renderedMediaAssets = useMemo(() => {
     return filteredMediaAssets.slice(0, visibleMediaLimit);
@@ -975,6 +1182,12 @@ export function MediaBin({
               searchPlaceholder="Search media..."
               trailing={
                 <>
+                  <FavoritesFilterButton
+                    compact
+                    active={favoritesOnlySections.media}
+                    count={mediaAssets.filter((a) => Boolean(favoritesMap[`media:${a.id}`])).length}
+                    onClick={() => toggleFavOnlySection('media')}
+                  />
                   <button
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
@@ -1245,6 +1458,13 @@ export function MediaBin({
                         </div>
                       </div>
 
+                      <FavoriteStarButton
+                        size="sm"
+                        active={isFavoriteItem('media', asset.id)}
+                        onToggle={() => toggleFavoriteItem('media', asset.id)}
+                        label={asset.name}
+                      />
+
                       <button
                         type="button"
                         onClick={() => onAddAssetToTimeline(asset)}
@@ -1346,6 +1566,13 @@ export function MediaBin({
                             asset.type === 'image' ? defaultImageDuration : asset.duration
                           )}
                         </span>
+                        <FavoriteStarButton
+                          size="xs"
+                          active={isFavoriteItem('media', asset.id)}
+                          onToggle={() => toggleFavoriteItem('media', asset.id)}
+                          label={asset.name}
+                          className={`absolute top-1.5 right-8 ${isFavoriteItem('media', asset.id) ? 'opacity-100' : 'opacity-90 @[220px]:opacity-0 group-hover:opacity-100 focus:opacity-100'} transition-opacity`}
+                        />
                         <button
                           type="button"
                           onClick={() => onAddAssetToTimeline(asset)}
@@ -1486,22 +1713,29 @@ export function MediaBin({
                 ))}
               </div>
 
-              <button
-                type="button"
-                onClick={() => {
-                  const nextLic: StockLicenseMode = stockLicenseMode === 'cc0' ? 'all' : 'cc0';
-                  setStockLicenseMode(nextLic);
-                  void runStockSearch({ query: stockQueryInput, license: nextLic, page: 1 });
-                }}
-                title="Toggle strict CC0 / Public Domain zero-attribution filter"
-                className={`px-2 py-1 text-[10px] font-medium rounded border transition-colors ${
-                  stockLicenseMode === 'cc0'
-                    ? 'bg-emerald-500/20 border-emerald-400/45 text-emerald-200'
-                    : 'bg-[#07090F] border-white/[0.08] text-slate-400 hover:text-white'
-                }`}
-              >
-                {stockLicenseMode === 'cc0' ? 'CC0 / PD Only' : 'All Free'}
-              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <FavoritesFilterButton
+                  active={favoritesOnlySections.stock}
+                  count={Object.keys(favoriteStockItems).length}
+                  onClick={() => toggleFavOnlySection('stock')}
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextLic: StockLicenseMode = stockLicenseMode === 'cc0' ? 'all' : 'cc0';
+                    setStockLicenseMode(nextLic);
+                    void runStockSearch({ query: stockQueryInput, license: nextLic, page: 1 });
+                  }}
+                  title="Toggle strict CC0 / Public Domain zero-attribution filter"
+                  className={`px-2 py-1 text-[10px] font-medium rounded border transition-colors ${
+                    stockLicenseMode === 'cc0'
+                      ? 'bg-emerald-500/20 border-emerald-400/45 text-emerald-200'
+                      : 'bg-[#07090F] border-white/[0.08] text-slate-400 hover:text-white'
+                  }`}
+                >
+                  {stockLicenseMode === 'cc0' ? 'CC0 / PD Only' : 'All Free'}
+                </button>
+              </div>
             </div>
 
             <div className="flex items-center gap-1 overflow-x-auto studio-scroll-thin pb-0.5">
@@ -1543,23 +1777,46 @@ export function MediaBin({
               </div>
             )}
 
-            {isStockLoading && stockItems.length === 0 ? (
-              <div className="py-12 flex flex-col items-center justify-center gap-2 text-xs text-slate-400">
-                <Loader2 className="w-5 h-5 text-emerald-400 animate-spin" />
-                <span>Searching free stock videos & images...</span>
-              </div>
-            ) : stockItems.length === 0 ? (
-              <div className="py-10 px-3 text-center text-xs text-slate-500 space-y-1.5">
-                <div>No copyright-free results found for "{stockActiveQuery}".</div>
-                <div className="text-[11px] text-slate-600">
-                  Try broader English keywords like nature, city, ocean, sunset, or tech.
-                </div>
-              </div>
-            ) : (
+            {(() => {
+              const displayedStockItems = favoritesOnlySections.stock
+                ? Object.values(favoriteStockItems).filter(
+                    (it) =>
+                      (stockTypeFilter === 'all' || it.type === stockTypeFilter) &&
+                      (!stockQueryInput.trim() ||
+                        it.title.toLowerCase().includes(stockQueryInput.trim().toLowerCase()) ||
+                        it.source.toLowerCase().includes(stockQueryInput.trim().toLowerCase()))
+                  )
+                : stockItems;
+
+              if (isStockLoading && displayedStockItems.length === 0 && !favoritesOnlySections.stock) {
+                return (
+                  <div className="py-12 flex flex-col items-center justify-center gap-2 text-xs text-slate-400">
+                    <Loader2 className="w-5 h-5 text-emerald-400 animate-spin" />
+                    <span>Searching free stock videos & images...</span>
+                  </div>
+                );
+              }
+              if (displayedStockItems.length === 0) {
+                return (
+                  <div className="py-10 px-3 text-center text-xs text-slate-500 space-y-1.5">
+                    <div>
+                      {favoritesOnlySections.stock
+                        ? 'No favorite stock clips yet. Click ★ on any stock video or image.'
+                        : `No copyright-free results found for "${stockActiveQuery}".`}
+                    </div>
+                    {!favoritesOnlySections.stock && (
+                      <div className="text-[11px] text-slate-600">
+                        Try broader English keywords like nature, city, ocean, sunset, or tech.
+                      </div>
+                    )}
+                  </div>
+                );
+              }
+              return (
               <>
                 {viewModesByTab.stock === 'list' ? (
                   <div className="space-y-2">
-                    {stockItems.map((item) => {
+                    {displayedStockItems.map((item) => {
                       const isBusy = Boolean(busyStockIds[item.id]);
                       const isAdded = Boolean(importedStockIds[item.id]);
                       return (
@@ -1617,6 +1874,12 @@ export function MediaBin({
                             </div>
                           </div>
                           <div className="flex items-center gap-1 shrink-0">
+                            <FavoriteStarButton
+                              size="sm"
+                              active={isFavoriteItem('stock', item.id)}
+                              onToggle={() => toggleFavoriteItem('stock', item.id, item)}
+                              label={item.title}
+                            />
                             <button
                               type="button"
                               disabled={isBusy}
@@ -1642,7 +1905,7 @@ export function MediaBin({
                     className="grid gap-2"
                     style={{ gridTemplateColumns: `repeat(auto-fill, minmax(${binTileSize}px, 1fr))` }}
                   >
-                    {stockItems.map((item) => {
+                    {displayedStockItems.map((item) => {
                       const isBusy = Boolean(busyStockIds[item.id]);
                       const isAdded = Boolean(importedStockIds[item.id]);
 
@@ -1699,6 +1962,13 @@ export function MediaBin({
                               </span>
                             )}
 
+                            <FavoriteStarButton
+                              size="xs"
+                              active={isFavoriteItem('stock', item.id)}
+                              onToggle={() => toggleFavoriteItem('stock', item.id, item)}
+                              label={item.title}
+                              className="absolute top-1 right-8"
+                            />
                             <button
                               type="button"
                               onClick={() => setPreviewStockItem(item)}
@@ -1772,7 +2042,7 @@ export function MediaBin({
                   </div>
                 )}
 
-                {stockHasMore && (
+                {!favoritesOnlySections.stock && stockHasMore && (
                   <div className="pt-1 flex justify-center">
                     <button
                       type="button"
@@ -1796,7 +2066,8 @@ export function MediaBin({
                   </div>
                 )}
               </>
-            )}
+              );
+            })()}
           </div>
 
           {previewStockItem && (
@@ -1890,34 +2161,7 @@ export function MediaBin({
 
       {tab === 'titles' && (
         <div className="flex-1 flex flex-col min-h-0">
-          <div className="px-2 @[250px]:px-3 pt-2.5 pb-2 border-b border-white/[0.08] space-y-2">
-            <div className="grid grid-cols-2 gap-1 p-1 bg-[#07090F] rounded-lg border border-white/[0.06]">
-              <button
-                type="button"
-                onClick={() => setTitlesSubTab('titles')}
-                className={`glow-btn py-1 px-2 text-[11px] font-medium rounded border border-transparent whitespace-nowrap flex items-center justify-center gap-1.5 ${
-                  titlesSubTab === 'titles'
-                    ? 'bg-[#1A2130] text-sky-200'
-                    : 'text-slate-400 hover:text-white'
-                }`}
-              >
-                <Type className="w-3 h-3 shrink-0" />
-                <span>Titles</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setTitlesSubTab('captions')}
-                className={`glow-btn py-1 px-2 text-[11px] font-medium rounded border border-transparent whitespace-nowrap flex items-center justify-center gap-1.5 ${
-                  titlesSubTab === 'captions'
-                    ? 'bg-[#1A2130] text-sky-200'
-                    : 'text-slate-400 hover:text-white'
-                }`}
-              >
-                <Captions className="w-3 h-3 shrink-0" />
-                <span>Captions ({captionCount})</span>
-              </button>
-            </div>
-
+          <div className="px-2 @[250px]:px-3 pt-2 pb-2 border-b border-white/[0.08] space-y-1.5">
             {titlesSubTab === 'titles' ? (
               <div className="space-y-1.5">
                 <BinViewControls
@@ -1928,19 +2172,57 @@ export function MediaBin({
                   searchValue={titlesQuery}
                   onSearchChange={setTitlesQuery}
                   searchPlaceholder="Search titles..."
+                  afterSearch={
+                    <div
+                      role="group"
+                      aria-label="Text section"
+                      className="flex items-center gap-0.5 p-0.5 rounded-md bg-[#07090F] border border-white/[0.08] shrink-0"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setTitlesSubTab('titles')}
+                        title="Titles & Lower Thirds"
+                        className="glow-btn h-5.5 px-1.5 text-[10px] font-medium rounded border border-transparent whitespace-nowrap flex items-center gap-1 bg-[#1A2130] text-sky-200"
+                      >
+                        <Type className="w-3 h-3 shrink-0" />
+                        <span className="hidden @[360px]:inline">Titles</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setTitlesSubTab('captions')}
+                        title={`Captions (${captionCount})`}
+                        className="glow-btn h-5.5 px-1.5 text-[10px] font-medium rounded border border-transparent whitespace-nowrap flex items-center gap-1 text-slate-400 hover:text-white"
+                      >
+                        <Captions className="w-3 h-3 shrink-0" />
+                        <span className="hidden @[360px]:inline">Captions</span>
+                        {captionCount > 0 && (
+                          <span className="text-[9px] font-mono text-sky-300">{captionCount}</span>
+                        )}
+                      </button>
+                    </div>
+                  }
                 />
 
                 <div className="flex items-center gap-1 overflow-x-auto studio-scroll-thin pb-1">
+                  <FavoritesFilterButton
+                    active={favoritesOnlySections.titles}
+                    count={countSectionFavorites('titles')}
+                    onClick={() => toggleFavOnlySection('titles')}
+                  />
                   {(
                     [
                       'All',
-                      'Cinematic',
-                      'Minimal',
-                      'Neon',
-                      'Dynamic',
-                      'Social',
-                      'Neon Glow',
-                      'Retro',
+                      'Lower Thirds',
+                      'Titles',
+                      'Gaming',
+                      'Subscribe',
+                      'WhatsApp',
+                      'TikTok',
+                      'Facebook',
+                      'Instagram',
+                      'YouTube',
+                      'News',
+                      'Urdu / RTL',
                     ] as TitleCategoryFilter[]
                   ).map((cat) => (
                     <button
@@ -1960,16 +2242,48 @@ export function MediaBin({
               </div>
             ) : (
               <div className="space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] text-slate-400">Auto Captions & Subtitles</span>
+                <div className="flex items-center gap-1 min-w-0">
+                  <SectionSearchBar
+                    value={titlesQuery}
+                    onChange={setTitlesQuery}
+                    placeholder="Search captions..."
+                    compact
+                  />
+                  <div
+                    role="group"
+                    aria-label="Text section"
+                    className="flex items-center gap-0.5 p-0.5 rounded-md bg-[#07090F] border border-white/[0.08] shrink-0"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setTitlesSubTab('titles')}
+                      title="Titles & Lower Thirds"
+                      className="glow-btn h-5.5 px-1.5 text-[10px] font-medium rounded border border-transparent whitespace-nowrap flex items-center gap-1 text-slate-400 hover:text-white"
+                    >
+                      <Type className="w-3 h-3 shrink-0" />
+                      <span className="hidden @[360px]:inline">Titles</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTitlesSubTab('captions')}
+                      title={`Captions (${captionCount})`}
+                      className="glow-btn h-5.5 px-1.5 text-[10px] font-medium rounded border border-transparent whitespace-nowrap flex items-center gap-1 bg-[#1A2130] text-sky-200"
+                    >
+                      <Captions className="w-3 h-3 shrink-0" />
+                      <span className="hidden @[360px]:inline">Captions</span>
+                      {captionCount > 0 && (
+                        <span className="text-[9px] font-mono text-sky-300">{captionCount}</span>
+                      )}
+                    </button>
+                  </div>
                   {captionCount > 0 && (
                     <button
                       type="button"
                       onClick={onClearCaptions}
-                      className="glow-btn px-2 py-0.5 rounded text-[11px] text-rose-300 hover:text-rose-200 border border-transparent"
+                      className="glow-btn h-6.5 px-1.5 rounded text-[10px] text-rose-300 hover:text-rose-200 border border-rose-500/30 bg-rose-500/10 shrink-0"
                       title="Clear all captions"
                     >
-                      Clear All
+                      Clear
                     </button>
                   )}
                 </div>
@@ -2091,14 +2405,29 @@ export function MediaBin({
                     : undefined
                 }
               >
-                {TITLE_AND_LOWER_THIRD_TEMPLATES.filter(
-                  (tpl) =>
-                    (titleCategory === 'All' || tpl.category === titleCategory) &&
-                    (!titlesQuery ||
-                      tpl.name.toLowerCase().includes(titlesQuery.toLowerCase()) ||
-                      tpl.category.toLowerCase().includes(titlesQuery.toLowerCase()))
-                ).map((tpl) =>
-                  viewModesByTab.titles === 'grid' ? (
+                {TITLE_AND_LOWER_THIRD_TEMPLATES.filter((tpl) => {
+                  if (favoritesOnlySections.titles && !isFavoriteItem('titles', tpl.id)) return false;
+                  const catLower = titleCategory.toLowerCase();
+                  const matchesCategory =
+                    titleCategory === 'All' ||
+                    tpl.category === titleCategory ||
+                    Boolean(tpl.tags?.some((t) => t.toLowerCase() === catLower)) ||
+                    tpl.name.toLowerCase().includes(catLower) ||
+                    tpl.subtitle.toLowerCase().includes(catLower);
+                  const q = titlesQuery.trim().toLowerCase();
+                  const matchesQuery =
+                    !q ||
+                    tpl.name.toLowerCase().includes(q) ||
+                    tpl.subtitle.toLowerCase().includes(q) ||
+                    tpl.category.toLowerCase().includes(q) ||
+                    tpl.config.text.toLowerCase().includes(q) ||
+                    Boolean(tpl.tags?.some((t) => t.toLowerCase().includes(q)));
+                  return matchesCategory && matchesQuery;
+                }).map((tpl) => {
+                  const badgeBg = tpl.config.captionBgColor || 'rgba(10, 12, 16, 0.92)';
+                  const accentColor = tpl.config.captionOutlineColor || tpl.config.color || '#38BDF8';
+                  const isRtlTpl = tpl.config.textDirection === 'rtl';
+                  return viewModesByTab.titles === 'grid' ? (
                     <div
                       key={tpl.id}
                       draggable
@@ -2117,42 +2446,62 @@ export function MediaBin({
                       className={`glow-card group rounded-lg bg-[#141822] hover:bg-[#1B212F] border border-white/[0.06] cursor-grab active:cursor-grabbing flex flex-col justify-between overflow-hidden ${
                         isCompactTile ? 'p-1.5 gap-1.5' : 'p-2 gap-2'
                       }`}
-                      title={`${tpl.name} — Double-click to preview, click + to add, or drag onto timeline`}
+                      title={`${tpl.name} (${tpl.subtitle}) — Double-click to preview, click + to add, or drag onto timeline`}
                     >
                       <div
-                        className="w-full rounded bg-[#0A0C10] border border-white/[0.06] flex items-center justify-center px-1.5 overflow-hidden text-center"
-                        style={{ height: `${Math.round(clamp(binTileSize * 0.44, 38, 92))}px` }}
+                        className="w-full rounded bg-[#07090F] border flex items-center justify-center px-1.5 overflow-hidden text-center relative"
+                        style={{
+                          height: `${Math.round(clamp(binTileSize * 0.46, 40, 94))}px`,
+                          borderColor: `${accentColor}45`,
+                          background: `linear-gradient(135deg, ${badgeBg}, rgba(7, 9, 15, 0.96))`,
+                        }}
                       >
                         <span
-                          className="font-bold truncate leading-tight"
+                          className="absolute left-0 top-0 bottom-0 w-1 opacity-90"
+                          style={{ backgroundColor: accentColor }}
+                        />
+                        <span
+                          dir={isRtlTpl ? 'rtl' : 'ltr'}
+                          className="font-bold truncate leading-tight px-1"
                           style={{
-                            fontSize: `${Math.round(clamp(binTileSize * 0.11, 10, 17))}px`,
+                            fontSize: `${Math.round(clamp(binTileSize * 0.105, 10, 16))}px`,
                             color: tpl.config.color || '#FFFFFF',
+                            textShadow: `0 1px 6px ${accentColor}55`,
                           }}
                         >
                           {tpl.config.text || tpl.name}
                         </span>
                       </div>
                       <div className="min-w-0 flex items-center justify-between gap-1">
-                        <div className="min-w-0">
+                        <div className="min-w-0 flex-1">
                           <div className={`${isCompactTile ? 'text-[10px]' : 'text-[11px]'} font-semibold text-slate-200 truncate`}>
                             {tpl.name}
                           </div>
                           {!isCompactTile && (
-                            <div className="text-[9.5px] text-slate-500 truncate">{tpl.category}</div>
+                            <div className="text-[9.5px] text-slate-400 truncate">
+                              {tpl.tags?.[0] ?? tpl.category} · {tpl.subtitle}
+                            </div>
                           )}
                         </div>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onAddTitleTemplate(tpl.name, tpl.config);
-                          }}
-                          className="glow-btn w-6 h-6 rounded bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/40 text-sky-100 flex items-center justify-center shrink-0"
-                          title="Add title"
-                        >
-                          <Plus className="w-3 h-3" />
-                        </button>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <FavoriteStarButton
+                            size="xs"
+                            active={isFavoriteItem('titles', tpl.id)}
+                            onToggle={() => toggleFavoriteItem('titles', tpl.id)}
+                            label={tpl.name}
+                          />
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onAddTitleTemplate(tpl.name, tpl.config);
+                            }}
+                            className="glow-btn w-6 h-6 rounded bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/40 text-sky-100 flex items-center justify-center shrink-0"
+                            title="Add title"
+                          >
+                            <Plus className="w-3 h-3" />
+                          </button>
+                        </div>
                       </div>
                     </div>
                   ) : (
@@ -2176,7 +2525,7 @@ export function MediaBin({
                       className="glow-card rounded-lg bg-[#141822] border border-white/[0.06] cursor-grab active:cursor-grabbing"
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <div className="min-w-0">
+                        <div className="min-w-0 flex-1">
                           <div className={`${isLargeTile ? 'text-[13px]' : isCompactTile ? 'text-[11px]' : 'text-xs'} font-semibold text-slate-200 truncate`}>
                             {tpl.name}
                           </div>
@@ -2184,18 +2533,26 @@ export function MediaBin({
                             {tpl.category} · {tpl.config.text}
                           </div>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => onAddTitleTemplate(tpl.name, tpl.config)}
-                          className="glow-btn px-2.5 py-1 rounded-md bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/45 text-[11px] font-semibold text-sky-100 flex items-center gap-1 shrink-0"
-                        >
-                          <Plus className="w-3 h-3" />
-                          <span>Add</span>
-                        </button>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <FavoriteStarButton
+                            size="sm"
+                            active={isFavoriteItem('titles', tpl.id)}
+                            onToggle={() => toggleFavoriteItem('titles', tpl.id)}
+                            label={tpl.name}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => onAddTitleTemplate(tpl.name, tpl.config)}
+                            className="glow-btn px-2.5 py-1 rounded-md bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/45 text-[11px] font-semibold text-sky-100 flex items-center gap-1 shrink-0"
+                          >
+                            <Plus className="w-3 h-3" />
+                            <span>Add</span>
+                          </button>
+                        </div>
                       </div>
                     </div>
-                  )
-                )}
+                  );
+                })}
               </div>
             ) : (
               <div className="space-y-2">
@@ -2206,7 +2563,15 @@ export function MediaBin({
                   </div>
                 ) : (
                   <div className="space-y-1.5">
-                    {captionClips.map((c, idx) => (
+                    {captionClips
+                      .filter(
+                        (c) =>
+                          !titlesQuery.trim() ||
+                          (c.textConfig?.text || c.name || '')
+                            .toLowerCase()
+                            .includes(titlesQuery.trim().toLowerCase())
+                      )
+                      .map((c, idx) => (
                       <div
                         key={c.id}
                         className="glow-card p-2 rounded-lg bg-[#141822] border border-white/[0.06] flex items-center gap-2"
@@ -2256,9 +2621,15 @@ export function MediaBin({
               searchPlaceholder="Search stickers..."
             />
             <div className="flex items-center gap-1 overflow-x-auto studio-scroll-thin pb-1">
+              <FavoritesFilterButton
+                active={favoritesOnlySections.stickers}
+                count={countSectionFavorites('stickers')}
+                onClick={() => toggleFavOnlySection('stickers')}
+              />
               {(
                 [
                   'All',
+                  'Trending',
                   'Subscribe',
                   'Social',
                   'Audio Wave',
@@ -2293,6 +2664,7 @@ export function MediaBin({
               }
             >
               {FAMOUS_STICKERS.filter((s) => {
+                if (favoritesOnlySections.stickers && !isFavoriteItem('stickers', s.id)) return false;
                 if (stickerCategory !== 'All' && s.category !== stickerCategory) return false;
                 const q = stickersQuery.trim().toLowerCase();
                 if (!q) return true;
@@ -2348,9 +2720,16 @@ export function MediaBin({
                       }`}
                     >
                       <div
-                        className="w-full rounded-md bg-[#0A0C10] border border-white/[0.06] flex items-center justify-center overflow-hidden px-1"
+                        className="relative w-full rounded-md bg-[#0A0C10] border border-white/[0.06] flex items-center justify-center overflow-hidden px-1.5"
                         style={{ height: `${Math.round(clamp(binTileSize * 0.56, 44, 118))}px` }}
                       >
+                        <FavoriteStarButton
+                          size="xs"
+                          active={isFavoriteItem('stickers', stk.id)}
+                          onToggle={() => toggleFavoriteItem('stickers', stk.id)}
+                          label={stk.label}
+                          className={`absolute top-1 right-1 z-10 ${isFavoriteItem('stickers', stk.id) ? 'opacity-100' : 'opacity-80 @[220px]:opacity-0 group-hover:opacity-100 focus:opacity-100'} transition-opacity`}
+                        />
                         {isSub ? (
                           <div
                             className="rounded-full flex items-center justify-center font-bold tracking-wide border max-w-full truncate"
@@ -2366,6 +2745,27 @@ export function MediaBin({
                               {stk.subscribeVariant === 'urdu-bell' ? 'سبسکرائب' : 'SUBSCRIBE'}
                             </span>
                           </div>
+                        ) : (stk.kind === 'pill-badge' || stk.kind === 'neon-tag' || stk.kind === 'callout-stamp') ? (
+                          <div
+                            className={`flex items-center justify-center gap-1 font-extrabold tracking-wide max-w-full truncate border ${
+                              stk.kind === 'pill-badge' ? 'rounded-full' : 'rounded-md'
+                            }`}
+                            style={{
+                              background:
+                                stk.kind === 'neon-tag'
+                                  ? 'rgba(9, 13, 24, 0.92)'
+                                  : `linear-gradient(135deg, ${stk.primaryColor}, ${stk.accentColor})`,
+                              borderColor: stk.kind === 'neon-tag' ? stk.primaryColor : stk.accentColor,
+                              borderStyle: stk.kind === 'callout-stamp' ? 'dashed' : 'solid',
+                              color: stk.textColor || '#FFFFFF',
+                              padding: `${Math.round(clamp(binTileSize * 0.038, 3, 7))}px ${Math.round(clamp(binTileSize * 0.07, 6, 14))}px`,
+                              fontSize: `${Math.round(clamp(binTileSize * 0.082, 8, 12))}px`,
+                              boxShadow: stk.kind === 'neon-tag' ? `0 0 10px ${stk.primaryColor}44` : undefined,
+                            }}
+                          >
+                            {stk.emoji && <span className="shrink-0">{stk.emoji}</span>}
+                            <span className="truncate">{stk.label}</span>
+                          </div>
                         ) : (
                           <span
                             style={{
@@ -2373,7 +2773,7 @@ export function MediaBin({
                               lineHeight: 1,
                             }}
                           >
-                            {stk.emoji}
+                            {stk.emoji || stk.label}
                           </span>
                         )}
                       </div>
@@ -2455,7 +2855,7 @@ export function MediaBin({
                             background: `radial-gradient(circle at 30% 30%, ${stk.accentColor}44, #090C14)`,
                           }}
                         >
-                          {stk.emoji}
+                          {stk.emoji || '✨'}
                         </div>
                       )}
                       <div className="min-w-0">
@@ -2468,18 +2868,26 @@ export function MediaBin({
                       </div>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() => onAddSticker(stk)}
-                      className={`glow-btn px-2.5 py-1 rounded border text-[11px] font-semibold flex items-center gap-1 shrink-0 ${
-                        isSub
-                          ? 'bg-teal-500/18 hover:bg-teal-500/30 border-teal-400/40 text-teal-100'
-                          : 'bg-white/[0.06] hover:bg-white/[0.12] border-white/[0.14] text-slate-100'
-                      }`}
-                    >
-                      <Plus className="w-3 h-3" />
-                      <span>Add</span>
-                    </button>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <FavoriteStarButton
+                        size="sm"
+                        active={isFavoriteItem('stickers', stk.id)}
+                        onToggle={() => toggleFavoriteItem('stickers', stk.id)}
+                        label={stk.label}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => onAddSticker(stk)}
+                        className={`glow-btn px-2.5 py-1 rounded border text-[11px] font-semibold flex items-center gap-1 shrink-0 ${
+                          isSub
+                            ? 'bg-teal-500/18 hover:bg-teal-500/30 border-teal-400/40 text-teal-100'
+                            : 'bg-white/[0.06] hover:bg-white/[0.12] border-white/[0.14] text-slate-100'
+                        }`}
+                      >
+                        <Plus className="w-3 h-3" />
+                        <span>Add</span>
+                      </button>
+                    </div>
                   </div>
                 );
               })}
@@ -2501,6 +2909,11 @@ export function MediaBin({
               searchPlaceholder="Search SFX..."
             />
             <div className="flex items-center gap-1 overflow-x-auto studio-scroll-thin pb-1">
+              <FavoritesFilterButton
+                active={favoritesOnlySections.sfx}
+                count={countSectionFavorites('sfx')}
+                onClick={() => toggleFavOnlySection('sfx')}
+              />
               {(['All', 'UI Clicks', 'Whooshes', 'Impacts', 'Transitions', 'Bells', 'Glitches'] as SfxCategoryFilter[]).map(
                 (cat) => (
                   <button
@@ -2531,6 +2944,7 @@ export function MediaBin({
             >
               {FAMOUS_SFX_CATALOG.filter(
                 (sfx) =>
+                  (!favoritesOnlySections.sfx || isFavoriteItem('sfx', sfx.id)) &&
                   (sfxCategory === 'All' || sfx.category === sfxCategory) &&
                   (!sfxQuery ||
                     sfx.label.toLowerCase().includes(sfxQuery.toLowerCase()) ||
@@ -2580,15 +2994,23 @@ export function MediaBin({
                         >
                           {isPlaying ? <Square className="w-3 h-3 fill-current" /> : <Play className="w-3 h-3 ml-0.5 fill-current" />}
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => onAddSfxToTimeline?.(sfx.id)}
-                          disabled={!hasRenderableClips}
-                          className="glow-btn w-6 h-6 rounded bg-emerald-500/20 hover:bg-emerald-500/35 border border-emerald-400/40 text-emerald-100 flex items-center justify-center shrink-0 disabled:opacity-40"
-                          title="Add sound effect to audio track"
-                        >
-                          <Plus className="w-3 h-3" />
-                        </button>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <FavoriteStarButton
+                            size="xs"
+                            active={isFavoriteItem('sfx', sfx.id)}
+                            onToggle={() => toggleFavoriteItem('sfx', sfx.id)}
+                            label={sfx.label}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => onAddSfxToTimeline?.(sfx.id)}
+                            disabled={!hasRenderableClips}
+                            className="glow-btn w-6 h-6 rounded bg-emerald-500/20 hover:bg-emerald-500/35 border border-emerald-400/40 text-emerald-100 flex items-center justify-center shrink-0 disabled:opacity-40"
+                            title="Add sound effect to audio track"
+                          >
+                            <Plus className="w-3 h-3" />
+                          </button>
+                        </div>
                       </div>
                       <div className="min-w-0">
                         <div className={`${isCompactTile ? 'text-[10px]' : 'text-xs'} font-semibold text-slate-200 truncate`}>
@@ -2650,20 +3072,28 @@ export function MediaBin({
                       </div>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (onAddSfxToTimeline) {
-                          onAddSfxToTimeline(sfx.id);
-                        }
-                      }}
-                      disabled={!hasRenderableClips}
-                      className="glow-btn px-2.5 py-1 rounded bg-emerald-500/20 hover:bg-emerald-500/35 border border-emerald-400/40 text-[11px] font-semibold text-emerald-100 flex items-center gap-1 shrink-0 disabled:opacity-40"
-                      title="Add sound effect to audio track"
-                    >
-                      <Plus className="w-3 h-3" />
-                      <span>Add</span>
-                    </button>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <FavoriteStarButton
+                        size="sm"
+                        active={isFavoriteItem('sfx', sfx.id)}
+                        onToggle={() => toggleFavoriteItem('sfx', sfx.id)}
+                        label={sfx.label}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (onAddSfxToTimeline) {
+                            onAddSfxToTimeline(sfx.id);
+                          }
+                        }}
+                        disabled={!hasRenderableClips}
+                        className="glow-btn px-2.5 py-1 rounded bg-emerald-500/20 hover:bg-emerald-500/35 border border-emerald-400/40 text-[11px] font-semibold text-emerald-100 flex items-center gap-1 shrink-0 disabled:opacity-40"
+                        title="Add sound effect to audio track"
+                      >
+                        <Plus className="w-3 h-3" />
+                        <span>Add</span>
+                      </button>
+                    </div>
                   </div>
                 );
               })}
@@ -2686,6 +3116,11 @@ export function MediaBin({
             />
             {/* Emotion Category Filter Tabs */}
             <div className="flex items-center gap-1 overflow-x-auto studio-scroll-thin pb-1">
+              <FavoritesFilterButton
+                active={favoritesOnlySections.music}
+                count={countSectionFavorites('music')}
+                onClick={() => toggleFavOnlySection('music')}
+              />
               {(
                 [
                   'All',
@@ -2735,6 +3170,7 @@ export function MediaBin({
             >
             {FAMOUS_MUSIC_CATALOG.filter(
               (track) =>
+                (!favoritesOnlySections.music || isFavoriteItem('music', track.id)) &&
                 (musicCategory === 'All' || track.category === musicCategory) &&
                 (!musicQuery ||
                   track.label.toLowerCase().includes(musicQuery.toLowerCase()) ||
@@ -2798,19 +3234,27 @@ export function MediaBin({
                         <Play className="w-3 h-3 ml-0.5 fill-current" />
                       )}
                     </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onAddMusicToTimeline?.(
-                          track.id,
-                          selectedDuration === 0 ? undefined : selectedDuration
-                        )
-                      }
-                      className="glow-btn w-6 h-6 rounded bg-violet-500/25 hover:bg-violet-500/40 border border-violet-400/40 text-violet-100 flex items-center justify-center shrink-0"
-                      title="Add BGM to timeline"
-                    >
-                      <Plus className="w-3 h-3" />
-                    </button>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <FavoriteStarButton
+                        size="xs"
+                        active={isFavoriteItem('music', track.id)}
+                        onToggle={() => toggleFavoriteItem('music', track.id)}
+                        label={track.label}
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onAddMusicToTimeline?.(
+                            track.id,
+                            selectedDuration === 0 ? undefined : selectedDuration
+                          )
+                        }
+                        className="glow-btn w-6 h-6 rounded bg-violet-500/25 hover:bg-violet-500/40 border border-violet-400/40 text-violet-100 flex items-center justify-center shrink-0"
+                        title="Add BGM to timeline"
+                      >
+                        <Plus className="w-3 h-3" />
+                      </button>
+                    </div>
                   </div>
                   <div className="min-w-0">
                     <div className={`${isCompactTile ? 'text-[10px]' : 'text-xs'} font-semibold text-slate-100 truncate`}>
@@ -2898,6 +3342,12 @@ export function MediaBin({
                         </p>
                       </div>
                     </div>
+                    <FavoriteStarButton
+                      size="sm"
+                      active={isFavoriteItem('music', track.id)}
+                      onToggle={() => toggleFavoriteItem('music', track.id)}
+                      label={track.label}
+                    />
                   </div>
 
                   {/* Duration Selector & Add BGM Button */}
@@ -3024,6 +3474,11 @@ export function MediaBin({
 
                   {/* Interactive Category Filter Bar */}
                   <div className="flex items-center gap-1 overflow-x-auto studio-scroll-thin pb-1">
+                    <FavoritesFilterButton
+                      active={favoritesOnlySections.effects}
+                      count={countSectionFavorites('effects')}
+                      onClick={() => toggleFavOnlySection('effects')}
+                    />
                     {(['All', 'Glow', 'Blur', 'Mosaic', 'Cinema', 'Glitch', 'Stylize'] as FxCategoryFilter[]).map(
                       (cat) => (
                         <button
@@ -3137,6 +3592,12 @@ export function MediaBin({
                                 {fx.category} · {fx.description}
                               </div>
                             </div>
+                            <FavoriteStarButton
+                              size="xs"
+                              active={isFavoriteItem('effects', fx.id)}
+                              onToggle={() => toggleFavoriteItem('effects', fx.id)}
+                              label={fx.label}
+                            />
                           </div>
 
                           {isReady ? (
@@ -3182,13 +3643,20 @@ export function MediaBin({
             {fxSubTab === 'frames' && (
               <>
                 <div className="space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-medium text-slate-200">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-slate-200 truncate">
                       Electro & Studio Frames
                     </span>
-                    <span className="text-[11px] font-mono text-slate-500">
-                      {frameCatalog.length - pendingFrames.length}/{frameCatalog.length}
-                    </span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <FavoritesFilterButton
+                        active={favoritesOnlySections.frames}
+                        count={countSectionFavorites('frames')}
+                        onClick={() => toggleFavOnlySection('frames')}
+                      />
+                      <span className="text-[11px] font-mono text-slate-500">
+                        {frameCatalog.length - pendingFrames.length}/{frameCatalog.length}
+                      </span>
+                    </div>
                   </div>
 
                   {pendingFrames.length > 0 && (
@@ -3285,6 +3753,12 @@ export function MediaBin({
                                 {frame.description}
                               </div>
                             </div>
+                            <FavoriteStarButton
+                              size="xs"
+                              active={isFavoriteItem('frames', frame.id)}
+                              onToggle={() => toggleFavoriteItem('frames', frame.id)}
+                              label={frame.label}
+                            />
                           </div>
 
                           {isReady ? (
@@ -3317,18 +3791,25 @@ export function MediaBin({
             {fxSubTab === 'masks' && (
               <>
                 <div className="space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-medium text-slate-200">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-slate-200 truncate">
                       Video Masks & Custom PNG
                     </span>
-                    <button
-                      type="button"
-                      onClick={onOpenCustomMaskModal}
-                      className="glow-btn px-2.5 py-1 rounded-md text-[11px] font-medium text-sky-200 bg-sky-500/15 border border-sky-400/35 hover:bg-sky-500/25 flex items-center gap-1"
-                    >
-                      <Plus className="w-3 h-3" />
-                      <span>Custom PNG</span>
-                    </button>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <FavoritesFilterButton
+                        active={favoritesOnlySections.masks}
+                        count={countSectionFavorites('masks')}
+                        onClick={() => toggleFavOnlySection('masks')}
+                      />
+                      <button
+                        type="button"
+                        onClick={onOpenCustomMaskModal}
+                        className="glow-btn px-2.5 py-1 rounded-md text-[11px] font-medium text-sky-200 bg-sky-500/15 border border-sky-400/35 hover:bg-sky-500/25 flex items-center gap-1"
+                      >
+                        <Plus className="w-3 h-3" />
+                        <span>Custom PNG</span>
+                      </button>
+                    </div>
                   </div>
 
                   {pendingMasks.length > 0 && (
@@ -3407,29 +3888,37 @@ export function MediaBin({
                         }`}
                       >
                         <div className="flex items-start justify-between gap-2">
-                          <div>
-                            <div className="text-xs font-semibold text-slate-200">{mask.label}</div>
-                            <div className="text-[11px] text-slate-500 mt-0.5">{mask.description}</div>
+                          <div className="min-w-0 flex-1">
+                            <div className="text-xs font-semibold text-slate-200 truncate">{mask.label}</div>
+                            <div className="text-[11px] text-slate-500 mt-0.5 truncate">{mask.description}</div>
                           </div>
-                          {isReady ? (
-                            <button
-                              type="button"
-                              disabled={!hasSelectedClip}
-                              onClick={() => onApplyMaskPreset(mask.id)}
-                              className="glow-btn px-2.5 py-1 rounded text-[11px] font-medium bg-purple-500/20 text-purple-200 border border-purple-400/40 disabled:opacity-40"
-                            >
-                              Apply
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => void onDownloadEffectItem(storageKey, mask.label)}
-                              className="glow-btn px-2.5 py-1 rounded text-[11px] font-medium bg-[#07090F] text-slate-200 border border-white/[0.1] flex items-center gap-1"
-                            >
-                              <Download className="w-3 h-3" />
-                              <span>Download</span>
-                            </button>
-                          )}
+                          <div className="flex items-center gap-1 shrink-0">
+                            <FavoriteStarButton
+                              size="xs"
+                              active={isFavoriteItem('masks', mask.id)}
+                              onToggle={() => toggleFavoriteItem('masks', mask.id)}
+                              label={mask.label}
+                            />
+                            {isReady ? (
+                              <button
+                                type="button"
+                                disabled={!hasSelectedClip}
+                                onClick={() => onApplyMaskPreset(mask.id)}
+                                className="glow-btn px-2.5 py-1 rounded text-[11px] font-medium bg-purple-500/20 text-purple-200 border border-purple-400/40 disabled:opacity-40"
+                              >
+                                Apply
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => void onDownloadEffectItem(storageKey, mask.label)}
+                                className="glow-btn px-2.5 py-1 rounded text-[11px] font-medium bg-[#07090F] text-slate-200 border border-white/[0.1] flex items-center gap-1"
+                              >
+                                <Download className="w-3 h-3" />
+                                <span>Download</span>
+                              </button>
+                            )}
+                          </div>
                         </div>
                       </div>
                     );
@@ -3451,7 +3940,12 @@ export function MediaBin({
                   </div>
 
                   <div className="flex items-center gap-1 overflow-x-auto studio-scroll-thin pb-1">
-                    {(['All', 'Fade', 'Zoom', 'Slide', 'Spin', 'Bounce'] as AnimCategoryFilter[]).map((cat) => (
+                    <FavoritesFilterButton
+                      active={favoritesOnlySections.animations}
+                      count={countSectionFavorites('animations')}
+                      onClick={() => toggleFavOnlySection('animations')}
+                    />
+                    {(['All', 'In', 'Out', 'Combo'] as AnimCategoryFilter[]).map((cat) => (
                       <button
                         key={cat}
                         type="button"
@@ -3478,6 +3972,7 @@ export function MediaBin({
                 >
                   {ANIMATION_PRESETS.filter(
                     (anim) =>
+                      (!favoritesOnlySections.animations || isFavoriteItem('animations', anim.id)) &&
                       (animCategory === 'All' || anim.category === animCategory) &&
                       (!animationsQuery ||
                         anim.label.toLowerCase().includes(animationsQuery.toLowerCase()) ||
@@ -3502,13 +3997,19 @@ export function MediaBin({
                           : 'flex items-center justify-between gap-2'
                       }`}
                     >
-                      <div className="min-w-0">
-                        <div className="text-xs font-semibold text-slate-200">{anim.label}</div>
+                      <div className="min-w-0 flex-1">
+                        <div className="text-xs font-semibold text-slate-200 truncate">{anim.label}</div>
                         <div className="text-[11px] text-slate-500 truncate mt-0.5">
                           {anim.category} · {anim.description}
                         </div>
                       </div>
                       <div className="flex items-center gap-1 shrink-0">
+                        <FavoriteStarButton
+                          size="xs"
+                          active={isFavoriteItem('animations', anim.id)}
+                          onToggle={() => toggleFavoriteItem('animations', anim.id)}
+                          label={anim.label}
+                        />
                         <button
                           type="button"
                           disabled={!hasSelectedClip}
@@ -3538,13 +4039,20 @@ export function MediaBin({
             {fxSubTab === 'transitions' && (
               <>
                 <div className="space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-medium text-slate-200">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-slate-200 truncate">
                       Seam Transitions
                     </span>
-                    <span className="text-[11px] font-mono text-slate-500">
-                      {TRANSITIONS_CATALOG.length - pendingTransitions.length}/{TRANSITIONS_CATALOG.length}
-                    </span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <FavoritesFilterButton
+                        active={favoritesOnlySections.transitions}
+                        count={countSectionFavorites('transitions')}
+                        onClick={() => toggleFavOnlySection('transitions')}
+                      />
+                      <span className="text-[11px] font-mono text-slate-500">
+                        {TRANSITIONS_CATALOG.length - pendingTransitions.length}/{TRANSITIONS_CATALOG.length}
+                      </span>
+                    </div>
                   </div>
 
                   {pendingTransitions.length > 0 && (
@@ -3599,7 +4107,7 @@ export function MediaBin({
                           }`}
                         >
                           <div className="flex items-start justify-between gap-2">
-                            <div className="min-w-0">
+                            <div className="min-w-0 flex-1">
                               <div className="text-xs font-semibold text-slate-200 truncate flex items-center gap-1.5">
                                 <span className="truncate">{preset.label}</span>
                                 {!preset.builtIn && isReady && (
@@ -3610,22 +4118,30 @@ export function MediaBin({
                                 {preset.category} · {preset.description}
                               </div>
                             </div>
-                            {isReady && (
-                              <button
-                                type="button"
-                                disabled={!hasRenderableClips}
-                                onClick={() =>
-                                  onQuickAddTransition
-                                    ? onQuickAddTransition(preset.id, preset.defaultDuration)
-                                    : onApplyTransition(preset.id, 'in', preset.defaultDuration)
-                                }
-                                title="Auto-add transition to timeline (+)"
-                                className="glow-btn shrink-0 flex items-center gap-1 px-2 py-1 rounded-md bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/45 text-[11px] font-semibold text-sky-100 disabled:opacity-40 disabled:pointer-events-none"
-                              >
-                                <Plus className="w-3 h-3" />
-                                <span>Add</span>
-                              </button>
-                            )}
+                            <div className="flex items-center gap-1 shrink-0">
+                              <FavoriteStarButton
+                                size="xs"
+                                active={isFavoriteItem('transitions', preset.id)}
+                                onToggle={() => toggleFavoriteItem('transitions', preset.id)}
+                                label={preset.label}
+                              />
+                              {isReady && (
+                                <button
+                                  type="button"
+                                  disabled={!hasRenderableClips}
+                                  onClick={() =>
+                                    onQuickAddTransition
+                                      ? onQuickAddTransition(preset.id, preset.defaultDuration)
+                                      : onApplyTransition(preset.id, 'in', preset.defaultDuration)
+                                  }
+                                  title="Auto-add transition to timeline (+)"
+                                  className="glow-btn shrink-0 flex items-center gap-1 px-2 py-1 rounded-md bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/45 text-[11px] font-semibold text-sky-100 disabled:opacity-40 disabled:pointer-events-none"
+                                >
+                                  <Plus className="w-3 h-3" />
+                                  <span>Add</span>
+                                </button>
+                              )}
+                            </div>
                           </div>
 
                           {isReady ? (
@@ -3685,9 +4201,11 @@ export function MediaBin({
 
       {tab === 'backdrops' && (() => {
         const motionNeedle = motionQuery.trim().toLowerCase();
-        const filteredMotionAssets = motionNeedle
-          ? motionAssets.filter((a) => a.name.toLowerCase().includes(motionNeedle))
-          : motionAssets;
+        const filteredMotionAssets = motionAssets.filter((a) => {
+          if (favoritesOnlySections.backdrops && !isFavoriteItem('backdrops', a.id)) return false;
+          if (!motionNeedle) return true;
+          return a.name.toLowerCase().includes(motionNeedle);
+        });
         return (
           <div className="flex-1 flex flex-col min-h-0">
             <div className="px-2.5 py-2 border-b border-white/[0.08]">
@@ -3699,6 +4217,14 @@ export function MediaBin({
                 searchValue={motionQuery}
                 onSearchChange={setMotionQuery}
                 searchPlaceholder="Search backdrops..."
+                trailing={
+                  <FavoritesFilterButton
+                    compact
+                    active={favoritesOnlySections.backdrops}
+                    count={countSectionFavorites('backdrops')}
+                    onClick={() => toggleFavOnlySection('backdrops')}
+                  />
+                }
               />
             </div>
 
@@ -3748,6 +4274,13 @@ export function MediaBin({
                         }}
                       >
                         <Sparkles className="w-4 h-4 text-white/85" />
+                        <FavoriteStarButton
+                          size="xs"
+                          active={isFavoriteItem('backdrops', asset.id)}
+                          onToggle={() => toggleFavoriteItem('backdrops', asset.id)}
+                          label={asset.name}
+                          className="absolute top-1.5 right-8"
+                        />
                         <button
                           type="button"
                           onClick={() => onAddAssetToTimeline(asset)}
@@ -3822,6 +4355,12 @@ export function MediaBin({
                           Motion · {formatShortTime(asset.duration)}
                         </div>
                       </div>
+                      <FavoriteStarButton
+                        size="sm"
+                        active={isFavoriteItem('backdrops', asset.id)}
+                        onToggle={() => toggleFavoriteItem('backdrops', asset.id)}
+                        label={asset.name}
+                      />
                       <button
                         type="button"
                         onClick={() => onAddAssetToTimeline(asset)}

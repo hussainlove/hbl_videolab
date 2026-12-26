@@ -146,20 +146,89 @@ function parseGoogleFontsCss(cssText: string): {
   return { resolvedFamily, blocks };
 }
 
+function extractFontRequest(input: string): {
+  kind: 'direct-binary' | 'css-url' | 'family';
+  value: string;
+  derivedFamily?: string;
+} {
+  const trimmed = input.trim();
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      const url = new URL(trimmed);
+      if (url.hostname.includes('fonts.googleapis.com')) {
+        const famParam = url.searchParams.get('family') ?? '';
+        const cleanFam = famParam.split(':')[0].replace(/\+/g, ' ').trim();
+        return {
+          kind: 'css-url',
+          value: trimmed,
+          derivedFamily: cleanFam || undefined,
+        };
+      }
+      if (url.hostname.includes('fonts.google.com')) {
+        const match = url.pathname.match(/\/specimen\/([^/]+)/i);
+        if (match) {
+          const cleanFam = decodeURIComponent(match[1]).replace(/\+/g, ' ').trim();
+          return { kind: 'family', value: cleanFam };
+        }
+      }
+      if (/\.(ttf|otf|woff2?|eot)(\?.*)?$/i.test(url.pathname)) {
+        const fileBase = decodeURIComponent(url.pathname.split('/').pop() ?? 'Custom Font')
+          .replace(/\.[^.]+$/, '')
+          .replace(/[_-]+/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim();
+        return {
+          kind: 'direct-binary',
+          value: trimmed,
+          derivedFamily: fileBase || 'Custom Font',
+        };
+      }
+    } catch {
+      // Fall back to family search
+    }
+  }
+  return {
+    kind: 'family',
+    value: trimmed.replace(/\s+/g, ' '),
+  };
+}
+
 export async function downloadGoogleFontVariants(
   requestedFamily: string
-): Promise<{ family: string; variants: StoredFontVariant[] }> {
-  const cleanName = requestedFamily.trim().replace(/\s+/g, ' ');
+): Promise<{ family: string; variants: StoredFontVariant[]; fileName?: string }> {
+  const parsedRequest = extractFontRequest(requestedFamily);
+  const cleanName = parsedRequest.value;
   if (!cleanName) {
-    throw new Error('Please enter a valid font name.');
+    throw new Error('Please enter a valid font name or URL.');
+  }
+
+  if (parsedRequest.kind === 'direct-binary') {
+    const res = await fetch(cleanName);
+    if (!res.ok) {
+      throw new Error(`Could not download font file from URL (${res.status}).`);
+    }
+    const buffer = await res.arrayBuffer();
+    if (buffer.byteLength < 64) {
+      throw new Error('Downloaded file does not appear to be a valid font.');
+    }
+    const familyName = parsedRequest.derivedFamily || 'Custom Font';
+    const rawFile = cleanName.split('/').pop()?.split('?')[0] || `${familyName}.ttf`;
+    return {
+      family: familyName,
+      fileName: decodeURIComponent(rawFile),
+      variants: [{ buffer, weight: '400', style: 'normal' }],
+    };
   }
 
   const encoded = encodeURIComponent(cleanName).replace(/%20/g, '+');
-  const candidateUrls = [
-    `https://fonts.googleapis.com/css2?family=${encoded}:wght@400;600;700&display=swap`,
-    `https://fonts.googleapis.com/css2?family=${encoded}:wght@400;700&display=swap`,
-    `https://fonts.googleapis.com/css2?family=${encoded}&display=swap`,
-  ];
+  const candidateUrls =
+    parsedRequest.kind === 'css-url'
+      ? [cleanName]
+      : [
+          `https://fonts.googleapis.com/css2?family=${encoded}:wght@400;600;700&display=swap`,
+          `https://fonts.googleapis.com/css2?family=${encoded}:wght@400;700&display=swap`,
+          `https://fonts.googleapis.com/css2?family=${encoded}&display=swap`,
+        ];
 
   let cssText = '';
   for (const cssUrl of candidateUrls) {
@@ -175,12 +244,12 @@ export async function downloadGoogleFontVariants(
   }
 
   if (!cssText) {
-    throw new Error(`Could not find "${cleanName}" in Google Fonts.`);
+    throw new Error(`Could not find "${parsedRequest.derivedFamily || cleanName}" in Google Fonts.`);
   }
 
   const { resolvedFamily, blocks } = parseGoogleFontsCss(cssText);
   if (blocks.length === 0) {
-    throw new Error(`No downloadable font files found for "${cleanName}".`);
+    throw new Error(`No downloadable font files found for "${parsedRequest.derivedFamily || cleanName}".`);
   }
 
   // Keep essential global subsets across Latin, RTL, South Asian, CJK, Cyrillic, Greek, and Thai

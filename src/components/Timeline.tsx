@@ -64,6 +64,7 @@ import {
   getTrackControl,
   getTrackKind,
   isAudioTrack,
+  makeTrackId,
   MaskShape,
   MediaAsset,
   TextConfig,
@@ -330,11 +331,12 @@ function loadSavedTimelineTools(): TimelineToolId[] {
   }
 }
 
-type TrackDensity = 'compact' | 'normal' | 'tall';
+type TrackDensity = 'xsmall' | 'compact' | 'normal' | 'tall';
 
 const TRACK_DENSITY_STORAGE_KEY = 'framecut_track_density_v1';
 
 const TRACK_HEIGHTS_BY_DENSITY: Record<TrackDensity, { T: number; V: number; A: number }> = {
+  xsmall: { T: 30, V: 34, A: 30 },
   compact: { T: 42, V: 50, A: 44 },
   normal: { T: 50, V: 62, A: 54 },
   tall: { T: 60, V: 78, A: 66 },
@@ -343,7 +345,7 @@ const TRACK_HEIGHTS_BY_DENSITY: Record<TrackDensity, { T: number; V: number; A: 
 function loadSavedTrackDensity(): TrackDensity {
   try {
     const val = window.localStorage.getItem(TRACK_DENSITY_STORAGE_KEY);
-    if (val === 'compact' || val === 'normal' || val === 'tall') return val;
+    if (val === 'xsmall' || val === 'compact' || val === 'normal' || val === 'tall') return val;
   } catch {
     // ignore storage errors
   }
@@ -480,7 +482,7 @@ export function Timeline({
     (track: TrackDescriptor) => {
       const override = customTrackHeights[track.id];
       if (typeof override === 'number' && Number.isFinite(override)) {
-        return clamp(Math.round(override), 34, 180);
+        return clamp(Math.round(override), 26, 180);
       }
       return getTrackVisualMeta(track, trackDensity).heightPx;
     },
@@ -499,7 +501,7 @@ export function Timeline({
       let latestH = startH;
       const onMove = (moveEv: PointerEvent) => {
         const dy = moveEv.clientY - startY;
-        latestH = Math.round(clamp(startH + dy, 34, 180));
+        latestH = Math.round(clamp(startH + dy, 26, 180));
         setCustomTrackHeights((prev) => ({ ...prev, [track.id]: latestH }));
       };
       const onUp = () => {
@@ -532,19 +534,19 @@ export function Timeline({
     },
     [saveTrackHeights]
   );
-  const cycleTrackDensity = useCallback(() => {
-    setCustomTrackHeights({});
-    saveTrackHeights({});
-    setTrackDensity((prev) => {
-      const next: TrackDensity = prev === 'compact' ? 'normal' : prev === 'normal' ? 'tall' : 'compact';
+  const selectTrackDensity = useCallback(
+    (next: TrackDensity) => {
+      setCustomTrackHeights({});
+      saveTrackHeights({});
+      setTrackDensity(next);
       try {
         window.localStorage.setItem(TRACK_DENSITY_STORAGE_KEY, next);
       } catch {
         // ignore storage errors
       }
-      return next;
-    });
-  }, [saveTrackHeights]);
+    },
+    [saveTrackHeights]
+  );
   const [toolbarSearch, setToolbarSearch] = useState('');
   const [toolbarCategory, setToolbarCategory] = useState<'All' | TimelineToolCategory>('All');
   const [activeSnapLine, setActiveSnapLine] = useState<number | null>(null);
@@ -552,7 +554,10 @@ export function Timeline({
   const [dragTargetTrackId, setDragTargetTrackId] = useState<TrackId | null>(null);
   const [dropCursorTime, setDropCursorTime] = useState<number | null>(null);
   const [dragHoverClipId, setDragHoverClipId] = useState<string | null>(null);
-  const [dragNewOverlayKind, setDragNewOverlayKind] = useState<TrackKind | null>(null);
+  const [dragNewTrackBanner, setDragNewTrackBanner] = useState<{
+    kind: TrackKind;
+    placement: 'top' | 'bottom';
+  } | null>(null);
   const [trackReorderDrag, setTrackReorderDrag] = useState<{
     sourceId: TrackId;
     overId: TrackId;
@@ -680,6 +685,9 @@ export function Timeline({
   const syncingScrollRef = useRef<'tracks' | 'labels' | null>(null);
   const anchorClipIdRef = useRef<string | null>(null);
   const userHasScrolledRef = useRef(false);
+  const isProgrammaticScrollRef = useRef(false);
+  const isRulerDraggingRef = useRef(false);
+  const lastPlayheadTimeRef = useRef(currentTime);
 
   const availableTransitions = useMemo(() => {
     const installed = new Set(downloadedTransitionIds);
@@ -731,7 +739,13 @@ export function Timeline({
     return () => obs.disconnect();
   }, []);
 
-  const syncPlayheadDom = (time: number, pps: number, vpW: number, maxScroll: number, autoFollow: boolean) => {
+  const syncPlayheadDom = (
+    time: number,
+    pps: number,
+    vpW: number,
+    maxScroll: number,
+    autoFollow: boolean
+  ) => {
     const playheadPx = time * pps;
     const transform = `translate3d(${playheadPx}px, 0, 0)`;
     if (rulerPlayheadRef.current) {
@@ -740,38 +754,61 @@ export function Timeline({
     if (tracksPlayheadRef.current) {
       tracksPlayheadRef.current.style.transform = transform;
     }
-    if (autoFollow && !userHasScrolledRef.current) {
+    if (autoFollow && !userHasScrolledRef.current && !isRulerDraggingRef.current) {
       const el = tracksScrollRef.current;
       if (el) {
         const anchorOffset = Math.max(60, Math.round(vpW * 0.45));
         if (playheadPx > el.scrollLeft + vpW - 28 || playheadPx < el.scrollLeft + 16) {
           const nextScroll = clamp(playheadPx - anchorOffset, 0, maxScroll);
           if (Math.abs(el.scrollLeft - nextScroll) > 0.5) {
+            isProgrammaticScrollRef.current = true;
             el.scrollLeft = nextScroll;
             if (rulerScrollRef.current) {
               rulerScrollRef.current.scrollLeft = nextScroll;
             }
+            requestAnimationFrame(() => {
+              isProgrammaticScrollRef.current = false;
+            });
           }
         }
       }
     }
   };
 
+  // Re-enable timeline auto-follow whenever playback starts
+  useEffect(() => {
+    if (isPlaying) {
+      userHasScrolledRef.current = false;
+    }
+  }, [isPlaying]);
+
   // Drive 60fps timeline playhead + horizontal auto-scroll directly during playback or seek/scrub
   useEffect(() => {
     if (!subscribePlaybackTime) return;
     return subscribePlaybackTime((t) => {
+      const timeChanged = Math.abs(t - lastPlayheadTimeRef.current) > 0.0005;
+      lastPlayheadTimeRef.current = t;
+      if (timeChanged && !isRulerDraggingRef.current) {
+        userHasScrolledRef.current = false;
+      }
       syncPlayheadDom(t, pixelsPerSecond, viewportWidth, maxScrollLeft, true);
     });
   }, [subscribePlaybackTime, pixelsPerSecond, viewportWidth, maxScrollLeft]);
 
   // Keep playhead transform & scrub position aligned when paused, scrubbed or zoomed
   useEffect(() => {
+    const timeChanged = Math.abs(currentTime - lastPlayheadTimeRef.current) > 0.0005;
+    lastPlayheadTimeRef.current = currentTime;
+    if (timeChanged && !isRulerDraggingRef.current) {
+      userHasScrolledRef.current = false;
+    }
     syncPlayheadDom(currentTime, pixelsPerSecond, viewportWidth, maxScrollLeft, true);
   }, [currentTime, pixelsPerSecond, viewportWidth, maxScrollLeft]);
 
   const handleTracksScroll = () => {
-    userHasScrolledRef.current = true;
+    if (!isProgrammaticScrollRef.current) {
+      userHasScrolledRef.current = true;
+    }
     const el = tracksScrollRef.current;
     if (!el) return;
     if (rulerScrollRef.current) {
@@ -928,13 +965,17 @@ export function Timeline({
     focusTimeline();
     const el = e.currentTarget;
     el.setPointerCapture(e.pointerId);
+    isRulerDraggingRef.current = true;
 
     let latestClientX = e.clientX;
 
     const updateFromEvent = (clientX: number) => {
       const rect = el.getBoundingClientRect();
       const x = clamp(clientX - rect.left, 0, el.scrollWidth || rect.width);
-      onSeek(Number((x / pixelsPerSecond).toFixed(3)));
+      const nextTime = Number((x / pixelsPerSecond).toFixed(3));
+      lastPlayheadTimeRef.current = nextTime;
+      syncPlayheadDom(nextTime, pixelsPerSecond, viewportWidth, maxScrollLeft, false);
+      onSeek(nextTime);
     };
 
     updateFromEvent(e.clientX);
@@ -947,6 +988,7 @@ export function Timeline({
       });
     };
     const onUp = () => {
+      isRulerDraggingRef.current = false;
       stopAutoScroll();
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
@@ -1206,6 +1248,15 @@ export function Timeline({
       return clientY < topRect.top - 6;
     };
 
+    const isDroppedBelowBottomAudio = (clientY: number): boolean => {
+      if (!canSwitchTrack || !draggedIsAudio || !onMoveClipsToNewTrack) return false;
+      const bottomTrack = audioTracks[audioTracks.length - 1];
+      const bottomRow = bottomTrack ? trackRowRefs.current[bottomTrack.id] : null;
+      if (!bottomRow) return false;
+      const bottomRect = bottomRow.getBoundingClientRect();
+      return clientY > bottomRect.bottom + 6;
+    };
+
     const computeGroupUpdates = (clientX: number, clientY: number) => {
       const currentScrollLeft = tracksScrollRef.current?.scrollLeft ?? 0;
       const scrollDiff = currentScrollLeft - startScrollLeft;
@@ -1230,8 +1281,9 @@ export function Timeline({
       const safeDelta = Math.max(-minOrigStart, rawDelta);
 
       const aboveTop = isDroppedAboveTopOverlay(clientY);
+      const belowBottom = !aboveTop && isDroppedBelowBottomAudio(clientY);
       let nextTrackForGroup: TrackId | undefined;
-      if (canSwitchTrack && !aboveTop) {
+      if (canSwitchTrack && !aboveTop && !belowBottom) {
         const hovered = findHoveredTrackAtClientY(clientY);
         if (
           hovered &&
@@ -1253,11 +1305,18 @@ export function Timeline({
         }
       }
 
-      setDragNewOverlayKind(aboveTop ? newOverlayKind : null);
+      setDragNewTrackBanner(
+        aboveTop
+          ? { kind: newOverlayKind, placement: 'top' }
+          : belowBottom
+          ? { kind: 'A', placement: 'bottom' }
+          : null
+      );
       setDragTargetTrackId(nextTrackForGroup ?? null);
 
       return {
         aboveTop,
+        belowBottom,
         updates: dragClips.map((c) => ({
           id: c.id,
           startTime: Number(((origStarts.get(c.id) ?? c.startTime) + safeDelta).toFixed(3)),
@@ -1288,19 +1347,66 @@ export function Timeline({
       window.removeEventListener('pointerup', onUp);
       setActiveSnapLine(null);
       setDragTargetTrackId(null);
-      setDragNewOverlayKind(null);
+      setDragNewTrackBanner(null);
       if (moved) {
         const res = computeGroupUpdates(upEv.clientX, upEv.clientY);
         setDragTargetTrackId(null);
-        setDragNewOverlayKind(null);
+        setDragNewTrackBanner(null);
         if (res.aboveTop && onMoveClipsToNewTrack) {
           onMoveClipsToNewTrack(
             res.updates.map((u) => ({ id: u.id, startTime: u.startTime })),
             newOverlayKind,
             'top'
           );
+        } else if (res.belowBottom && onMoveClipsToNewTrack) {
+          onMoveClipsToNewTrack(
+            res.updates.map((u) => ({ id: u.id, startTime: u.startTime })),
+            'A',
+            'bottom'
+          );
         } else {
-          onMoveClips(res.updates, true);
+          // Auto-generate / pick a free track if dropped overlapping another clip on the same track
+          const workingPool = clips
+            .filter((c) => !dragSet.has(c.id))
+            .map((c) => ({ track: c.track, startTime: c.startTime, duration: c.duration }));
+          const knownTrackIds = orderedTracks.map((t) => t.id);
+          const resolvedUpdates = res.updates.map((u) => {
+            const orig = dragClips.find((c) => c.id === u.id);
+            if (!orig) return u;
+            const expectedKind = getExpectedTrackKindForClip(orig);
+            const preferredTrack = u.track ?? orig.track;
+            const uEnd = u.startTime + Math.max(0.05, orig.duration);
+            const hasCollision =
+              getTrackKind(preferredTrack) !== expectedKind ||
+              getTrackControl(effectiveTrackSettings, preferredTrack).locked ||
+              workingPool.some((other) => {
+                if (other.track !== preferredTrack) return false;
+                const oEnd = other.startTime + other.duration;
+                return u.startTime < oEnd - 0.02 && other.startTime < uEnd - 0.02;
+              });
+            const finalTrack = hasCollision
+              ? findOrExpandTrackForSpan(
+                  workingPool,
+                  expectedKind,
+                  u.startTime,
+                  orig.duration,
+                  effectiveTrackSettings,
+                  preferredTrack,
+                  knownTrackIds
+                )
+              : preferredTrack;
+            if (!knownTrackIds.includes(finalTrack)) knownTrackIds.push(finalTrack);
+            workingPool.push({
+              track: finalTrack,
+              startTime: u.startTime,
+              duration: orig.duration,
+            });
+            return {
+              ...u,
+              track: finalTrack,
+            };
+          });
+          onMoveClips(resolvedUpdates, true);
         }
       } else if (dragSelectionIds.length > 1) {
         onChangeSelection([clip.id]);
@@ -2332,14 +2438,37 @@ export function Timeline({
 
         {/* Pinned right controls — ultra-compact & strictly separated */}
         <div className="shrink-0 flex flex-nowrap items-center gap-1 pl-1.5 border-l border-white/[0.08] bg-[#070A11]">
-          <button
-            type="button"
-            onClick={cycleTrackDensity}
-            className="glow-btn flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold text-sky-200 hover:text-white bg-sky-500/12 hover:bg-sky-500/22 border border-sky-400/30 whitespace-nowrap shrink-0"
-            title={`Track height: ${trackDensity === 'compact' ? 'Compact (S)' : trackDensity === 'normal' ? 'Normal (M)' : 'Tall (L)'} — Click to cycle`}
+          <div
+            role="group"
+            aria-label="Track height preset"
+            className="flex items-center rounded bg-[#0C101A] border border-white/[0.08] p-0.5 gap-0.5 shrink-0"
           >
-            <span>{trackDensity === 'compact' ? 'S' : trackDensity === 'normal' ? 'M' : 'L'}</span>
-          </button>
+            {(
+              [
+                { id: 'xsmall', label: 'XS', desc: 'Extra Small' },
+                { id: 'compact', label: 'S', desc: 'Small' },
+                { id: 'normal', label: 'M', desc: 'Medium' },
+                { id: 'tall', label: 'L', desc: 'Large' },
+              ] as const
+            ).map((opt) => {
+              const active = trackDensity === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => selectTrackDensity(opt.id)}
+                  title={`Track size: ${opt.desc} (${opt.label})`}
+                  className={`px-1 py-0.5 rounded text-[9.5px] leading-none font-mono font-semibold whitespace-nowrap transition-colors ${
+                    active
+                      ? 'bg-sky-500/25 text-sky-200 border border-sky-400/50'
+                      : 'text-slate-400 hover:text-white border border-transparent'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
 
           {onToggleTimelineExpand && (
             <button
@@ -2664,7 +2793,7 @@ export function Timeline({
 
       {/* Sticky Header Row: Tracks Controls + Time Ruler */}
       <div className="h-6 shrink-0 flex border-b border-white/[0.08] bg-[#0B0E16]">
-        <div className="w-[178px] sm:w-[190px] lg:w-[200px] shrink-0 border-r border-white/[0.08] px-1.5 flex items-center justify-between gap-1 text-[9.5px] font-mono text-slate-400">
+        <div className="w-[230px] sm:w-[252px] lg:w-[274px] shrink-0 border-r border-white/[0.08] px-1.5 flex items-center justify-between gap-1 text-[9.5px] font-mono text-slate-400">
           <span className="truncate font-semibold text-slate-300">Tracks ({orderedTracks.length})</span>
           {onAddTrack && (
             <div className="flex items-center gap-0.5 shrink-0">
@@ -2771,13 +2900,21 @@ export function Timeline({
 
       {/* Vertically & Horizontally Scrollable Tracks Area */}
       <div className="flex-1 min-h-0 flex overflow-hidden">
-        {/* Track Labels Column (Synced vertical scroll — Non-overlapping Two-Row Studio Cards) */}
+        {/* Track Labels Column (Synced vertical scroll — Single-Row Studio Controls) */}
         <div
           ref={labelsScrollRef}
           onScroll={handleLabelsScroll}
-          className="w-[178px] sm:w-[190px] lg:w-[200px] shrink-0 bg-[#0B0E16] border-r border-white/[0.08] overflow-y-auto overflow-x-hidden studio-scroll-thin"
+          className="w-[230px] sm:w-[252px] lg:w-[274px] shrink-0 bg-[#0B0E16] border-r border-white/[0.08] overflow-y-auto overflow-x-hidden studio-scroll-thin"
         >
-          {orderedTracks.map((track) => {
+          {(() => {
+            const anyReorderable =
+              Boolean(onReorderTrack) && (renderableTracks.length > 1 || audioTracks.length > 1);
+            const hasAnyRemovableTrack =
+              Boolean(onRemoveEmptyTrack) &&
+              orderedTracks.some(
+                (t) => t.index > 1 && !clips.some((c) => c.track === t.id)
+              );
+            return orderedTracks.map((track) => {
             const { badgeClass, accentClass, Icon: TrackIcon } =
               getTrackVisualMeta(track, trackDensity);
             const heightPx = getEffectiveTrackHeight(track);
@@ -2864,9 +3001,7 @@ export function Timeline({
                 style={{ height: heightPx }}
                 onClick={() => onSelectTrack?.(track.id)}
                 title={`${track.label}${layerBadgeText ? ` · ${layerBadgeText}` : ''}`}
-                className={`relative border-b border-white/[0.08] pl-2 pr-1.5 ${
-                  trackDensity === 'compact' ? 'py-0.5 gap-0.5 justify-center' : 'py-1 gap-1 justify-between'
-                } flex flex-col overflow-hidden transition-colors cursor-pointer select-none ${
+                className={`relative border-b border-white/[0.08] pl-2 pr-1.5 py-0.5 flex items-center overflow-hidden transition-colors cursor-pointer select-none ${
                   isTrackSelected
                     ? 'bg-sky-500/[0.14] ring-1 ring-inset ring-sky-400/55'
                     : isReorderSource
@@ -2907,16 +3042,17 @@ export function Timeline({
                   }`}
                 />
 
-                {/* ROW 1: Track Identity + Primary Action Buttons (Never Wraps / Never Overlaps) */}
-                <div className={`flex items-center justify-between gap-1 min-w-0 ${trackDensity === 'compact' ? 'h-[18px]' : 'h-5'}`}>
+                {/* SINGLE LINE: Track Identity + Volume Slider + Duplicate / Lock / Hide / Remove */}
+                <div className="flex items-center gap-1 min-w-0 w-full h-6">
+                  {/* Track Identity */}
                   <div
-                    className={`min-w-0 flex-1 flex items-center gap-1 overflow-hidden ${
+                    className={`flex items-center gap-1 shrink-0 ${
                       isHidden && !isAudio ? 'opacity-45' : ''
                     }`}
                   >
-                    {onReorderTrack && sectionTracks.length > 1 && (
+                    {onReorderTrack && sectionTracks.length > 1 ? (
                       <div
-                        className="flex items-center shrink-0"
+                        className="flex items-center shrink-0 w-5"
                         onPointerDown={(e) => e.stopPropagation()}
                       >
                         <span
@@ -2953,25 +3089,144 @@ export function Timeline({
                           </button>
                         </div>
                       </div>
+                    ) : (
+                      anyReorderable && <span aria-hidden="true" className="w-5 shrink-0" />
                     )}
                     <span
-                      className={`${trackDensity === 'compact' ? 'w-4 h-4' : 'w-4.5 h-4.5'} rounded border flex items-center justify-center shrink-0 ${badgeClass}`}
+                      className="w-4 h-4 rounded border flex items-center justify-center shrink-0"
                     >
-                      <TrackIcon className="w-2.5 h-2.5" aria-hidden="true" />
+                      <span className={`w-full h-full rounded flex items-center justify-center ${badgeClass}`}>
+                        <TrackIcon className="w-2.5 h-2.5" aria-hidden="true" />
+                      </span>
                     </span>
                     <span
-                      className={`text-[10.5px] font-mono font-bold shrink-0 ${
+                      className={`w-[22px] text-[10.5px] font-mono font-bold shrink-0 ${
                         isTrackSelected ? 'text-sky-200' : 'text-slate-100'
                       }`}
                     >
                       {track.code}
                     </span>
-                    <span className="min-w-0 truncate text-[9.5px] text-slate-400">
-                      {track.name}
-                    </span>
                   </div>
 
-                  {/* Action Buttons Group */}
+                  {/* Inline Volume Slider (Video & Audio Tracks) OR Info Strip (Title Tracks) */}
+                  {showAudioStrip ? (
+                    <div
+                      className={`flex items-center gap-1 flex-1 min-w-0 h-[18px] px-1 rounded border transition-colors ${
+                        isTrackMuted
+                          ? 'bg-rose-950/35 border-rose-500/45'
+                          : 'bg-[#070A11] border-white/[0.08]'
+                      }`}
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <button
+                        type="button"
+                        onClick={handleToggleMuteClick}
+                        aria-pressed={isTrackMuted}
+                        title={
+                          isTrackMuted
+                            ? `Unmute ${track.code} audio`
+                            : `Mute ${track.code} audio`
+                        }
+                        className={`relative w-3.5 h-3.5 rounded border flex items-center justify-center shrink-0 overflow-hidden transition-colors ${
+                          isTrackMuted
+                            ? 'bg-rose-500/25 text-rose-400 border-rose-400/80 hover:bg-rose-500/35'
+                            : 'bg-emerald-500/15 text-emerald-300 border-emerald-400/45 hover:bg-emerald-500/25 hover:text-emerald-200'
+                        }`}
+                      >
+                        {isTrackMuted ? (
+                          <VolumeX className="w-2.5 h-2.5 text-rose-400" aria-hidden="true" />
+                        ) : (
+                          <Volume2 className="w-2.5 h-2.5" aria-hidden="true" />
+                        )}
+                      </button>
+
+                      <input
+                        type="range"
+                        min={0}
+                        max={200}
+                        step={1}
+                        disabled={isLocked}
+                        value={displayTrackVol}
+                        aria-label={`${track.code} volume slider`}
+                        title={`Volume: ${isTrackMuted ? 'Muted (0%)' : `${displayTrackVol}%`} — Drag to adjust, double-click to reset 100%`}
+                        onChange={(e) => {
+                          const nextVal = Number(e.target.value);
+                          setDraggingTrackVolume({ trackId: track.id, volume: nextVal });
+                          onChangeTrackVolume?.(track.id, nextVal, false);
+                        }}
+                        onPointerUp={(e) => {
+                          const nextVal = Number((e.currentTarget as HTMLInputElement).value);
+                          setDraggingTrackVolume(null);
+                          onChangeTrackVolume?.(track.id, nextVal, true);
+                        }}
+                        onKeyUp={(e) => {
+                          const nextVal = Number((e.currentTarget as HTMLInputElement).value);
+                          setDraggingTrackVolume(null);
+                          onChangeTrackVolume?.(track.id, nextVal, true);
+                        }}
+                        onDoubleClick={(e) => {
+                          e.stopPropagation();
+                          if (!isLocked) {
+                            setDraggingTrackVolume(null);
+                            onChangeTrackVolume?.(track.id, 100, true);
+                          }
+                        }}
+                        style={{
+                          background: isTrackMuted
+                            ? 'rgba(244, 63, 94, 0.25)'
+                            : `linear-gradient(to right, ${
+                                isAudio ? '#10b981' : '#38bdf8'
+                              } ${sliderFillPct}%, rgba(255,255,255,0.12) ${sliderFillPct}%)`,
+                        }}
+                        className={`flex-1 min-w-[34px] h-1 rounded-full appearance-none cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                          isTrackMuted
+                            ? 'accent-rose-500'
+                            : isAudio
+                            ? 'accent-emerald-400'
+                            : 'accent-sky-400'
+                        }`}
+                      />
+
+                      <button
+                        type="button"
+                        disabled={isLocked}
+                        onDoubleClick={(e) => {
+                          e.stopPropagation();
+                          if (!isLocked) onChangeTrackVolume?.(track.id, 100, true);
+                        }}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (!isLocked) handleToggleMuteClick(e);
+                        }}
+                        title={
+                          isTrackMuted
+                            ? 'Muted — Click to unmute or slide right'
+                            : 'Click to mute, double-click to reset 100%'
+                        }
+                        className={`hidden sm:inline-block w-[26px] text-right shrink-0 font-mono text-[8.5px] leading-none tabular-nums ${
+                          isTrackMuted
+                            ? 'font-bold text-rose-400'
+                            : isAudio
+                            ? 'text-emerald-300'
+                            : 'text-sky-300'
+                        }`}
+                      >
+                        {isTrackMuted ? 'MUTE' : `${displayTrackVol}%`}
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="flex items-center justify-between gap-1 flex-1 min-w-0 h-[18px] px-1.5 rounded bg-white/[0.025] border border-white/[0.05] text-[9px] font-mono text-slate-400">
+                      <span className="truncate">
+                        {trackClipCount} {trackClipCount === 1 ? 'clip' : 'clips'}
+                      </span>
+                      <span className="hidden sm:inline text-violet-300/80 shrink-0">
+                        {layerBadgeText}
+                      </span>
+                    </div>
+                  )}
+
+                  {/* Action Buttons Group (Duplicate, Lock, Hide, Remove) on the SAME line */}
                   <div
                     className="flex items-center gap-0.5 shrink-0"
                     onPointerDown={(e) => e.stopPropagation()}
@@ -2984,7 +3239,7 @@ export function Timeline({
                           onDuplicateTrack(track.id);
                         }}
                         title={`Duplicate ${track.code} track`}
-                        className={`${trackDensity === 'compact' ? 'w-4 h-4' : 'w-4.5 h-4.5'} rounded border flex items-center justify-center transition-colors ${
+                        className={`w-4.5 h-4.5 rounded border flex items-center justify-center transition-colors ${
                           isTrackSelected
                             ? 'bg-sky-500/20 text-sky-200 border-sky-400/50 hover:bg-sky-500/35'
                             : 'bg-white/[0.04] text-slate-400 border-white/[0.08] hover:text-sky-200 hover:border-sky-400/40'
@@ -3001,7 +3256,7 @@ export function Timeline({
                       }}
                       aria-pressed={isLocked}
                       title={isLocked ? `Unlock ${track.code} track` : `Lock ${track.code} track`}
-                      className={`${trackDensity === 'compact' ? 'w-4 h-4' : 'w-4.5 h-4.5'} rounded border flex items-center justify-center transition-colors ${
+                      className={`w-4.5 h-4.5 rounded border flex items-center justify-center transition-colors ${
                         isLocked
                           ? 'bg-amber-500/20 text-amber-300 border-amber-400/55 shadow-[0_0_8px_rgba(251,191,36,0.2)]'
                           : 'bg-white/[0.04] text-slate-400 border-white/[0.08] hover:text-slate-100 hover:border-white/[0.2]'
@@ -3013,7 +3268,7 @@ export function Timeline({
                         <Unlock className="w-2.5 h-2.5" aria-hidden="true" />
                       )}
                     </button>
-                    {!isAudio && (
+                    {!isAudio ? (
                       <button
                         type="button"
                         onClick={(e) => {
@@ -3022,7 +3277,7 @@ export function Timeline({
                         }}
                         aria-pressed={isHidden}
                         title={isHidden ? `Show ${track.code} track` : `Hide ${track.code} track`}
-                        className={`${trackDensity === 'compact' ? 'w-4 h-4' : 'w-4.5 h-4.5'} rounded border flex items-center justify-center transition-colors ${
+                        className={`w-4.5 h-4.5 rounded border flex items-center justify-center transition-colors ${
                           isHidden
                             ? 'bg-rose-500/25 text-rose-300 border-rose-400/60'
                             : 'bg-white/[0.04] text-slate-400 border-white/[0.08] hover:text-slate-100 hover:border-white/[0.2]'
@@ -3034,8 +3289,10 @@ export function Timeline({
                           <Eye className="w-2.5 h-2.5" aria-hidden="true" />
                         )}
                       </button>
+                    ) : (
+                      <span aria-hidden="true" className="w-4.5 h-4.5 shrink-0" />
                     )}
-                    {canRemove && (
+                    {canRemove ? (
                       <button
                         type="button"
                         onClick={(e) => {
@@ -3043,144 +3300,15 @@ export function Timeline({
                           onRemoveEmptyTrack?.(track.id);
                         }}
                         title={`Remove empty ${track.code} track`}
-                        className={`${trackDensity === 'compact' ? 'w-4 h-4' : 'w-4.5 h-4.5'} rounded border border-white/[0.08] bg-white/[0.03] text-slate-500 hover:text-rose-300 hover:border-rose-400/50 flex items-center justify-center`}
+                        className="w-4.5 h-4.5 rounded border border-white/[0.08] bg-white/[0.03] text-slate-500 hover:text-rose-300 hover:border-rose-400/50 flex items-center justify-center"
                       >
                         <X className="w-2.5 h-2.5" />
                       </button>
+                    ) : (
+                      hasAnyRemovableTrack && <span aria-hidden="true" className="w-4.5 h-4.5 shrink-0" />
                     )}
                   </div>
                 </div>
-
-                {/* ROW 2: Dedicated Audio Control Strip (Video & Audio Tracks) OR Info Strip (Title Tracks) */}
-                {showAudioStrip ? (
-                  <div
-                    className={`flex items-center gap-1 w-full ${trackDensity === 'compact' ? 'h-[17px]' : 'h-5'} px-1 rounded border transition-colors ${
-                      isTrackMuted
-                        ? 'bg-rose-950/35 border-rose-500/45'
-                        : 'bg-[#070A11] border-white/[0.08]'
-                    }`}
-                    onPointerDown={(e) => e.stopPropagation()}
-                    onClick={(e) => e.stopPropagation()}
-                  >
-                    {/* Mute / Unmute Voice Toggle Button */}
-                    <button
-                      type="button"
-                      onClick={handleToggleMuteClick}
-                      aria-pressed={isTrackMuted}
-                      title={
-                        isTrackMuted
-                          ? `Unmute ${track.code} audio`
-                          : `Mute ${track.code} audio`
-                      }
-                      className={`relative w-5 ${trackDensity === 'compact' ? 'h-[13px]' : 'h-3.5'} rounded border flex items-center justify-center shrink-0 overflow-hidden transition-colors ${
-                        isTrackMuted
-                          ? 'bg-rose-500/25 text-rose-400 border-rose-400/80 shadow-[0_0_8px_rgba(244,63,94,0.3)] hover:bg-rose-500/35'
-                          : 'bg-emerald-500/15 text-emerald-300 border-emerald-400/45 hover:bg-emerald-500/25 hover:text-emerald-200'
-                      }`}
-                    >
-                      {isTrackMuted ? (
-                        <>
-                          <span
-                            aria-hidden="true"
-                            className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-rose-400"
-                          />
-                          <VolumeX className="w-3 h-3 text-rose-400" aria-hidden="true" />
-                          <span
-                            aria-hidden="true"
-                            className="pointer-events-none absolute w-4 h-[1.5px] bg-rose-400 -rotate-45 rounded-full"
-                          />
-                        </>
-                      ) : (
-                        <Volume2 className="w-3 h-3" aria-hidden="true" />
-                      )}
-                    </button>
-
-                    {/* Volume Up/Down Slider (0% - 200%) */}
-                    <input
-                      type="range"
-                      min={0}
-                      max={200}
-                      step={1}
-                      disabled={isLocked}
-                      value={displayTrackVol}
-                      aria-label={`${track.code} volume slider`}
-                      title={`Volume: ${isTrackMuted ? 'Muted (0%)' : `${displayTrackVol}%`} — Drag left/right to adjust, double-click to reset 100%`}
-                      onChange={(e) => {
-                        const nextVal = Number(e.target.value);
-                        setDraggingTrackVolume({ trackId: track.id, volume: nextVal });
-                        onChangeTrackVolume?.(track.id, nextVal, false);
-                      }}
-                      onPointerUp={(e) => {
-                        const nextVal = Number((e.currentTarget as HTMLInputElement).value);
-                        setDraggingTrackVolume(null);
-                        onChangeTrackVolume?.(track.id, nextVal, true);
-                      }}
-                      onKeyUp={(e) => {
-                        const nextVal = Number((e.currentTarget as HTMLInputElement).value);
-                        setDraggingTrackVolume(null);
-                        onChangeTrackVolume?.(track.id, nextVal, true);
-                      }}
-                      onDoubleClick={(e) => {
-                        e.stopPropagation();
-                        if (!isLocked) {
-                          setDraggingTrackVolume(null);
-                          onChangeTrackVolume?.(track.id, 100, true);
-                        }
-                      }}
-                      style={{
-                        background: isTrackMuted
-                          ? 'rgba(244, 63, 94, 0.25)'
-                          : `linear-gradient(to right, ${
-                              isAudio ? '#10b981' : '#38bdf8'
-                            } ${sliderFillPct}%, rgba(255,255,255,0.12) ${sliderFillPct}%)`,
-                      }}
-                      className={`flex-1 min-w-0 h-1 rounded-full appearance-none cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-                        isTrackMuted
-                          ? 'accent-rose-500'
-                          : isAudio
-                          ? 'accent-emerald-400'
-                          : 'accent-sky-400'
-                      }`}
-                    />
-
-                    {/* Volume % / MUTE Readout */}
-                    <button
-                      type="button"
-                      disabled={isLocked}
-                      onDoubleClick={(e) => {
-                        e.stopPropagation();
-                        if (!isLocked) onChangeTrackVolume?.(track.id, 100, true);
-                      }}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        if (!isLocked) handleToggleMuteClick(e);
-                      }}
-                      title={
-                        isTrackMuted
-                          ? 'Muted — Click to unmute or slide right'
-                          : 'Click to mute, double-click to reset 100%'
-                      }
-                      className={`w-8 text-right shrink-0 font-mono text-[9.5px] leading-none tabular-nums ${
-                        isTrackMuted
-                          ? 'font-bold text-rose-400'
-                          : isAudio
-                          ? 'text-emerald-300'
-                          : 'text-sky-300'
-                      }`}
-                    >
-                      {isTrackMuted ? 'MUTE' : `${displayTrackVol}%`}
-                    </button>
-                  </div>
-                ) : (
-                  <div className={`flex items-center justify-between ${trackDensity === 'compact' ? 'h-[14px]' : 'h-4'} px-1.5 rounded bg-white/[0.025] border border-white/[0.05] text-[9px] font-mono text-slate-400`}>
-                    <span className="truncate">
-                      {trackClipCount} {trackClipCount === 1 ? 'clip' : 'clips'}
-                    </span>
-                    <span className="text-violet-300/80 shrink-0">
-                      {layerBadgeText}
-                    </span>
-                  </div>
-                )}
 
                 {/* Per-track vertical resize & rescale handle (drag up/down, double-click to reset) */}
                 <div
@@ -3199,7 +3327,8 @@ export function Timeline({
                 />
               </div>
             );
-          })}
+          });
+          })()}
         </div>
 
         {/* Scrollable Tracks Canvas (Horizontal + Vertical Scrollbars) */}
@@ -3266,6 +3395,31 @@ export function Timeline({
               ) {
                 expectedKind = 'T';
               }
+              const topTrackRow = renderableTracks[0]
+                ? trackRowRefs.current[renderableTracks[0].id]
+                : null;
+              const bottomAudioRow = audioTracks[audioTracks.length - 1]
+                ? trackRowRefs.current[audioTracks[audioTracks.length - 1].id]
+                : null;
+              const isAboveTopBoundary =
+                expectedKind !== 'A' &&
+                Boolean(topTrackRow && e.clientY < topTrackRow.getBoundingClientRect().top + 4);
+              const isBelowBottomBoundary =
+                expectedKind === 'A' &&
+                Boolean(
+                  bottomAudioRow && e.clientY > bottomAudioRow.getBoundingClientRect().bottom + 4
+                );
+              if (isAboveTopBoundary) {
+                setDragNewTrackBanner({ kind: expectedKind, placement: 'top' });
+                setDragTargetTrackId(null);
+                return;
+              }
+              if (isBelowBottomBoundary) {
+                setDragNewTrackBanner({ kind: 'A', placement: 'bottom' });
+                setDragTargetTrackId(null);
+                return;
+              }
+              setDragNewTrackBanner(null);
               const previewTarget =
                 hoveredTrack &&
                 hoveredTrack.kind === expectedKind &&
@@ -3283,6 +3437,7 @@ export function Timeline({
             onDragLeave={(e) => {
               if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
                 setDragTargetTrackId(null);
+                setDragNewTrackBanner(null);
                 setDropCursorTime(null);
                 setDragHoverClipId(null);
                 stopAutoScroll();
@@ -3291,6 +3446,7 @@ export function Timeline({
             onDrop={(e) => {
               stopAutoScroll();
               setDragTargetTrackId(null);
+              setDragNewTrackBanner(null);
               setDragHoverClipId(null);
               const rect = e.currentTarget.getBoundingClientRect();
               const rawDropTime = Math.max(0, (e.clientX - rect.left) / pixelsPerSecond);
@@ -3309,6 +3465,25 @@ export function Timeline({
               const finalDropTime = Number(dropTime.toFixed(2));
               setDropCursorTime(null);
               const hoveredTrack = findHoveredTrackAtClientY(e.clientY);
+              const topTrackRow = renderableTracks[0]
+                ? trackRowRefs.current[renderableTracks[0].id]
+                : null;
+              const bottomAudioRow = audioTracks[audioTracks.length - 1]
+                ? trackRowRefs.current[audioTracks[audioTracks.length - 1].id]
+                : null;
+              const droppedAboveTop = Boolean(
+                topTrackRow && e.clientY < topTrackRow.getBoundingClientRect().top + 4
+              );
+              const droppedBelowAudio = Boolean(
+                bottomAudioRow && e.clientY > bottomAudioRow.getBoundingClientRect().bottom + 4
+              );
+              const getNextNewTrackId = (kind: TrackKind): TrackId => {
+                let maxIdx = 1;
+                for (const t of orderedTracks) {
+                  if (t.kind === kind && t.index > maxIdx) maxIdx = t.index;
+                }
+                return makeTrackId(kind, maxIdx + 1);
+              };
 
               const musicRaw = e.dataTransfer.getData('application/x-framecut-music');
               if (musicRaw) {
@@ -3317,7 +3492,11 @@ export function Timeline({
                   const parsed = JSON.parse(musicRaw) as { id?: string; duration?: number };
                   if (parsed?.id) {
                     const preferredAudioTrack =
-                      hoveredTrack?.kind === 'A' ? hoveredTrack.id : undefined;
+                      hoveredTrack?.kind === 'A'
+                        ? hoveredTrack.id
+                        : droppedBelowAudio
+                        ? getNextNewTrackId('A')
+                        : undefined;
                     onDropMusicAtTime?.(
                       parsed.id,
                       typeof parsed.duration === 'number' ? parsed.duration : undefined,
@@ -3334,7 +3513,12 @@ export function Timeline({
               const droppedFx = e.dataTransfer.getData('application/x-framecut-fx') as VisualEffectPreset;
               if (droppedFx && onDropFxAsLayer) {
                 e.preventDefault();
-                const preferredTrack = hoveredTrack && hoveredTrack.kind !== 'A' ? hoveredTrack.id : undefined;
+                const preferredTrack =
+                  hoveredTrack && hoveredTrack.kind !== 'A'
+                    ? hoveredTrack.id
+                    : droppedAboveTop
+                    ? getNextNewTrackId('V')
+                    : undefined;
                 onDropFxAsLayer(droppedFx, finalDropTime, preferredTrack);
                 return;
               }
@@ -3342,7 +3526,12 @@ export function Timeline({
               const droppedAnim = e.dataTransfer.getData('application/x-framecut-animation') as ClipAnimationPreset;
               if (droppedAnim && onDropAnimationAsLayer) {
                 e.preventDefault();
-                const preferredTrack = hoveredTrack && hoveredTrack.kind !== 'A' ? hoveredTrack.id : undefined;
+                const preferredTrack =
+                  hoveredTrack && hoveredTrack.kind !== 'A'
+                    ? hoveredTrack.id
+                    : droppedAboveTop
+                    ? getNextNewTrackId('V')
+                    : undefined;
                 onDropAnimationAsLayer(droppedAnim, finalDropTime, preferredTrack);
                 return;
               }
@@ -3351,7 +3540,11 @@ export function Timeline({
               if (sfxId) {
                 e.preventDefault();
                 const preferredAudioTrack =
-                  hoveredTrack?.kind === 'A' ? hoveredTrack.id : undefined;
+                  hoveredTrack?.kind === 'A'
+                    ? hoveredTrack.id
+                    : droppedBelowAudio
+                    ? getNextNewTrackId('A')
+                    : undefined;
                 onDropSfxAtTime?.(sfxId, finalDropTime, preferredAudioTrack);
                 return;
               }
@@ -3369,7 +3562,11 @@ export function Timeline({
                   };
                   if (parsed?.name && parsed?.config) {
                     const preferredTitleTrack =
-                      hoveredTrack?.kind === 'T' ? hoveredTrack.id : undefined;
+                      hoveredTrack?.kind === 'T'
+                        ? hoveredTrack.id
+                        : droppedAboveTop
+                        ? getNextNewTrackId('T')
+                        : undefined;
                     onDropTitleAtTime?.(
                       {
                         name: parsed.name,
@@ -3392,7 +3589,11 @@ export function Timeline({
               if (stickerId) {
                 e.preventDefault();
                 const preferredTitleTrack =
-                  hoveredTrack?.kind === 'T' ? hoveredTrack.id : undefined;
+                  hoveredTrack?.kind === 'T'
+                    ? hoveredTrack.id
+                    : droppedAboveTop
+                    ? getNextNewTrackId('T')
+                    : undefined;
                 onDropStickerAtTime?.(stickerId, finalDropTime, preferredTitleTrack);
                 return;
               }
@@ -3415,10 +3616,17 @@ export function Timeline({
               }
               if (ids.length > 0) {
                 e.preventDefault();
+                const resolvedTrack =
+                  hoveredTrack?.id ??
+                  (droppedBelowAudio
+                    ? getNextNewTrackId('A')
+                    : droppedAboveTop
+                    ? getNextNewTrackId('V')
+                    : undefined);
                 onDropAssetsAtTime(
                   ids,
                   finalDropTime,
-                  hoveredTrack?.id
+                  resolvedTrack
                 );
                 return;
               }
@@ -3426,10 +3634,17 @@ export function Timeline({
               if (onDropFilesAtTime && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
                 e.preventDefault();
                 e.stopPropagation();
+                const resolvedTrack =
+                  hoveredTrack?.id ??
+                  (droppedBelowAudio
+                    ? getNextNewTrackId('A')
+                    : droppedAboveTop
+                    ? getNextNewTrackId('V')
+                    : undefined);
                 onDropFilesAtTime(
                   e.dataTransfer.files,
                   finalDropTime,
-                  hoveredTrack?.id
+                  resolvedTrack
                 );
               }
             }}
@@ -3462,6 +3677,7 @@ export function Timeline({
               const isReorderTargetAfter =
                 trackReorderDrag?.overId === track.id && trackReorderDrag.edge === 'after';
               const isFirstRow = renderableTracks[0]?.id === track.id;
+              const isLastAudioRow = audioTracks[audioTracks.length - 1]?.id === track.id;
 
               return (
                 <div
@@ -3486,13 +3702,23 @@ export function Timeline({
                       className="pointer-events-none absolute top-0 left-0 right-0 h-[2px] bg-rose-500/60 z-20"
                     />
                   )}
-                  {isFirstRow && dragNewOverlayKind && (
+                  {isFirstRow && dragNewTrackBanner?.placement === 'top' && (
                     <div
                       aria-hidden="true"
                       className="pointer-events-none absolute top-0 left-0 right-0 h-5 bg-gradient-to-b from-cyan-500/30 to-transparent border-t-2 border-cyan-400 flex items-center px-3 z-30"
                     >
                       <span className="text-[10px] font-mono font-semibold text-cyan-200">
                         + Release above to create New Top Overlay Track
+                      </span>
+                    </div>
+                  )}
+                  {isLastAudioRow && dragNewTrackBanner?.placement === 'bottom' && (
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute bottom-0 left-0 right-0 h-5 bg-gradient-to-t from-emerald-500/30 to-transparent border-b-2 border-emerald-400 flex items-center px-3 z-30"
+                    >
+                      <span className="text-[10px] font-mono font-semibold text-emerald-200">
+                        + Release below to create New Audio Track
                       </span>
                     </div>
                   )}
@@ -4219,7 +4445,7 @@ export function Timeline({
 
       {/* Bottom Horizontal Timeline Pan Slider Bar */}
       <div className="h-5 shrink-0 border-t border-white/[0.06] bg-[#0B0E16] flex items-center">
-        <div className="w-[178px] sm:w-[190px] lg:w-[200px] shrink-0 border-r border-white/[0.08] px-2 flex items-center justify-between text-[9.5px] font-mono text-slate-500">
+        <div className="w-[230px] sm:w-[252px] lg:w-[274px] shrink-0 border-r border-white/[0.08] px-2 flex items-center justify-between text-[9.5px] font-mono text-slate-500">
           <span>{formatShortTime(scrollLeft / pixelsPerSecond)}</span>
           <span>/ {formatShortTime(timelineSpanSeconds)}</span>
         </div>

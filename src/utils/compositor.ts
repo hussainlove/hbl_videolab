@@ -1211,6 +1211,29 @@ function buildFilterString(clip: TimelineClip, canvasWidth: number, extraBlurPx 
   } else if (fx === 'black-fade') {
     contr += Math.round(8 * fxMult);
     bright -= Math.round(10 * fxMult);
+  } else if (fx === 'viral-vlog-pop') {
+    bright += Math.round(7 * fxMult);
+    contr += Math.round(14 * fxMult);
+    sat += Math.round(16 * fxMult);
+  } else if (fx === 'y2k-dream-bloom') {
+    bright += Math.round(11 * fxMult);
+    contr -= Math.round(4 * fxMult);
+    sat += Math.round(18 * fxMult);
+  } else if (fx === 'velocity-flash') {
+    contr += Math.round(18 * fxMult);
+  } else if (fx === 'rgb-beat-split') {
+    contr += Math.round(14 * fxMult);
+    sat += Math.round(22 * fxMult);
+  } else if (fx === 'dark-luxury-lut') {
+    bright -= Math.round(8 * fxMult);
+    contr += Math.round(28 * fxMult);
+    sat += Math.round(10 * fxMult);
+    parts.push(`sepia(${Math.round(18 * fxMult)}%)`);
+  } else if (fx === 'warm-retro-90s') {
+    bright += Math.round(4 * fxMult);
+    contr += Math.round(10 * fxMult);
+    sat -= Math.round(10 * fxMult);
+    parts.push(`sepia(${Math.round(32 * fxMult)}%)`);
   }
 
   if (bright !== 100) parts.push(`brightness(${bright}%)`);
@@ -1589,6 +1612,30 @@ function computeClipAnimationEffect(
           res.alphaMult *= clamp(p * 2.2, 0, 1);
           break;
         }
+        case 'whip-zoom-in': {
+          const swoop = 1 - Math.pow(1 - p, 4);
+          const s = 0.16 + 0.84 * swoop;
+          res.scaleX *= s;
+          res.scaleY *= s;
+          res.extraBlurPx += (1 - swoop) * 20 * intensity;
+          res.alphaMult *= clamp(p * 3.5, 0, 1);
+          break;
+        }
+        case 'flash-pop-in': {
+          const b = easeOutBack(p);
+          const s = Math.max(0.12, 0.45 + 0.55 * b);
+          res.scaleX *= s;
+          res.scaleY *= s;
+          res.alphaMult *= clamp(p * 4.5, 0, 1);
+          break;
+        }
+        case 'blur-slide-up-in': {
+          const swoop = 1 - Math.pow(1 - p, 3.5);
+          res.offsetY += (1 - swoop) * height * 0.36 * intensity;
+          res.extraBlurPx += (1 - swoop) * 16 * intensity;
+          res.alphaMult *= clamp(p * 2.8, 0, 1);
+          break;
+        }
       }
     }
   }
@@ -1694,6 +1741,24 @@ function computeClipAnimationEffect(
         case 'glitch-out': {
           res.offsetX += Math.sin(p * 65) * width * 0.04 * outProg * intensity;
           res.alphaMult *= eSine * (Math.sin(p * 52) > -0.3 ? 1 : 0.2);
+          break;
+        }
+        case 'whip-zoom-out': {
+          const pull = Math.pow(outProg, 2.2);
+          const s = Math.max(0.08, 1 - pull * 0.85 * intensity);
+          res.scaleX *= s;
+          res.scaleY *= s;
+          res.extraBlurPx += pull * 22 * intensity;
+          res.alphaMult *= clamp(p * 1.6, 0, 1);
+          break;
+        }
+        case 'drop-bounce-out': {
+          const outT = 1 - p;
+          const lift = outT < 0.25 ? -Math.sin((outT / 0.25) * Math.PI) * height * 0.06 : 0;
+          const fall = outT >= 0.25 ? Math.pow((outT - 0.25) / 0.75, 2) * height * 0.44 : 0;
+          res.offsetY += (lift + fall) * intensity;
+          res.rotateRad += outT * 0.14 * intensity;
+          res.alphaMult *= clamp(p * 1.8, 0, 1);
           break;
         }
       }
@@ -1837,6 +1902,32 @@ function computeClipAnimationEffect(
         res.scaleX *= s;
         res.scaleY *= s;
         res.alphaMult *= 0.86 + 0.14 * beat;
+        break;
+      }
+      case 'reels-beat-pump': {
+        const beatIdx = Math.floor(localTime * 2.1);
+        const phase = (localTime * 2.1) % 1;
+        const kick = Math.exp(-phase * 5.2);
+        const s = 1 + kick * 0.11 * intensity;
+        res.scaleX *= s;
+        res.scaleY *= s;
+        res.rotateRad += (beatIdx % 2 === 0 ? 1 : -1) * kick * 0.028 * intensity;
+        break;
+      }
+      case 'handheld-cam': {
+        const s = 1 + 0.05 * intensity;
+        res.scaleX *= s;
+        res.scaleY *= s;
+        res.offsetX += (Math.sin(localTime * 1.7) * 0.65 + Math.cos(localTime * 3.1) * 0.35) * width * 0.014 * intensity;
+        res.offsetY += (Math.cos(localTime * 1.4) * 0.7 + Math.sin(localTime * 2.7) * 0.3) * height * 0.014 * intensity;
+        res.rotateRad += Math.sin(localTime * 1.9) * 0.016 * intensity;
+        break;
+      }
+      case 'neon-flicker-loop': {
+        const s1 = Math.sin(localTime * 29);
+        const s2 = Math.cos(localTime * 47);
+        const dip = s1 > 0.72 && s2 > 0.2 ? 0.38 : 1;
+        res.alphaMult *= clamp(1 - (1 - dip) * intensity, 0.2, 1);
         break;
       }
     }
@@ -3036,6 +3127,10 @@ export interface TextSelectionBox {
   boxH: number;
   centerX: number;
   centerY: number;
+  fullBoxX?: number;
+  fullBoxY?: number;
+  fullBoxW?: number;
+  fullBoxH?: number;
 }
 
 interface ComputedTextLayout {
@@ -3246,11 +3341,38 @@ function drawSelectionBoxOutline(
   const minCenter = half + 2;
   const maxCenterX = Math.max(minCenter, width - half - 2);
   const maxCenterY = Math.max(minCenter, height - half - 2);
+  const clampedLeft = clamp(boxX, minCenter, maxCenterX);
+  const clampedRight = clamp(boxX + boxW, minCenter, maxCenterX);
+  const clampedTop = clamp(boxY, minCenter, maxCenterY);
+  const clampedBottom = clamp(boxY + boxH, minCenter, maxCenterY);
+  const midX = clamp(boxX + boxW / 2, minCenter, maxCenterX);
+  const midY = clamp(boxY + boxH / 2, minCenter, maxCenterY);
+
+  // Side edge handles (Top, Bottom, Left, Right) for easy side crop/mask/transform
+  const edgeLen = clamp(Math.round(handleSize * 2.1), 16, 28);
+  const edgeThick = clamp(Math.round(handleSize * 0.52), 5, 8);
+  const sideHandles: Array<{ cx: number; cy: number; w: number; h: number }> = [
+    { cx: midX, cy: clampedTop, w: edgeLen, h: edgeThick },
+    { cx: midX, cy: clampedBottom, w: edgeLen, h: edgeThick },
+    { cx: clampedLeft, cy: midY, w: edgeThick, h: edgeLen },
+    { cx: clampedRight, cy: midY, w: edgeThick, h: edgeLen },
+  ];
+  for (const sh of sideHandles) {
+    ctx.fillStyle = '#FFFFFF';
+    ctx.beginPath();
+    ctx.roundRect(sh.cx - sh.w / 2, sh.cy - sh.h / 2, sh.w, sh.h, 2);
+    ctx.fill();
+    ctx.strokeStyle = handleStrokeColor;
+    ctx.lineWidth = strokeW;
+    ctx.stroke();
+  }
+
+  // 4 corner square handles
   const corners = [
-    [clamp(boxX, minCenter, maxCenterX), clamp(boxY, minCenter, maxCenterY)],
-    [clamp(boxX + boxW, minCenter, maxCenterX), clamp(boxY, minCenter, maxCenterY)],
-    [clamp(boxX, minCenter, maxCenterX), clamp(boxY + boxH, minCenter, maxCenterY)],
-    [clamp(boxX + boxW, minCenter, maxCenterX), clamp(boxY + boxH, minCenter, maxCenterY)],
+    [clampedLeft, clampedTop],
+    [clampedRight, clampedTop],
+    [clampedLeft, clampedBottom],
+    [clampedRight, clampedBottom],
   ];
   for (const [cx, cy] of corners) {
     ctx.fillStyle = '#FFFFFF';
@@ -3306,6 +3428,8 @@ export function measureVisualSelectionBox(
 
   const baseScale = asset.type === 'motion' ? 1 : Math.max(width / Math.max(1, srcW), height / Math.max(1, srcH));
   const userScale = clamp(evalT.scale, 10, 1000) / 100;
+  const sxMult = clamp((clip.scaleX ?? 100) / 100, 0.05, 5);
+  const syMult = clamp((clip.scaleY ?? 100) / 100, 0.05, 5);
   const eased = applyKeyframeEasing(clip.panZoomEasing, progress);
 
   let kbScale = 1;
@@ -3337,24 +3461,41 @@ export function measureVisualSelectionBox(
 
   const totalScaleX = (trans?.scaleMult ?? 1) * animFx.scaleX;
   const totalScaleY = (trans?.scaleMult ?? 1) * animFx.scaleY;
-  const rawW = (asset.type === 'motion' ? width : srcW * baseScale) * userScale * kbScale * totalScaleX;
-  const rawH = (asset.type === 'motion' ? height : srcH * baseScale) * userScale * kbScale * totalScaleY;
+  const rawW = (asset.type === 'motion' ? width : srcW * baseScale) * userScale * sxMult * kbScale * totalScaleX;
+  const rawH = (asset.type === 'motion' ? height : srcH * baseScale) * userScale * syMult * kbScale * totalScaleY;
 
   const centerX =
     width / 2 + (evalT.x / 100) * width + kbPanX + (trans?.offsetX ?? 0) + animFx.offsetX;
   const centerY =
     height / 2 + (evalT.y / 100) * height + kbPanY + (trans?.offsetY ?? 0) + animFx.offsetY;
 
-  const boxW = Math.max(24, rawW);
-  const boxH = Math.max(24, rawH);
+  const fullBoxW = Math.max(24, rawW);
+  const fullBoxH = Math.max(24, rawH);
+  const fullBoxX = centerX - fullBoxW / 2;
+  const fullBoxY = centerY - fullBoxH / 2;
+
+  const cL = clamp(clip.cropLeft ?? 0, 0, 94) / 100;
+  const cR = clamp(clip.cropRight ?? 0, 0, Math.max(0, 0.95 - cL) * 100) / 100;
+  const cT = clamp(clip.cropTop ?? 0, 0, 94) / 100;
+  const cB = clamp(clip.cropBottom ?? 0, 0, Math.max(0, 0.95 - cT) * 100) / 100;
+
+  const boxX = fullBoxX + fullBoxW * cL;
+  const boxY = fullBoxY + fullBoxH * cT;
+  const boxW = Math.max(16, fullBoxW * (1 - cL - cR));
+  const boxH = Math.max(16, fullBoxH * (1 - cT - cB));
+
   return {
     clipId: clip.id,
-    boxX: centerX - boxW / 2,
-    boxY: centerY - boxH / 2,
+    boxX,
+    boxY,
     boxW,
     boxH,
-    centerX,
-    centerY,
+    centerX: boxX + boxW / 2,
+    centerY: boxY + boxH / 2,
+    fullBoxX,
+    fullBoxY,
+    fullBoxW,
+    fullBoxH,
   };
 }
 
@@ -5794,6 +5935,64 @@ function drawVisualFxOverlayPass(
         g.addColorStop(1, `hsla(${(hue + 220) % 360}, 95%, 60%, ${(0.26 * fxStrength).toFixed(3)})`);
         drawCtx.fillStyle = g;
         drawCtx.fillRect(0, 0, width, height);
+      } else if (fx === 'viral-vlog-pop') {
+        drawCtx.globalCompositeOperation = 'screen';
+        const g = drawCtx.createRadialGradient(
+          width * 0.5,
+          height * 0.38,
+          Math.min(width, height) * 0.08,
+          width * 0.5,
+          height * 0.5,
+          Math.max(width, height) * 0.72
+        );
+        g.addColorStop(0, `rgba(255, 248, 235, ${(0.18 * fxStrength).toFixed(3)})`);
+        g.addColorStop(0.55, `rgba(56, 189, 248, ${(0.1 * fxStrength).toFixed(3)})`);
+        g.addColorStop(1, 'rgba(15, 23, 42, 0)');
+        drawCtx.fillStyle = g;
+        drawCtx.fillRect(0, 0, width, height);
+      } else if (fx === 'y2k-dream-bloom') {
+        drawCtx.globalCompositeOperation = 'screen';
+        const bloom = drawCtx.createLinearGradient(0, 0, width, height);
+        bloom.addColorStop(0, `rgba(244, 114, 182, ${(0.26 * fxStrength).toFixed(3)})`);
+        bloom.addColorStop(0.5, `rgba(216, 180, 254, ${(0.22 * fxStrength).toFixed(3)})`);
+        bloom.addColorStop(1, `rgba(125, 211, 252, ${(0.24 * fxStrength).toFixed(3)})`);
+        drawCtx.fillStyle = bloom;
+        drawCtx.fillRect(0, 0, width, height);
+      } else if (fx === 'velocity-flash') {
+        drawCtx.globalCompositeOperation = 'screen';
+        const phase = (sampleTime * 2.4) % 1;
+        const flash = Math.exp(-phase * 7.5) * 0.72 * fxStrength;
+        if (flash > 0.01) {
+          drawCtx.fillStyle = `rgba(255, 255, 255, ${flash.toFixed(3)})`;
+          drawCtx.fillRect(0, 0, width, height);
+        }
+      } else if (fx === 'dark-luxury-lut') {
+        drawCtx.globalCompositeOperation = 'source-over';
+        const vig = drawCtx.createRadialGradient(
+          width * 0.5,
+          height * 0.45,
+          Math.min(width, height) * 0.22,
+          width * 0.5,
+          height * 0.5,
+          Math.max(width, height) * 0.7
+        );
+        vig.addColorStop(0, `rgba(245, 158, 11, ${(0.08 * fxStrength).toFixed(3)})`);
+        vig.addColorStop(1, `rgba(4, 5, 9, ${(0.56 * fxStrength).toFixed(3)})`);
+        drawCtx.fillStyle = vig;
+        drawCtx.fillRect(0, 0, width, height);
+      } else if (fx === 'warm-retro-90s') {
+        drawCtx.globalCompositeOperation = 'screen';
+        const warm = drawCtx.createRadialGradient(0, height * 0.2, 0, width * 0.3, height * 0.3, Math.max(width, height) * 0.75);
+        warm.addColorStop(0, `rgba(251, 146, 60, ${(0.3 * fxStrength).toFixed(3)})`);
+        warm.addColorStop(1, 'rgba(251, 146, 60, 0)');
+        drawCtx.fillStyle = warm;
+        drawCtx.fillRect(0, 0, width, height);
+        drawCtx.globalCompositeOperation = 'source-over';
+        const step = Math.max(4, Math.round(height / 110));
+        drawCtx.fillStyle = `rgba(12, 8, 4, ${(0.16 * fxStrength).toFixed(3)})`;
+        for (let y = 0; y < height; y += step * 2) {
+          drawCtx.fillRect(0, y, width, Math.max(1, step * 0.5));
+        }
       }
 
       drawCtx.restore();
@@ -5810,6 +6009,7 @@ export function renderFrameToContext(
   options?: {
     selectedTextClipId?: string | null;
     selectedVisualClipId?: string | null;
+    canvasEditMode?: 'transform' | 'crop' | 'freehand';
     hideSelectionOutline?: boolean;
     skipVideoSnapshotCache?: boolean;
     fastExport?: boolean;
@@ -6004,8 +6204,37 @@ export function renderFrameToContext(
     sampleTime: number,
     evalT: EvaluatedClipTransform
   ) => {
+    const cL = clamp(clip.cropLeft ?? 0, 0, 94) / 100;
+    const cR = clamp(clip.cropRight ?? 0, 0, Math.max(0, 0.95 - cL) * 100) / 100;
+    const cT = clamp(clip.cropTop ?? 0, 0, 94) / 100;
+    const cB = clamp(clip.cropBottom ?? 0, 0, Math.max(0, 0.95 - cT) * 100) / 100;
+    const hasDirectionalCrop = cL > 0.001 || cR > 0.001 || cT > 0.001 || cB > 0.001;
+
     if (asset.type === 'motion') {
-      drawProceduralMotion(targetCtx, asset.motionVariant, width, height, progress, sampleTime);
+      const sxMult = clamp((clip.scaleX ?? 100) / 100, 0.05, 5);
+      const syMult = clamp((clip.scaleY ?? 100) / 100, 0.05, 5);
+      const userScale = evalT.scale / 100;
+      const mW = width * userScale * sxMult;
+      const mH = height * userScale * syMult;
+      const mCx = width / 2 + (evalT.x / 100) * width;
+      const mCy = height / 2 + (evalT.y / 100) * height;
+      if (hasDirectionalCrop || Math.abs(sxMult - 1) > 0.005 || Math.abs(syMult - 1) > 0.005 || Math.abs(userScale - 1) > 0.005 || Math.abs(evalT.x) > 0.05 || Math.abs(evalT.y) > 0.05) {
+        targetCtx.save();
+        targetCtx.translate(mCx, mCy);
+        if (Math.abs(evalT.rotation) > 0.05) targetCtx.rotate((evalT.rotation * Math.PI) / 180);
+        if (clip.flipH || clip.flipV) targetCtx.scale(clip.flipH ? -1 : 1, clip.flipV ? -1 : 1);
+        if (hasDirectionalCrop) {
+          targetCtx.beginPath();
+          targetCtx.rect(-mW / 2 + mW * cL, -mH / 2 + mH * cT, Math.max(2, mW * (1 - cL - cR)), Math.max(2, mH * (1 - cT - cB)));
+          targetCtx.clip();
+        }
+        targetCtx.translate(-width / 2, -height / 2);
+        targetCtx.scale(userScale * sxMult, userScale * syMult);
+        drawProceduralMotion(targetCtx, asset.motionVariant, width, height, progress, sampleTime);
+        targetCtx.restore();
+      } else {
+        drawProceduralMotion(targetCtx, asset.motionVariant, width, height, progress, sampleTime);
+      }
       return;
     }
 
@@ -6096,8 +6325,10 @@ export function renderFrameToContext(
       stabCropScale = stab.cropScale;
     }
 
-    const drawW = srcW * baseScale * userScale * kbScale * stabCropScale;
-    const drawH = srcH * baseScale * userScale * kbScale * stabCropScale;
+    const sxMult = clamp((clip.scaleX ?? 100) / 100, 0.05, 5);
+    const syMult = clamp((clip.scaleY ?? 100) / 100, 0.05, 5);
+    const drawW = srcW * baseScale * userScale * sxMult * kbScale * stabCropScale;
+    const drawH = srcH * baseScale * userScale * syMult * kbScale * stabCropScale;
 
     const centerX = width / 2 + (evalT.x / 100) * width + kbPanX + stabShiftX;
     const centerY = height / 2 + (evalT.y / 100) * height + kbPanY + stabShiftY;
@@ -6108,7 +6339,7 @@ export function renderFrameToContext(
         ? el.currentTime
         : clip.sourceOffset + localClipTime * clip.speed;
     const rawCutoutEl: CanvasImageSource =
-      typeof HTMLVideoElement !== 'undefined' && el instanceof HTMLVideoElement
+      typeof HTMLVideoElement !== 'undefined' && el instanceof HTMLImageElement === false && el instanceof HTMLVideoElement
         ? !el.seeking && el.readyState >= 2
           ? el
           : drawSource
@@ -6123,7 +6354,9 @@ export function renderFrameToContext(
       clipMediaTime
     );
 
-    if (Math.abs(evalT.rotation) > 0.05 || clip.flipH || clip.flipV) {
+    const needsTransformWrap =
+      Math.abs(evalT.rotation) > 0.05 || clip.flipH || clip.flipV || hasDirectionalCrop;
+    if (needsTransformWrap) {
       targetCtx.save();
       targetCtx.translate(centerX, centerY);
       if (Math.abs(evalT.rotation) > 0.05) {
@@ -6131,6 +6364,15 @@ export function renderFrameToContext(
       }
       if (clip.flipH || clip.flipV) {
         targetCtx.scale(clip.flipH ? -1 : 1, clip.flipV ? -1 : 1);
+      }
+      if (hasDirectionalCrop) {
+        const cropLocalX = -drawW / 2 + drawW * cL;
+        const cropLocalY = -drawH / 2 + drawH * cT;
+        const cropLocalW = Math.max(2, drawW * (1 - cL - cR));
+        const cropLocalH = Math.max(2, drawH * (1 - cT - cB));
+        targetCtx.beginPath();
+        targetCtx.rect(cropLocalX, cropLocalY, cropLocalW, cropLocalH);
+        targetCtx.clip();
       }
       targetCtx.drawImage(finalSource, -drawW / 2, -drawH / 2, drawW, drawH);
       targetCtx.restore();
@@ -6263,6 +6505,7 @@ export function renderFrameToContext(
         fx === 'kaleidoscope' ||
         fx === 'quad-split' ||
         fx === 'chromatic-shake' ||
+        fx === 'rgb-beat-split' ||
         fx === 'vhs-glitch' ||
         fx === 'tv-static');
 
@@ -6448,14 +6691,16 @@ export function renderFrameToContext(
           drawCtx.moveTo(0, hh);
           drawCtx.lineTo(width, hh);
           drawCtx.stroke();
-        } else if (fx === 'chromatic-shake') {
-          const jitterX = Math.sin(sampleTime * 42) * width * 0.012 * fxStrength;
-          const jitterY = Math.cos(sampleTime * 35) * height * 0.008 * fxStrength;
-          const rgbSplit = width * 0.018 * fxStrength;
+        } else if (fx === 'chromatic-shake' || fx === 'rgb-beat-split') {
+          const isBeat = fx === 'rgb-beat-split';
+          const beatEnv = isBeat ? 0.35 + 0.65 * Math.exp(-((sampleTime * 2.2) % 1) * 5.0) : 1;
+          const jitterX = Math.sin(sampleTime * 42) * width * (isBeat ? 0.005 : 0.012) * fxStrength * beatEnv;
+          const jitterY = Math.cos(sampleTime * 35) * height * (isBeat ? 0.004 : 0.008) * fxStrength * beatEnv;
+          const rgbSplit = width * (isBeat ? 0.022 : 0.018) * fxStrength * beatEnv;
           drawCtx.drawImage(buf, jitterX, jitterY, width, height);
           drawCtx.save();
           drawCtx.globalCompositeOperation = 'screen';
-          drawCtx.globalAlpha = alpha * 0.42 * fxStrength;
+          drawCtx.globalAlpha = alpha * (isBeat ? 0.48 : 0.42) * fxStrength * beatEnv;
           drawCtx.drawImage(buf, jitterX - rgbSplit, jitterY, width, height);
           drawCtx.drawImage(buf, jitterX + rgbSplit, jitterY, width, height);
           drawCtx.restore();
@@ -6673,6 +6918,32 @@ export function renderFrameToContext(
           rg.addColorStop(1, 'rgba(255,255,255,0)');
           aCtx.fillStyle = rg;
           aCtx.fillRect(0, 0, width, height);
+        } else if (clip.maskShape === 'freehand') {
+          const pts = clip.freehandPoints;
+          if (pts && pts.length >= 3) {
+            const offsetX = ((clip.maskCenterX ?? 0) / 100) * width;
+            const offsetY = ((clip.maskCenterY ?? 0) / 100) * height;
+            aCtx.fillStyle = '#FFFFFF';
+            aCtx.beginPath();
+            const mapPt = (p: { x: number; y: number }) => ({
+              x: p.x * width + offsetX,
+              y: p.y * height + offsetY,
+            });
+            const p0 = mapPt(pts[0]);
+            aCtx.moveTo(p0.x, p0.y);
+            for (let i = 1; i < pts.length - 1; i++) {
+              const curr = mapPt(pts[i]);
+              const next = mapPt(pts[i + 1]);
+              aCtx.quadraticCurveTo(curr.x, curr.y, (curr.x + next.x) / 2, (curr.y + next.y) / 2);
+            }
+            const last = mapPt(pts[pts.length - 1]);
+            aCtx.lineTo(last.x, last.y);
+            aCtx.closePath();
+            aCtx.fill();
+          } else {
+            aCtx.fillStyle = '#FFFFFF';
+            aCtx.fillRect(0, 0, width, height);
+          }
         } else if (clip.maskShape === 'custom' && clip.customMaskId) {
           const customEl = mediaMap.get(`mask:${clip.customMaskId}`);
           const isReadyCustom =
@@ -6792,7 +7063,7 @@ export function renderFrameToContext(
       tCtx.filter = `blur(${(fxBlur + animBlurPx).toFixed(1)}px)`;
     }
 
-    if (titleFx === 'prism-rgb' || titleFx === 'chromatic-shake') {
+    if (titleFx === 'prism-rgb' || titleFx === 'chromatic-shake' || titleFx === 'rgb-beat-split') {
       const offset = Math.max(2, fontSizePx * 0.05);
       tCtx.save();
       tCtx.shadowColor = 'transparent';
@@ -6815,6 +7086,8 @@ export function renderFrameToContext(
       titleFx === 'cyber-glow' ||
       titleFx === 'golden-aura' ||
       titleFx === 'aurora-prism' ||
+      titleFx === 'viral-vlog-pop' ||
+      titleFx === 'y2k-dream-bloom' ||
       titleFx === 'frame-electro'
     ) {
       const effectiveGlow = Math.max(
@@ -7219,7 +7492,7 @@ export function renderFrameToContext(
     }
   }
 
-  // Draw selection outline + corner resize handles for selected visual clip on top when paused
+  // Draw selection outline + 8 resize/crop handles for selected visual clip on top when paused
   if (options?.selectedVisualClipId && !options?.hideSelectionOutline) {
     const selectedVisual = activeRenderables.find(
       (c) => c.id === options.selectedVisualClipId && isVisualPayloadClip(c)
@@ -7227,6 +7500,34 @@ export function renderFrameToContext(
     if (selectedVisual) {
       const vBox = measureVisualSelectionBox(width, height, time, selectedVisual, assets, mediaMap);
       if (vBox) {
+        const editMode = options?.canvasEditMode ?? 'transform';
+        if (
+          editMode === 'crop' &&
+          vBox.fullBoxX !== undefined &&
+          vBox.fullBoxY !== undefined &&
+          vBox.fullBoxW !== undefined &&
+          vBox.fullBoxH !== undefined
+        ) {
+          ctx.save();
+          ctx.strokeStyle = 'rgba(255, 255, 255, 0.28)';
+          ctx.lineWidth = Math.max(1, width / 800);
+          ctx.setLineDash([4, 4]);
+          ctx.strokeRect(
+            clamp(vBox.fullBoxX, 1, width - 2),
+            clamp(vBox.fullBoxY, 1, height - 2),
+            Math.max(4, Math.min(width - 2, vBox.fullBoxW)),
+            Math.max(4, Math.min(height - 2, vBox.fullBoxH))
+          );
+          ctx.restore();
+        }
+        const outlineStroke =
+          editMode === 'crop'
+            ? 'rgba(245, 158, 11, 0.96)'
+            : editMode === 'freehand'
+            ? 'rgba(52, 211, 153, 0.96)'
+            : 'rgba(16, 185, 129, 0.95)';
+        const handleHex =
+          editMode === 'crop' ? '#F59E0B' : editMode === 'freehand' ? '#34D399' : '#10B981';
         drawSelectionBoxOutline(
           ctx,
           width,
@@ -7235,8 +7536,8 @@ export function renderFrameToContext(
           vBox.boxY,
           vBox.boxW,
           vBox.boxH,
-          'rgba(16, 185, 129, 0.95)',
-          '#10B981',
+          outlineStroke,
+          handleHex,
           0.014
         );
       }

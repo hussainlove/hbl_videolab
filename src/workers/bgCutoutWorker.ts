@@ -1,5 +1,5 @@
 const TRANSFORMERS_CDN_URL =
-  'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/dist/transformers.web.min.js';
+  'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/+esm';
 
 interface RawImageLike {
   data: Uint8ClampedArray | Uint8Array;

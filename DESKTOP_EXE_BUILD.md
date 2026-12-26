@@ -14,7 +14,7 @@ The script automatically:
 - Builds the frontend (`dist/`) and backend server bundle (`electron/server.mjs`).
 - Generates both files inside `release/`:
   - `HBL VidEdit-Setup-1.0.0.exe` (styled Windows installer with custom icon & shortcuts)
-  - `HBL VidEdit-1.0.0-x64.exe` (portable app)
+  - `HBL VidEdit-Portable-1.0.0-x64.exe` (portable app)
 - Opens the `release/` folder when done.
 
 ## Manual Command (Alternative)

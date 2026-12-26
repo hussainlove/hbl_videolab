@@ -1,6 +1,6 @@
 appId: com.hbl.videdit
 productName: HBL VidEdit
-copyright: Copyright © HBL VidEdit
+copyright: Copyright (c) HBL VidEdit
 directories:
   output: release
   buildResources: build
@@ -31,9 +31,11 @@ win:
 nsis:
   oneClick: false
   perMachine: false
+  allowElevation: true
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
+  runAfterFinish: true
   shortcutName: HBL VidEdit
   installerIcon: build/icon.ico
   uninstallerIcon: build/icon.ico
@@ -44,3 +46,5 @@ nsis:
   include: build/installer.nsh
   displayLanguageSelector: false
   artifactName: "${productName}-Setup-${version}.${ext}"
+portable:
+  artifactName: "${productName}-Portable-${version}-${arch}.${ext}"

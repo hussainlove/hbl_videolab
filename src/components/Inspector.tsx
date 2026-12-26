@@ -8,10 +8,12 @@ import {
   ChevronLeft,
   ChevronRight,
   Copy,
+  Crop,
   Crosshair,
   Diamond,
   Download,
   Layers,
+  PenTool,
   Plus,
   RotateCcw,
   Search,
@@ -123,6 +125,8 @@ interface InspectorProps {
   onApplyTransitionToAll?: (transitionType: TransitionType, duration: number) => void;
   onSetBatchDuration?: (durationSeconds: number, rippleSequence?: boolean) => void;
   externalToolFocus?: { query: string; nonce: number } | null;
+  canvasEditMode?: 'transform' | 'crop' | 'freehand';
+  onChangeCanvasEditMode?: (mode: 'transform' | 'crop' | 'freehand') => void;
   width?: number;
 }
 
@@ -290,6 +294,8 @@ export function Inspector({
   onApplyTransitionToAll,
   onSetBatchDuration,
   externalToolFocus = null,
+  canvasEditMode = 'transform',
+  onChangeCanvasEditMode,
   width = 292,
 }: InspectorProps) {
   const fontInputRef = useRef<HTMLInputElement>(null);
@@ -1137,10 +1143,16 @@ export function Inspector({
             onClick={() =>
               onUpdateClip(selectedClip.id, {
                 scale: 100,
+                scaleX: 100,
+                scaleY: 100,
                 x: 0,
                 y: 0,
                 rotation: 0,
                 opacity: 100,
+                cropLeft: 0,
+                cropRight: 0,
+                cropTop: 0,
+                cropBottom: 0,
                 blendMode: 'normal',
                 blendIntensity: 100,
                 brightness: 100,
@@ -1158,6 +1170,7 @@ export function Inspector({
                 borderEnabled: false,
                 framePreset: 'none',
                 maskShape: 'none',
+                freehandPoints: undefined,
                 animationIn: 'none',
                 animationOut: 'none',
                 animationCombo: 'none',
@@ -2819,9 +2832,14 @@ export function Inspector({
           </div>
         )}
 
-        {/* Mask & Custom Mask (Visual Clips) */}
-        {isVisual && showSection('video mask custom shape feather invert circle rectangle') && (() => {
+        {/* Crop, Shapes & Free-Hand Mask (Visual Clips) */}
+        {isVisual && showSection('crop left right top bottom video mask custom shape freehand free hand feather invert circle rectangle') && (() => {
           const activeMaskShape = selectedClip.maskShape ?? 'none';
+          const cropL = selectedClip.cropLeft ?? 0;
+          const cropR = selectedClip.cropRight ?? 0;
+          const cropT = selectedClip.cropTop ?? 0;
+          const cropB = selectedClip.cropBottom ?? 0;
+          const hasAnyCrop = cropL > 0 || cropR > 0 || cropT > 0 || cropB > 0;
           const activeCustomMask =
             activeMaskShape === 'custom' && selectedClip.customMaskId
               ? customMasks.find((m) => m.id === selectedClip.customMaskId) ??
@@ -2837,21 +2855,99 @@ export function Inspector({
 
           return (
             <div className="pt-4 border-t border-white/[0.08] space-y-3.5">
-              <div className="flex items-center justify-between">
+              {/* Directional Crop Controls */}
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-slate-200 flex items-center gap-1.5">
+                  <Crop className="w-3.5 h-3.5 text-amber-400" />
+                  <span>Crop &amp; Sides</span>
+                </span>
+                <div className="flex items-center gap-1">
+                  {onChangeCanvasEditMode && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onChangeCanvasEditMode(canvasEditMode === 'crop' ? 'transform' : 'crop')
+                      }
+                      className={`glow-btn px-2 py-0.5 rounded text-[10px] font-medium border ${
+                        canvasEditMode === 'crop'
+                          ? 'bg-amber-500/20 border-amber-400/50 text-amber-200'
+                          : 'bg-[#141822] border-white/[0.1] text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      {canvasEditMode === 'crop' ? 'Cropping On Screen' : 'Crop on Video'}
+                    </button>
+                  )}
+                  {hasAnyCrop && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateClip(selectedClip.id, {
+                          cropLeft: 0,
+                          cropRight: 0,
+                          cropTop: 0,
+                          cropBottom: 0,
+                        })
+                      }
+                      className="glow-btn px-1.5 py-0.5 rounded text-[10px] text-rose-300 hover:text-white border border-rose-500/25"
+                    >
+                      Reset
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 @[240px]:grid-cols-2 gap-2.5">
+                <SliderRow
+                  label="Crop Left"
+                  value={cropL}
+                  min={0}
+                  max={Math.max(0, 94 - cropR)}
+                  unit="%"
+                  onChange={(val) => onUpdateClip(selectedClip.id, { cropLeft: val })}
+                />
+                <SliderRow
+                  label="Crop Right"
+                  value={cropR}
+                  min={0}
+                  max={Math.max(0, 94 - cropL)}
+                  unit="%"
+                  onChange={(val) => onUpdateClip(selectedClip.id, { cropRight: val })}
+                />
+                <SliderRow
+                  label="Crop Top"
+                  value={cropT}
+                  min={0}
+                  max={Math.max(0, 94 - cropB)}
+                  unit="%"
+                  onChange={(val) => onUpdateClip(selectedClip.id, { cropTop: val })}
+                />
+                <SliderRow
+                  label="Crop Bottom"
+                  value={cropB}
+                  min={0}
+                  max={Math.max(0, 94 - cropT)}
+                  unit="%"
+                  onChange={(val) => onUpdateClip(selectedClip.id, { cropBottom: val })}
+                />
+              </div>
+
+              <div className="flex items-center justify-between pt-2 border-t border-white/[0.06]">
                 <span className="text-xs font-medium text-slate-200 flex items-center gap-1.5">
                   <Layers className="w-3.5 h-3.5 text-sky-400" />
-                  <span>Video Mask</span>
+                  <span>Shapes &amp; Free-Hand Mask</span>
                 </span>
                 {activeMaskShape !== 'none' && (
                   <button
                     type="button"
-                    onClick={() =>
+                    onClick={() => {
                       onUpdateClip(selectedClip.id, {
                         maskShape: 'none',
                         customMaskId: undefined,
                         customMaskDataUrl: undefined,
-                      })
-                    }
+                        freehandPoints: undefined,
+                      });
+                      if (canvasEditMode === 'freehand') onChangeCanvasEditMode?.('transform');
+                    }}
                     className="glow-btn px-2 py-0.5 rounded text-[11px] text-slate-400 hover:text-white border border-transparent"
                   >
                     Remove
@@ -2862,7 +2958,7 @@ export function Inspector({
               <InspectorSearchInput
                 value={maskSearch}
                 onChange={setMaskSearch}
-                placeholder="Search mask shapes & custom..."
+                placeholder="Search mask shapes, freehand & custom..."
               />
 
               <select
@@ -2887,6 +2983,9 @@ export function Inspector({
                       maskHeight: selectedClip.maskHeight ?? 65,
                       maskFeather: selectedClip.maskFeather ?? 4,
                     });
+                    if (shape === 'freehand') {
+                      onChangeCanvasEditMode?.('freehand');
+                    }
                   }
                 }}
                 className="w-full px-3 py-1.5 text-xs text-slate-100 bg-[#07090F] border border-white/[0.1] rounded-lg focus:outline-none focus:border-sky-400"
@@ -2907,20 +3006,36 @@ export function Inspector({
                 )}
               </select>
 
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5">
+                {onChangeCanvasEditMode && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onChangeCanvasEditMode(canvasEditMode === 'freehand' ? 'transform' : 'freehand')
+                    }
+                    className={`glow-btn flex-1 py-1.5 px-2 text-[11px] font-medium rounded-lg border flex items-center justify-center gap-1.5 ${
+                      canvasEditMode === 'freehand'
+                        ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
+                        : 'bg-[#141822] border-emerald-400/30 text-emerald-200'
+                    }`}
+                  >
+                    <PenTool className="w-3 h-3" />
+                    <span>{canvasEditMode === 'freehand' ? 'Done Drawing' : 'Draw Free-Hand'}</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={onOpenCustomMaskModal}
-                  className="glow-btn flex-1 py-1.5 px-2.5 text-[11px] font-medium rounded-lg bg-[#141822] border border-sky-400/30 text-sky-200 flex items-center justify-center gap-1.5"
+                  className="glow-btn flex-1 py-1.5 px-2 text-[11px] font-medium rounded-lg bg-[#141822] border border-sky-400/30 text-sky-200 flex items-center justify-center gap-1.5"
                 >
                   <Sparkles className="w-3 h-3" />
-                  <span>Design / Upload Mask</span>
+                  <span>Design / Upload</span>
                 </button>
                 {activeCustomMask && (
                   <button
                     type="button"
                     onClick={() => downloadCustomMaskPng(activeCustomMask)}
-                    className="glow-btn py-1.5 px-2.5 text-[11px] font-medium rounded-lg bg-[#141822] border border-white/[0.12] text-slate-200 flex items-center gap-1"
+                    className="glow-btn py-1.5 px-2 text-[11px] font-medium rounded-lg bg-[#141822] border border-white/[0.12] text-slate-200 flex items-center gap-1"
                     title="Download active custom mask as PNG"
                   >
                     <Download className="w-3 h-3 text-sky-300" />
@@ -3990,6 +4105,24 @@ export function Inspector({
               unit="%"
               onChange={(val) => onUpdateClip(selectedClip.id, { scale: val })}
             />
+            <div className="grid grid-cols-1 @[240px]:grid-cols-2 gap-2.5">
+              <SliderRow
+                label="Width (Scale X)"
+                value={selectedClip.scaleX ?? 100}
+                min={10}
+                max={300}
+                unit="%"
+                onChange={(val) => onUpdateClip(selectedClip.id, { scaleX: val })}
+              />
+              <SliderRow
+                label="Height (Scale Y)"
+                value={selectedClip.scaleY ?? 100}
+                min={10}
+                max={300}
+                unit="%"
+                onChange={(val) => onUpdateClip(selectedClip.id, { scaleY: val })}
+              />
+            </div>
             <SliderRow
               label="Rotation"
               value={selectedClip.rotation ?? 0}

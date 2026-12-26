@@ -55,19 +55,36 @@ if errorlevel 1 (
 )
 
 echo.
-echo [4/4] Packaging Windows Installer (.exe) + Portable (.exe)...
-call npx electron-builder --win
+echo [4a/4] Packaging Windows Installer Setup (.exe)...
+call npx electron-builder --win nsis
 if errorlevel 1 (
-  echo [ERROR] electron-builder failed.
+  echo [ERROR] NSIS Installer build failed! See error lines above.
+  pause
+  exit /b 1
+)
+if not exist "release\HBL VidEdit-Setup-1.0.0.exe" (
+  echo [ERROR] Expected setup file release\HBL VidEdit-Setup-1.0.0.exe was not created!
   pause
   exit /b 1
 )
 
 echo.
+echo [4b/4] Packaging Windows Portable App (.exe)...
+call npx electron-builder --win portable
+if errorlevel 1 (
+  echo [ERROR] Portable EXE build failed!
+  pause
+  exit /b 1
+)
+if not exist "release\HBL VidEdit-Portable-1.0.0-x64.exe" (
+  echo [WARNING] Portable EXE was not found at expected path, check release\ folder.
+)
+
+echo.
 echo ========================================================
 echo   SUCCESS! Your Windows EXE files are ready in: release\
-echo   - HBL VidEdit-Setup-1.0.0.exe  (Full Installer)
-echo   - HBL VidEdit-1.0.0-x64.exe    (Portable App)
+echo   - HBL VidEdit-Setup-1.0.0.exe         (Full Installer)
+echo   - HBL VidEdit-Portable-1.0.0-x64.exe  (Portable App)
 echo ========================================================
 echo.
 if exist "release" start "" "release"
