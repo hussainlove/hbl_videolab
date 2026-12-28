@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
+  AudioLines,
   Captions,
   Check,
   CheckSquare,
@@ -20,6 +21,7 @@ import {
   Frame,
   Gauge,
   GripVertical,
+  Image as ImageIcon,
   Layers,
   Loader2,
   Lock,
@@ -107,6 +109,10 @@ interface TimelineProps {
   onAddQuickText: () => void;
   onOpenCaptions?: () => void;
   onSyncImagesToVoice?: () => void;
+  timelineImageCount?: number;
+  timelineVideoCount?: number;
+  onAutoProStyleImages?: () => void;
+  onAutoProStyleVideos?: () => void;
   onDropAssetsAtTime: (assetIds: string[], time: number, targetTrackId?: TrackId) => void;
   onDropFilesAtTime?: (files: FileList, time: number, targetTrackId?: TrackId) => void;
   onDropStickerAtTime?: (stickerId: string, time: number, targetTrackId?: TrackId) => void;
@@ -182,6 +188,10 @@ interface TimelineProps {
   canRedo?: boolean;
   onUndo?: () => void;
   onRedo?: () => void;
+  onExtractAudio?: () => void;
+  isExtractingAudio?: boolean;
+  onCreateCompound?: () => void;
+  onDecomposeCompound?: () => void;
   onOpenAutoSyncCmd?: () => void;
   onFocusInspectorTool?: (query: string) => void;
   onOpenMaskModal?: () => void;
@@ -196,6 +206,8 @@ type TimelineToolCategory = 'Edit' | 'Creative' | 'Transform' | 'Effects' | 'Tim
 
 type TimelineToolId =
   | 'split'
+  | 'extract-audio'
+  | 'compound'
   | 'duplicate'
   | 'delete'
   | 'select-all'
@@ -206,6 +218,8 @@ type TimelineToolId =
   | 'captions'
   | 'autosync-cmd'
   | 'sync-voice'
+  | 'auto-style-images'
+  | 'auto-style-videos'
   | 'fonts'
   | 'export'
   | 'mask'
@@ -250,6 +264,8 @@ const TIMELINE_TOOL_CATEGORIES: Array<'All' | TimelineToolCategory> = [
 
 const TIMELINE_TOOL_CATALOG: TimelineToolMeta[] = [
   { id: 'split', label: 'Split', category: 'Edit', description: 'Cut selected clip at playhead', shortcut: 'S' },
+  { id: 'extract-audio', label: 'Detach Audio', category: 'Edit', description: 'Detach audio from video clip onto an audio track', shortcut: 'Ctrl+Shift+E' },
+  { id: 'compound', label: 'Compound', category: 'Edit', description: 'Group selected clips into compound clip or decompose', shortcut: 'Ctrl+G' },
   { id: 'duplicate', label: 'Duplicate', category: 'Edit', description: 'Clone selected clips or track', shortcut: 'Ctrl+D' },
   { id: 'delete', label: 'Delete', category: 'Edit', description: 'Remove selected clips', shortcut: 'Del' },
   { id: 'undo', label: 'Undo', category: 'Edit', description: 'Undo last edit action', shortcut: 'Ctrl+Z' },
@@ -260,6 +276,8 @@ const TIMELINE_TOOL_CATALOG: TimelineToolMeta[] = [
   { id: 'captions', label: 'Captions', category: 'Creative', description: 'Open Captions Studio' },
   { id: 'autosync-cmd', label: 'Auto-Sync CMD', category: 'Creative', description: 'Folder voiceover + images auto-sync console' },
   { id: 'sync-voice', label: 'Sync to Voice', category: 'Creative', description: 'Auto-sync images to voice duration' },
+  { id: 'auto-style-images', label: 'All Images FX', category: 'Effects', description: 'Apply unique pro animations, visual FX & transitions to all images' },
+  { id: 'auto-style-videos', label: 'All Videos FX', category: 'Effects', description: 'Apply unique pro animations, visual FX & transitions to all videos' },
   { id: 'fonts', label: 'Fonts', category: 'Creative', description: 'Open Font Library manager' },
   { id: 'export', label: 'Export', category: 'Creative', description: 'Open video export & render dialog' },
   { id: 'mask', label: 'Mask', category: 'Transform', description: 'Video Mask presets & custom mask designer' },
@@ -288,6 +306,7 @@ const TIMELINE_TOOL_CATALOG: TimelineToolMeta[] = [
 
 const DEFAULT_TIMELINE_TOOLS: TimelineToolId[] = [
   'split',
+  'extract-audio',
   'duplicate',
   'delete',
   'select-all',
@@ -295,6 +314,8 @@ const DEFAULT_TIMELINE_TOOLS: TimelineToolId[] = [
   'captions',
   'autosync-cmd',
   'sync-voice',
+  'auto-style-images',
+  'auto-style-videos',
   'render',
   'snap',
 ];
@@ -322,6 +343,35 @@ function loadSavedTimelineTools(): TimelineToolId[] {
         const syncIdx = unique.indexOf('sync-voice');
         if (syncIdx >= 0) unique.splice(syncIdx, 0, 'autosync-cmd');
         else unique.push('autosync-cmd');
+        window.localStorage.setItem(TIMELINE_TOOLBAR_STORAGE_KEY, JSON.stringify(unique));
+      }
+    }
+    const extractMigKey = 'hblvidedit.timelineToolbarTools.extractAudioV1';
+    if (!window.localStorage.getItem(extractMigKey)) {
+      window.localStorage.setItem(extractMigKey, '1');
+      if (!unique.includes('extract-audio')) {
+        const splitIdx = unique.indexOf('split');
+        if (splitIdx >= 0) unique.splice(splitIdx + 1, 0, 'extract-audio');
+        else unique.unshift('extract-audio');
+        window.localStorage.setItem(TIMELINE_TOOLBAR_STORAGE_KEY, JSON.stringify(unique));
+      }
+    }
+    const autoStyleMigKey = 'hblvidedit.timelineToolbarTools.autoStyleMediaV1';
+    if (!window.localStorage.getItem(autoStyleMigKey)) {
+      window.localStorage.setItem(autoStyleMigKey, '1');
+      let changed = false;
+      const syncIdx = unique.indexOf('sync-voice');
+      let insertAt = syncIdx >= 0 ? syncIdx + 1 : unique.length;
+      if (!unique.includes('auto-style-images')) {
+        unique.splice(insertAt, 0, 'auto-style-images');
+        insertAt += 1;
+        changed = true;
+      }
+      if (!unique.includes('auto-style-videos')) {
+        unique.splice(insertAt, 0, 'auto-style-videos');
+        changed = true;
+      }
+      if (changed) {
         window.localStorage.setItem(TIMELINE_TOOLBAR_STORAGE_KEY, JSON.stringify(unique));
       }
     }
@@ -404,6 +454,10 @@ export function Timeline({
   onAddQuickText,
   onOpenCaptions,
   onSyncImagesToVoice,
+  timelineImageCount = 0,
+  timelineVideoCount = 0,
+  onAutoProStyleImages,
+  onAutoProStyleVideos,
   onDropAssetsAtTime,
   onDropFilesAtTime,
   onDropStickerAtTime,
@@ -448,6 +502,10 @@ export function Timeline({
   canRedo = false,
   onUndo,
   onRedo,
+  onExtractAudio,
+  isExtractingAudio = false,
+  onCreateCompound,
+  onDecomposeCompound,
   onOpenAutoSyncCmd,
   onFocusInspectorTool,
   onOpenMaskModal,
@@ -939,6 +997,23 @@ export function Timeline({
     [clips, currentTime, effectiveTrackSettings]
   );
 
+  const canExtractAudio = useMemo(() => {
+    if (selectedClipIds.length === 0) return false;
+    return clips.some((c) => {
+      if (!selectedSet.has(c.id)) return false;
+      if (getTrackControl(effectiveTrackSettings, c.track).locked) return false;
+      const asset = assets.find((a) => a.id === c.assetId);
+      return asset?.type === 'video';
+    });
+  }, [clips, selectedClipIds.length, selectedSet, effectiveTrackSettings, assets]);
+
+  const selectedCompoundClip = useMemo(
+    () => (selectedClipIds.length === 1 ? clips.find((c) => c.id === selectedClipIds[0] && Boolean(c.isCompound)) : null),
+    [selectedClipIds, clips]
+  );
+
+  const canCreateCompound = useMemo(() => selectedClipIds.length >= 2, [selectedClipIds.length]);
+
   const getSnapPoints = (excludeIds: Set<string>): number[] => {
     if (!snapEnabled) return [];
     const points = [0, currentTime];
@@ -958,33 +1033,41 @@ export function Timeline({
       e.preventDefault();
       e.stopPropagation();
       onSelectAll();
+    } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'g') {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.shiftKey) {
+        onDecomposeCompound?.();
+      } else {
+        onCreateCompound?.();
+      }
     }
   };
 
-  const handleRulerPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+  const startPlayheadScrub = (clientX: number) => {
     focusTimeline();
-    const el = e.currentTarget;
-    el.setPointerCapture(e.pointerId);
     isRulerDraggingRef.current = true;
+    let latestClientX = clientX;
 
-    let latestClientX = e.clientX;
-
-    const updateFromEvent = (clientX: number) => {
-      const rect = el.getBoundingClientRect();
-      const x = clamp(clientX - rect.left, 0, el.scrollWidth || rect.width);
-      const nextTime = Number((x / pixelsPerSecond).toFixed(3));
+    const updateFromClientX = (cx: number) => {
+      const scrollEl = tracksScrollRef.current || rulerScrollRef.current;
+      if (!scrollEl) return;
+      const rect = scrollEl.getBoundingClientRect();
+      const relX = cx - rect.left + scrollEl.scrollLeft;
+      const x = clamp(relX, 0, timelineWidthPx);
+      const nextTime = Math.max(0, Number((x / pixelsPerSecond).toFixed(3)));
       lastPlayheadTimeRef.current = nextTime;
       syncPlayheadDom(nextTime, pixelsPerSecond, viewportWidth, maxScrollLeft, false);
       onSeek(nextTime);
     };
 
-    updateFromEvent(e.clientX);
+    updateFromClientX(clientX);
 
     const onMove = (moveEv: PointerEvent) => {
       latestClientX = moveEv.clientX;
-      updateFromEvent(moveEv.clientX);
+      updateFromClientX(moveEv.clientX);
       triggerAutoScroll(moveEv.clientX, () => {
-        updateFromEvent(latestClientX);
+        updateFromClientX(latestClientX);
       });
     };
     const onUp = () => {
@@ -995,6 +1078,12 @@ export function Timeline({
     };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+  };
+
+  const handleRulerPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    startPlayheadScrub(e.clientX);
   };
 
   const findHoveredTrackAtClientY = (clientY: number): TrackDescriptor | null => {
@@ -1164,6 +1253,13 @@ export function Timeline({
       setMarqueeBox(null);
       if (!dragged && !additive) {
         onChangeSelection([]);
+        const scrollEl = tracksScrollRef.current;
+        const currentRect = area.getBoundingClientRect();
+        const clickedX = clamp(startX, 0, timelineWidthPx);
+        const clickedTime = Math.max(0, Number((clickedX / pixelsPerSecond).toFixed(3)));
+        lastPlayheadTimeRef.current = clickedTime;
+        syncPlayheadDom(clickedTime, pixelsPerSecond, viewportWidth, maxScrollLeft, false);
+        onSeek(clickedTime);
         const clickedTrack = findHoveredTrackAtClientY(upEv.clientY);
         if (clickedTrack) {
           onSelectTrack?.(clickedTrack.id);
@@ -1667,10 +1763,10 @@ export function Timeline({
       className="h-[38dvh] min-h-[144px] sm:min-h-[168px] max-h-[320px] lg:max-h-none lg:h-[var(--tl-h)] shrink-0 studio-panel border-t border-white/[0.08] flex flex-col select-none outline-none focus-visible:ring-1 focus-visible:ring-teal-400/50"
     >
       {/* Timeline Toolbar — ultra-compact, customizable, draggable & strictly non-overlapping */}
-      <div className="h-8 shrink-0 px-2 bg-[#070A11] border-b border-white/[0.08] flex flex-nowrap items-center gap-1.5 overflow-hidden">
+      <div className="h-7 shrink-0 px-1.5 bg-[#070A11] border-b border-white/[0.08] flex flex-nowrap items-center gap-1 overflow-hidden">
         {/* Scrollable ordered tool lane — every item shrink-0 so buttons never overlap */}
         <div
-          className="flex-1 min-w-0 flex flex-nowrap items-center gap-0.5 overflow-x-auto no-scrollbar py-0.5"
+          className="flex-1 min-w-0 flex flex-nowrap items-center gap-0.5 overflow-x-auto no-scrollbar py-0.5 [&_button]:text-[10px]"
           onDragOver={(e) => {
             if (toolDragState) e.preventDefault();
           }}
@@ -1742,6 +1838,83 @@ export function Timeline({
                   >
                     <Scissors className="w-3 h-3 shrink-0" />
                     <span className="hidden sm:inline">Split</span>
+                  </button>
+                );
+                break;
+              case 'extract-audio':
+                if (!onExtractAudio) break;
+                node = (
+                  <button
+                    type="button"
+                    onClick={onExtractAudio}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      onOpenProperties({
+                        kind: 'tool',
+                        toolId: 'extract-audio',
+                        title: 'Detach / Extract Audio Tool',
+                        description:
+                          'Separate audio from the selected video clip onto its own audio track and mute original video sound.',
+                        shortcut: 'Ctrl+Shift+E',
+                      });
+                    }}
+                    disabled={!canExtractAudio || isExtractingAudio}
+                    className="glow-btn flex items-center gap-1 px-1.5 py-0.5 text-[10.5px] font-medium text-emerald-200 hover:text-white bg-emerald-500/15 border border-emerald-400/35 rounded disabled:opacity-35 disabled:pointer-events-none whitespace-nowrap shrink-0"
+                    title="Detach audio from selected video clip onto an audio track (Ctrl+Shift+E) — Drag to reorder"
+                  >
+                    {isExtractingAudio ? (
+                      <Loader2 className="w-3 h-3 text-emerald-300 animate-spin shrink-0" />
+                    ) : (
+                      <AudioLines className="w-3 h-3 text-emerald-300 shrink-0" />
+                    )}
+                    <span className="hidden sm:inline">Detach Audio</span>
+                  </button>
+                );
+                break;
+              case 'compound':
+                if (!onCreateCompound && !onDecomposeCompound) break;
+                node = (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (selectedCompoundClip) {
+                        onDecomposeCompound?.();
+                      } else {
+                        onCreateCompound?.();
+                      }
+                    }}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      onOpenProperties({
+                        kind: 'tool',
+                        toolId: 'compound',
+                        title: selectedCompoundClip ? 'Decompose Compound Clip' : 'Create Compound Clip Tool',
+                        description: selectedCompoundClip
+                          ? 'Uncompound nested sequence back to individual timeline clips.'
+                          : 'Combine selected clips into a single compound clip.',
+                        shortcut: 'Ctrl+G',
+                      });
+                    }}
+                    disabled={!selectedCompoundClip && !canCreateCompound}
+                    className={`glow-btn flex items-center gap-1 px-1.5 py-0.5 text-[10.5px] font-medium border rounded disabled:opacity-35 disabled:pointer-events-none whitespace-nowrap shrink-0 ${
+                      selectedCompoundClip
+                        ? 'bg-amber-500/15 text-amber-200 border-amber-400/40 hover:text-white'
+                        : canCreateCompound
+                        ? 'bg-teal-500/15 text-teal-200 border-teal-400/40 hover:text-white'
+                        : 'text-slate-300 hover:text-white border-transparent'
+                    }`}
+                    title={
+                      selectedCompoundClip
+                        ? 'Decompose Compound Clip back to original clips (Ctrl+Shift+G)'
+                        : 'Group selected clips into a Compound Clip (Ctrl+G) — Drag to reorder'
+                    }
+                  >
+                    <Layers className="w-3 h-3 text-amber-300 shrink-0" />
+                    <span className="hidden sm:inline">
+                      {selectedCompoundClip ? 'Decompose' : 'Compound'}
+                    </span>
                   </button>
                 );
                 break;
@@ -1940,11 +2113,73 @@ export function Timeline({
                     type="button"
                     onClick={onSyncImagesToVoice}
                     disabled={!clips.some((c) => assets.find((a) => a.id === c.assetId)?.type === 'image')}
-                    className="glow-btn flex items-center gap-1 px-1.5 py-0.5 text-[10.5px] font-medium text-amber-200 hover:text-white bg-amber-500/15 border border-amber-400/35 rounded whitespace-nowrap shrink-0 disabled:opacity-40 disabled:hover:text-amber-200"
+                    className="glow-btn flex items-center gap-1 h-5 px-1.5 text-[10px] font-medium text-amber-200 hover:text-white bg-amber-500/15 border border-amber-400/35 rounded whitespace-nowrap shrink-0 disabled:opacity-40 disabled:hover:text-amber-200"
                     title="Auto-Sync Images to Voice — Drag to reorder"
                   >
-                    <Wand2 className="w-3 h-3 text-amber-300 shrink-0" />
+                    <Wand2 className="w-2.5 h-2.5 text-amber-300 shrink-0" />
                     <span className="hidden sm:inline">Sync</span>
+                  </button>
+                );
+                break;
+              case 'auto-style-images':
+                if (!onAutoProStyleImages) break;
+                node = (
+                  <button
+                    type="button"
+                    onClick={onAutoProStyleImages}
+                    disabled={timelineImageCount === 0}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      onOpenProperties({
+                        kind: 'tool',
+                        toolId: 'auto-style-images',
+                        title: 'All Images Pro Mix',
+                        description:
+                          'Apply distinct animations, Ken Burns motion, color + FX presets, and smooth transitions to every image clip. Click again for a fresh variation.',
+                      });
+                    }}
+                    className="glow-btn flex items-center gap-1 h-5 px-1.5 text-[10px] font-medium text-sky-100 hover:text-white bg-sky-500/18 border border-sky-400/40 rounded whitespace-nowrap shrink-0 disabled:opacity-35 disabled:pointer-events-none"
+                    title={`All Images (${timelineImageCount}): Apply varied Pro animations, effects & transitions (click again for fresh mix)`}
+                  >
+                    <ImageIcon className="w-2.5 h-2.5 text-sky-300 shrink-0" />
+                    <span>All Img FX</span>
+                    {timelineImageCount > 0 && (
+                      <span className="font-mono text-[9px] text-sky-300/90 tabular-nums">
+                        {timelineImageCount}
+                      </span>
+                    )}
+                  </button>
+                );
+                break;
+              case 'auto-style-videos':
+                if (!onAutoProStyleVideos) break;
+                node = (
+                  <button
+                    type="button"
+                    onClick={onAutoProStyleVideos}
+                    disabled={timelineVideoCount === 0}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      onOpenProperties({
+                        kind: 'tool',
+                        toolId: 'auto-style-videos',
+                        title: 'All Videos Pro Mix',
+                        description:
+                          'Apply distinct pro animations, cinematic FX presets, and smooth seam transitions to every video clip. Click again for a fresh variation.',
+                      });
+                    }}
+                    className="glow-btn flex items-center gap-1 h-5 px-1.5 text-[10px] font-medium text-violet-100 hover:text-white bg-violet-500/18 border border-violet-400/40 rounded whitespace-nowrap shrink-0 disabled:opacity-35 disabled:pointer-events-none"
+                    title={`All Videos (${timelineVideoCount}): Apply varied Pro animations, effects & transitions (click again for fresh mix)`}
+                  >
+                    <Film className="w-2.5 h-2.5 text-violet-300 shrink-0" />
+                    <span>All Vid FX</span>
+                    {timelineVideoCount > 0 && (
+                      <span className="font-mono text-[9px] text-violet-300/90 tabular-nums">
+                        {timelineVideoCount}
+                      </span>
+                    )}
                   </button>
                 );
                 break;
@@ -2770,19 +3005,19 @@ export function Timeline({
               );
             })()}
 
-            <div className="px-4 py-2.5 border-t border-white/[0.08] bg-[#0E1117] flex items-center justify-between gap-2">
+            <div className="px-4 py-2 border-t border-white/[0.08] bg-[#0E1117] flex items-center justify-between gap-2">
               <button
                 type="button"
                 onClick={() => persistToolbarTools(DEFAULT_TIMELINE_TOOLS)}
-                className="glow-btn flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium text-slate-300 hover:text-white border border-white/[0.1]"
+                className="glow-btn flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium text-slate-300 hover:text-white border border-white/[0.1] whitespace-nowrap"
               >
-                <RotateCcw className="w-3.5 h-3.5" />
+                <RotateCcw className="w-3 h-3" />
                 <span>Reset Default</span>
               </button>
               <button
                 type="button"
                 onClick={() => setIsToolbarEditorOpen(false)}
-                className="glow-btn-prism px-4 py-1.5 rounded-md text-xs font-semibold text-white"
+                className="glow-btn-prism px-3 py-1 rounded text-[11px] font-semibold text-white whitespace-nowrap"
               >
                 Done
               </button>
@@ -2856,10 +3091,19 @@ export function Timeline({
             {/* Top Playhead Split Handle & Ruler Indicator */}
             <div
               ref={rulerPlayheadRef}
-              className="absolute top-0 bottom-0 left-0 w-0 pointer-events-none z-20 will-change-transform"
+              className="absolute top-0 bottom-0 left-0 w-0 z-20 will-change-transform"
               style={{ transform: `translate3d(${currentTime * pixelsPerSecond}px, 0, 0)` }}
             >
-              <div className="absolute top-0 bottom-0 left-1/2 -translate-x-1/2 w-[4px] rounded-full bg-cyan-400 shadow-[0_0_12px_rgba(34,211,238,0.85)] pointer-events-none" />
+              <div
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  startPlayheadScrub(e.clientX);
+                }}
+                title="Drag playhead pointer with cursor to scrub time"
+                className="pointer-events-auto cursor-ew-resize absolute top-0 bottom-0 left-1/2 -translate-x-1/2 w-4 flex items-center justify-center group"
+              >
+                <div className="w-[4px] h-full rounded-full bg-cyan-400 group-hover:bg-cyan-300 shadow-[0_0_12px_rgba(34,211,238,0.95)]" />
+              </div>
               <button
                 type="button"
                 disabled={!canSplitAny}
@@ -4309,7 +4553,16 @@ export function Timeline({
               className="absolute top-0 bottom-0 left-0 w-0 pointer-events-none z-30 will-change-transform"
               style={{ transform: `translate3d(${currentTime * pixelsPerSecond}px, 0, 0)` }}
             >
-              <div className="absolute top-0 bottom-0 left-1/2 -translate-x-1/2 w-[4px] rounded-full bg-gradient-to-b from-cyan-300 via-purple-400 to-pink-400 shadow-[0_0_14px_rgba(56,189,248,0.95)] pointer-events-none" />
+              <div
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  startPlayheadScrub(e.clientX);
+                }}
+                className="pointer-events-auto cursor-ew-resize absolute top-0 bottom-0 left-1/2 -translate-x-1/2 w-4 flex items-center justify-center group"
+                title="Drag playhead needle to scrub time"
+              >
+                <div className="w-[3px] h-full rounded-full bg-gradient-to-b from-cyan-300 via-purple-400 to-pink-400 group-hover:w-[5px] group-hover:brightness-125 transition-all shadow-[0_0_14px_rgba(56,189,248,0.95)]" />
+              </div>
             </div>
           </div>
         </div>

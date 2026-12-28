@@ -785,7 +785,7 @@ export function PreviewCanvas({
     }
 
     // 2. Hit-test full Left / Right / Top / Bottom edges (plus midpoint handles) for effortless side dragging
-    const sideTol = Math.max(12, hitRadius * 0.85);
+    const sideTol = Math.max(18, hitRadius * 1.25);
     if (px >= left - sideTol && px <= right + sideTol) {
       if (Math.abs(py - top) <= sideTol) return 'n';
       if (Math.abs(py - bottom) <= sideTol) return 's';

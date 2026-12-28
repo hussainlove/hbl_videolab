@@ -6128,6 +6128,9 @@ export interface TimelineClip {
   borderWidth?: number;
   borderRounded?: number;
   borderOpacity?: number;
+  // Compound Clip / Nested Group
+  isCompound?: boolean;
+  compoundChildren?: TimelineClip[];
   // Audio Role & Ducking
   isBgm?: boolean;
   duckingEnabled?: boolean;
@@ -7018,9 +7021,13 @@ export type ToolContextId =
   | 'preview-quality'
   | 'preview-audio'
   | 'import-media'
+  | 'extract-audio'
+  | 'compound'
   | 'font-library'
   | 'custom-mask-studio'
-  | 'caption-settings';
+  | 'caption-settings'
+  | 'auto-style-images'
+  | 'auto-style-videos';
 
 export type ContextPropertiesTarget =
   | { kind: 'asset'; assetId: string }
@@ -7041,6 +7048,104 @@ export type ContextPropertiesTarget =
       config: TextConfig;
     }
   | { kind: 'tool'; toolId: ToolContextId; title: string; description: string; shortcut?: string };
+
+export type CropSizePresetId =
+  | 'original'
+  | '1:1'
+  | '16:9'
+  | '9:16'
+  | '4:5'
+  | '4:3'
+  | '3:4'
+  | '3:2'
+  | '2:3'
+  | '21:9'
+  | '9:21'
+  | '16:10'
+  | '5:4'
+  | 'half-left'
+  | 'half-right'
+  | 'half-top'
+  | 'half-bottom'
+  | 'trim-10'
+  | 'trim-20';
+
+export interface CropSizePresetInfo {
+  id: CropSizePresetId;
+  label: string;
+  tag: string;
+  ratio?: number;
+  fixedCrop?: { cropLeft: number; cropRight: number; cropTop: number; cropBottom: number };
+}
+
+export const CROP_SIZE_PRESETS: CropSizePresetInfo[] = [
+  { id: 'original', label: 'Original', tag: 'Full', fixedCrop: { cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0 } },
+  { id: '1:1', label: '1:1', tag: 'Square', ratio: 1 },
+  { id: '16:9', label: '16:9', tag: 'YouTube', ratio: 16 / 9 },
+  { id: '9:16', label: '9:16', tag: 'Reels/TikTok', ratio: 9 / 16 },
+  { id: '4:5', label: '4:5', tag: 'Instagram', ratio: 4 / 5 },
+  { id: '4:3', label: '4:3', tag: 'Classic', ratio: 4 / 3 },
+  { id: '3:4', label: '3:4', tag: 'Portrait', ratio: 3 / 4 },
+  { id: '3:2', label: '3:2', tag: 'Photo', ratio: 3 / 2 },
+  { id: '2:3', label: '2:3', tag: 'Vertical', ratio: 2 / 3 },
+  { id: '21:9', label: '21:9', tag: 'Cinema', ratio: 21 / 9 },
+  { id: '9:21', label: '9:21', tag: 'Tall Story', ratio: 9 / 21 },
+  { id: '16:10', label: '16:10', tag: 'Wide', ratio: 16 / 10 },
+  { id: '5:4', label: '5:4', tag: 'Frame', ratio: 5 / 4 },
+  { id: 'half-left', label: 'Left 50%', tag: 'Split L', fixedCrop: { cropLeft: 0, cropRight: 50, cropTop: 0, cropBottom: 0 } },
+  { id: 'half-right', label: 'Right 50%', tag: 'Split R', fixedCrop: { cropLeft: 50, cropRight: 0, cropTop: 0, cropBottom: 0 } },
+  { id: 'half-top', label: 'Top 50%', tag: 'Split T', fixedCrop: { cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 50 } },
+  { id: 'half-bottom', label: 'Bottom 50%', tag: 'Split B', fixedCrop: { cropLeft: 0, cropRight: 0, cropTop: 50, cropBottom: 0 } },
+  { id: 'trim-10', label: 'Margin 10%', tag: 'Border -10%', fixedCrop: { cropLeft: 10, cropRight: 10, cropTop: 10, cropBottom: 10 } },
+  { id: 'trim-20', label: 'Center 60%', tag: 'Border -20%', fixedCrop: { cropLeft: 20, cropRight: 20, cropTop: 20, cropBottom: 20 } },
+];
+
+export function computeCropPatchForSizePreset(
+  presetId: CropSizePresetId,
+  clip: { scaleX?: number; scaleY?: number },
+  asset?: { width?: number; height?: number; type?: MediaType } | null,
+  projectAspectRatio: AspectRatio = '16:9'
+): { cropLeft: number; cropRight: number; cropTop: number; cropBottom: number } {
+  const preset = CROP_SIZE_PRESETS.find((p) => p.id === presetId);
+  if (!preset) {
+    return { cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0 };
+  }
+  if (preset.fixedCrop) {
+    return { ...preset.fixedCrop };
+  }
+  const targetRatio = preset.ratio ?? 1;
+  const projDims = ASPECT_RATIO_DIMENSIONS[projectAspectRatio] ?? { width: 1920, height: 1080 };
+  const baseW =
+    asset?.type === 'motion'
+      ? projDims.width
+      : asset?.width && asset.width > 0
+      ? asset.width
+      : projDims.width;
+  const baseH =
+    asset?.type === 'motion'
+      ? projDims.height
+      : asset?.height && asset.height > 0
+      ? asset.height
+      : projDims.height;
+
+  const sx = Math.max(0.1, (clip.scaleX ?? 100) / 100);
+  const sy = Math.max(0.1, (clip.scaleY ?? 100) / 100);
+  const srcRatio = Math.max(0.05, (baseW * sx) / (baseH * sy));
+
+  if (Math.abs(targetRatio - srcRatio) < 0.005) {
+    return { cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0 };
+  }
+
+  if (targetRatio < srcRatio) {
+    const totalTrimPct = Math.max(0, Math.min(92, (1 - targetRatio / srcRatio) * 100));
+    const side = Math.round((totalTrimPct / 2) * 10) / 10;
+    return { cropLeft: side, cropRight: side, cropTop: 0, cropBottom: 0 };
+  }
+
+  const totalTrimPct = Math.max(0, Math.min(92, (1 - srcRatio / targetRatio) * 100));
+  const vert = Math.round((totalTrimPct / 2) * 10) / 10;
+  return { cropLeft: 0, cropRight: 0, cropTop: vert, cropBottom: vert };
+}
 
 export type TitleTemplateCategory = 'Titles' | 'Lower Thirds';
 

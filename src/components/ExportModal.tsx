@@ -1398,8 +1398,8 @@ export function ExportModal({
         </div>
 
         {/* Footer Actions */}
-        <div className="px-4 sm:px-6 py-3.5 bg-[#070A11] border-t border-white/[0.08] flex flex-wrap items-center justify-between gap-2 sm:gap-3 shrink-0">
-          <span className="hidden sm:inline text-[11px] font-mono text-slate-500">
+        <div className="px-4 py-2.5 bg-[#070A11] border-t border-white/[0.08] flex flex-nowrap items-center justify-between gap-2 shrink-0 overflow-x-auto no-scrollbar">
+          <span className="hidden sm:inline text-[10.5px] font-mono text-slate-500 truncate">
             {!isExporting && !result
               ? `Output: ${buildSafeMp4FileName(outputFileName)}`
               : isExporting
@@ -1407,13 +1407,13 @@ export function ExportModal({
               : result?.fileName ?? ''}
           </span>
 
-          <div className="flex flex-wrap items-center justify-end gap-2 ml-auto">
+          <div className="flex flex-nowrap items-center justify-end gap-1.5 ml-auto shrink-0">
             {!isExporting && !result && (
               <>
                 <button
                   type="button"
                   onClick={handleClose}
-                  className="glow-btn px-4 py-2 text-xs font-medium text-slate-300 hover:text-white bg-white/[0.04] rounded-lg border border-white/[0.08]"
+                  className="glow-btn h-7 px-2.5 text-[11px] font-medium text-slate-300 hover:text-white bg-white/[0.04] rounded-md border border-white/[0.08] whitespace-nowrap"
                 >
                   Cancel
                 </button>
@@ -1421,11 +1421,11 @@ export function ExportModal({
                   type="button"
                   disabled={!hasExportableClips}
                   onClick={() => void handleExportButtonClick()}
-                  className={`glow-btn-prism flex items-center gap-2 px-5 py-2 text-xs font-semibold text-white rounded-lg ${
+                  className={`glow-btn-prism h-7 flex items-center gap-1.5 px-3 text-[11px] font-semibold text-white rounded-md whitespace-nowrap ${
                     !hasExportableClips ? 'opacity-45 cursor-not-allowed pointer-events-none' : ''
                   }`}
                 >
-                  <Film className="w-3.5 h-3.5" aria-hidden="true" />
+                  <Film className="w-3 h-3" aria-hidden="true" />
                   <span>Start Fast Export</span>
                 </button>
               </>
@@ -1435,9 +1435,9 @@ export function ExportModal({
               <button
                 type="button"
                 onClick={handleCancel}
-                className="glow-btn px-4 py-2 text-xs font-medium text-rose-300 hover:text-white bg-rose-500/15 border border-rose-500/35 rounded-lg"
+                className="glow-btn h-7 px-3 text-[11px] font-medium text-rose-300 hover:text-white bg-rose-500/15 border border-rose-500/35 rounded-md whitespace-nowrap"
               >
-                Pause / Cancel Export
+                Cancel Export
               </button>
             )}
 
@@ -1450,25 +1450,25 @@ export function ExportModal({
                     setResult(null);
                     setProgress(null);
                   }}
-                  className="glow-btn flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-300 hover:text-white bg-white/[0.04] border border-white/[0.08] rounded-lg"
+                  className="glow-btn h-7 flex items-center gap-1 px-2.5 text-[11px] font-medium text-slate-300 hover:text-white bg-white/[0.04] border border-white/[0.08] rounded-md whitespace-nowrap"
                 >
-                  <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                  <RotateCcw className="w-3 h-3" aria-hidden="true" />
                   <span>Export Again</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => void handleSaveResultToFolder()}
-                  className="glow-btn flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-sky-300 hover:text-white bg-sky-500/10 border border-sky-400/25 rounded-lg"
+                  className="glow-btn h-7 flex items-center gap-1 px-2.5 text-[11px] font-medium text-sky-300 hover:text-white bg-sky-500/10 border border-sky-400/25 rounded-md whitespace-nowrap"
                 >
-                  <FolderOutput className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Save to Folder...</span>
+                  <FolderOutput className="w-3 h-3" aria-hidden="true" />
+                  <span>Save Folder</span>
                 </button>
                 <a
                   href={result.url}
                   download={result.fileName}
-                  className="glow-btn-prism flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white rounded-lg"
+                  className="glow-btn-prism h-7 flex items-center gap-1 px-3 text-[11px] font-semibold text-white rounded-md whitespace-nowrap"
                 >
-                  <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                  <Download className="w-3 h-3" aria-hidden="true" />
                   <span>Download {result.fileName.endsWith('.mp4') ? 'MP4' : 'WebM'}</span>
                 </a>
               </>

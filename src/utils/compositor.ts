@@ -28,6 +28,7 @@ import {
   ensureScriptFontLoaded,
   isRtlText,
 } from './languageSupport';
+import { resolveActiveBoxTextColor } from './captions';
 import { clamp } from './time';
 
 /**
@@ -41,7 +42,9 @@ export function getWeightedActiveWordIndex(
 ): number {
   if (words.length === 0) return -1;
   if (words.length === 1) return 0;
-  const progressNorm = clamp(localTime / Math.max(0.05, clipDuration), 0, 0.9999);
+  const safeLocal = Number.isFinite(localTime) ? localTime : 0;
+  const safeDur = Number.isFinite(clipDuration) ? Math.max(0.05, clipDuration) : 0.05;
+  const progressNorm = clamp(safeLocal / safeDur, 0, 0.9999);
   const weights = words.map((w) => {
     const cleanLen = Math.max(1, w.replace(/[\s.,!?;:'"()-]/g, '').length);
     return 2.5 + clamp(cleanLen, 1, 12);
@@ -7266,7 +7269,11 @@ export function renderFrameToContext(
         if (activeMode === 'progressive-fill') {
           fillColor = isSpoken ? highlightColor : cfg.color;
         } else if (activeMode === 'active-box' || activeMode === 'active-box-scale') {
-          fillColor = isActive ? (cfg.captionHighlightColor || '#FFFFFF') : cfg.color;
+          fillColor = isActive
+            ? isNeonBox
+              ? cfg.captionHighlightColor || '#FFFFFF'
+              : resolveActiveBoxTextColor(activeBoxColor, cfg.captionHighlightColor || '#FFFFFF')
+            : cfg.color;
         } else if (isActive) {
           fillColor = highlightColor;
         }

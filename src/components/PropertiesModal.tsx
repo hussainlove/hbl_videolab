@@ -942,7 +942,7 @@ export function PropertiesModal({
                 )}
 
                 {/* Actions */}
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <div className="flex flex-nowrap items-center justify-between gap-1.5 pt-1 overflow-x-auto no-scrollbar">
                   {!isMotionSample ? (
                     <button
                       type="button"
@@ -950,24 +950,24 @@ export function PropertiesModal({
                         onDeleteAsset(assetEntity.id);
                         onClose();
                       }}
-                      className="glow-btn flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-rose-300 hover:text-white bg-rose-500/10 border border-rose-500/25 rounded-lg"
+                      className="glow-btn h-7 flex items-center gap-1 px-2.5 text-[11px] font-medium text-rose-300 hover:text-white bg-rose-500/10 border border-rose-500/25 rounded-md whitespace-nowrap shrink-0"
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>Remove File</span>
+                      <Trash2 className="w-3 h-3" />
+                      <span>Remove</span>
                     </button>
                   ) : (
                     <span />
                   )}
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-nowrap items-center gap-1.5 shrink-0">
                     {matchingClipCount > 0 && (
                       <button
                         type="button"
                         onClick={() => onSyncAssetToClips(assetEntity.id, assetEntity)}
-                        className="glow-btn flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-sky-200 hover:text-white bg-[#141822] border border-sky-400/35 rounded-lg"
+                        className="glow-btn h-7 flex items-center gap-1 px-2.5 text-[11px] font-medium text-sky-200 hover:text-white bg-[#141822] border border-sky-400/35 rounded-md whitespace-nowrap shrink-0"
                       >
-                        <Check className="w-3.5 h-3.5" />
-                        <span>Apply to Timeline ({matchingClipCount})</span>
+                        <Check className="w-3 h-3" />
+                        <span>Apply ({matchingClipCount})</span>
                       </button>
                     )}
                     <button
@@ -976,9 +976,9 @@ export function PropertiesModal({
                         onAddAssetToTimeline(assetEntity);
                         onClose();
                       }}
-                      className="glow-btn-prism flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white rounded-lg"
+                      className="glow-btn-prism h-7 flex items-center gap-1 px-3 text-[11px] font-semibold text-white rounded-md whitespace-nowrap shrink-0"
                     >
-                      <Plus className="w-3.5 h-3.5" />
+                      <Plus className="w-3 h-3" />
                       <span>Add to Timeline</span>
                     </button>
                   </div>
@@ -1747,6 +1747,12 @@ export function PropertiesModal({
                                     textConfig: {
                                       ...clipEntity.textConfig!,
                                       captionWordHighlight: e.target.checked,
+                                      captionActiveMode: e.target.checked
+                                        ? clipEntity.textConfig!.captionActiveMode &&
+                                          clipEntity.textConfig!.captionActiveMode !== 'none'
+                                          ? clipEntity.textConfig!.captionActiveMode
+                                          : 'word-color'
+                                        : 'none',
                                     },
                                   })
                                 }
@@ -1779,6 +1785,11 @@ export function PropertiesModal({
                                   textConfig: {
                                     ...clipEntity.textConfig!,
                                     captionHighlightColor: e.target.value,
+                                    captionWordHighlight: true,
+                                    ...(!clipEntity.textConfig!.captionActiveMode ||
+                                    clipEntity.textConfig!.captionActiveMode === 'none'
+                                      ? { captionActiveMode: 'word-color' as const }
+                                      : {}),
                                   },
                                 })
                               }
@@ -2450,14 +2461,14 @@ export function PropertiesModal({
                   />
                 </div>
 
-                <div className="flex items-center justify-end gap-2">
+                <div className="flex flex-nowrap items-center justify-end gap-1.5">
                   {!isReady ? (
                     <button
                       type="button"
                       onClick={() => void onDownloadEffectItem(storageKey, info?.label ?? target.fxId)}
-                      className="glow-btn-prism flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white rounded-lg"
+                      className="glow-btn-prism h-7 flex items-center gap-1 px-3 text-[11px] font-semibold text-white rounded-md whitespace-nowrap"
                     >
-                      <Download className="w-3.5 h-3.5" />
+                      <Download className="w-3 h-3" />
                       <span>Download & Save FX</span>
                     </button>
                   ) : (
@@ -2473,9 +2484,9 @@ export function PropertiesModal({
                         );
                         onClose();
                       }}
-                      className="glow-btn-prism flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white rounded-lg disabled:opacity-40"
+                      className="glow-btn-prism h-7 flex items-center gap-1 px-3 text-[11px] font-semibold text-white rounded-md whitespace-nowrap disabled:opacity-40"
                     >
-                      <Check className="w-3.5 h-3.5" />
+                      <Check className="w-3 h-3" />
                       <span>
                         {hasSelectedRenderable
                           ? 'Apply to Selected Clip'
@@ -2516,14 +2527,14 @@ export function PropertiesModal({
                     onChange={setFrameSize}
                   />
                 </div>
-                <div className="flex items-center justify-end gap-2">
+                <div className="flex flex-nowrap items-center justify-end gap-1.5">
                   {!isReady ? (
                     <button
                       type="button"
                       onClick={() => void onDownloadEffectItem(storageKey, info?.label ?? target.frameId)}
-                      className="glow-btn-prism flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white rounded-lg"
+                      className="glow-btn-prism h-7 flex items-center gap-1 px-3 text-[11px] font-semibold text-white rounded-md whitespace-nowrap"
                     >
-                      <Download className="w-3.5 h-3.5" />
+                      <Download className="w-3 h-3" />
                       <span>Download & Save Frame</span>
                     </button>
                   ) : (
@@ -2534,9 +2545,9 @@ export function PropertiesModal({
                         onApplyFrameWithSettings(target.frameId, frameColor, frameSize);
                         onClose();
                       }}
-                      className="glow-btn-prism flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white rounded-lg disabled:opacity-40"
+                      className="glow-btn-prism h-7 flex items-center gap-1 px-3 text-[11px] font-semibold text-white rounded-md whitespace-nowrap disabled:opacity-40"
                     >
-                      <Check className="w-3.5 h-3.5" />
+                      <Check className="w-3 h-3" />
                       <span>
                         {hasSelectedVisual ? 'Apply Frame to Visual Clip' : 'Select a Visual Clip First'}
                       </span>
@@ -2642,16 +2653,16 @@ export function PropertiesModal({
                   </label>
                 </div>
 
-                <div className="flex items-center justify-end gap-2">
+                <div className="flex flex-nowrap items-center justify-end gap-1.5">
                   {!isReady && target.kind === 'mask' ? (
                     <button
                       type="button"
                       onClick={() =>
                         void onDownloadEffectItem(storageKey, info?.label ?? target.maskShape)
                       }
-                      className="glow-btn-prism flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white rounded-lg"
+                      className="glow-btn-prism h-7 flex items-center gap-1 px-3 text-[11px] font-semibold text-white rounded-md whitespace-nowrap"
                     >
-                      <Download className="w-3.5 h-3.5" />
+                      <Download className="w-3 h-3" />
                       <span>Download & Save Mask</span>
                     </button>
                   ) : (
@@ -2671,9 +2682,9 @@ export function PropertiesModal({
                         );
                         onClose();
                       }}
-                      className="glow-btn-prism flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white rounded-lg disabled:opacity-40"
+                      className="glow-btn-prism h-7 flex items-center gap-1 px-3 text-[11px] font-semibold text-white rounded-md whitespace-nowrap disabled:opacity-40"
                     >
-                      <Check className="w-3.5 h-3.5" />
+                      <Check className="w-3 h-3" />
                       <span>
                         {hasSelectedVisual ? 'Apply Mask to Visual Clip' : 'Select a Visual Clip First'}
                       </span>
@@ -2749,14 +2760,14 @@ export function PropertiesModal({
                   />
                 </div>
 
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-nowrap items-center justify-between gap-1.5 overflow-x-auto no-scrollbar">
                   <button
                     type="button"
                     onClick={downloadPresetJson}
-                    className="glow-btn flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-sky-200 bg-[#141822] border border-white/[0.1] rounded-lg"
+                    className="glow-btn h-7 flex items-center gap-1 px-2.5 text-[11px] font-medium text-sky-200 bg-[#141822] border border-white/[0.1] rounded-md whitespace-nowrap shrink-0"
                   >
-                    <Download className="w-3.5 h-3.5" />
-                    <span>Download Preset (.json)</span>
+                    <Download className="w-3 h-3" />
+                    <span>Download (.json)</span>
                   </button>
 
                   {!isReady ? (
@@ -2765,9 +2776,9 @@ export function PropertiesModal({
                       onClick={() =>
                         void onDownloadEffectItem(storageKey, info?.label ?? target.animationId)
                       }
-                      className="glow-btn-prism flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white rounded-lg"
+                      className="glow-btn-prism h-7 flex items-center gap-1 px-3 text-[11px] font-semibold text-white rounded-md whitespace-nowrap shrink-0"
                     >
-                      <Download className="w-3.5 h-3.5" />
+                      <Download className="w-3 h-3" />
                       <span>Download & Save</span>
                     </button>
                   ) : (
@@ -2782,9 +2793,9 @@ export function PropertiesModal({
                         );
                         onClose();
                       }}
-                      className="glow-btn-prism flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white rounded-lg disabled:opacity-40"
+                      className="glow-btn-prism h-7 flex items-center gap-1 px-3 text-[11px] font-semibold text-white rounded-md whitespace-nowrap shrink-0 disabled:opacity-40"
                     >
-                      <Check className="w-3.5 h-3.5" />
+                      <Check className="w-3 h-3" />
                       <span>
                         {hasSelectedRenderable
                           ? 'Apply to Selected Clip'
@@ -2836,15 +2847,15 @@ export function PropertiesModal({
                     onChange={setTransDuration}
                   />
                 </div>
-                <div className="flex flex-wrap items-center justify-end gap-2">
+                <div className="flex flex-nowrap items-center justify-end gap-1.5 overflow-x-auto no-scrollbar">
                   {!isReady && preset ? (
                     <button
                       type="button"
                       onClick={() => void onDownloadTransition(preset)}
-                      className="glow-btn-prism flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white rounded-lg"
+                      className="glow-btn-prism h-7 flex items-center gap-1 px-3 text-[11px] font-semibold text-white rounded-md whitespace-nowrap shrink-0"
                     >
-                      <Download className="w-3.5 h-3.5" />
-                      <span>Download & Save Transition</span>
+                      <Download className="w-3 h-3" />
+                      <span>Download & Save</span>
                     </button>
                   ) : (
                     <>
@@ -2855,9 +2866,9 @@ export function PropertiesModal({
                             onApplyTransitionToAll(target.transitionId, transDuration);
                             onClose();
                           }}
-                          className="glow-btn flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-sky-100 bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/40 rounded-lg"
+                          className="glow-btn h-7 flex items-center gap-1 px-2.5 text-[11px] font-semibold text-sky-100 bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/40 rounded-md whitespace-nowrap shrink-0"
                         >
-                          <Check className="w-3.5 h-3.5 text-sky-300" />
+                          <Check className="w-3 h-3 text-sky-300" />
                           <span>Apply All Clips</span>
                         </button>
                       )}
@@ -2872,12 +2883,12 @@ export function PropertiesModal({
                           );
                           onClose();
                         }}
-                        className="glow-btn-prism flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white rounded-lg disabled:opacity-40"
+                        className="glow-btn-prism h-7 flex items-center gap-1 px-3 text-[11px] font-semibold text-white rounded-md whitespace-nowrap shrink-0 disabled:opacity-40"
                       >
-                        <Check className="w-3.5 h-3.5" />
+                        <Check className="w-3 h-3" />
                         <span>
                           {hasSelectedRenderable
-                            ? 'Apply Transition to Selected Clip'
+                            ? 'Apply Selected Clip'
                             : 'Select a Clip First'}
                         </span>
                       </button>
@@ -2989,9 +3000,9 @@ export function PropertiesModal({
                     onAddTitleTemplate(tplName, tplConfig, target.x, target.y, tplDuration);
                     onClose();
                   }}
-                  className="glow-btn-prism flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white rounded-lg"
+                  className="glow-btn-prism h-7 flex items-center gap-1 px-3 text-[11px] font-semibold text-white rounded-md whitespace-nowrap"
                 >
-                  <Plus className="w-3.5 h-3.5" />
+                  <Plus className="w-3 h-3" />
                   <span>Insert Title at Playhead</span>
                 </button>
               </div>
@@ -3286,6 +3297,12 @@ export function PropertiesModal({
                           onChange={(e) =>
                             onChangeDefaultCaptionConfig({
                               captionWordHighlight: e.target.checked,
+                              captionActiveMode: e.target.checked
+                                ? defaultCaptionConfig.captionActiveMode &&
+                                  defaultCaptionConfig.captionActiveMode !== 'none'
+                                  ? defaultCaptionConfig.captionActiveMode
+                                  : 'word-color'
+                                : 'none',
                             })
                           }
                           className="accent-sky-400 rounded"
@@ -3317,16 +3334,16 @@ export function PropertiesModal({
                 )}
               </div>
 
-              <div className="flex justify-end gap-2">
+              <div className="flex justify-end gap-1.5">
                 <button
                   type="button"
                   onClick={() => {
                     onTriggerToolAction(target.toolId);
                     onClose();
                   }}
-                  className="glow-btn-prism flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white rounded-lg"
+                  className="glow-btn-prism h-7 flex items-center gap-1 px-3 text-[11px] font-semibold text-white rounded-md whitespace-nowrap"
                 >
-                  <Play className="w-3.5 h-3.5" />
+                  <Play className="w-3 h-3" />
                   <span>Run Tool Action</span>
                 </button>
               </div>

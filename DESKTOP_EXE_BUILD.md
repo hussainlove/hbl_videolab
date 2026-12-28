@@ -1,27 +1,27 @@
 # HBL VidEdit — Windows `.exe` Build Guide
 
-Everything needed to package **HBL VidEdit** as a styled Windows installer and portable app is already configured in this project (`build/icon.ico`, `build/icon.png`, `build/installerSidebar.bmp`, `build/installerHeader.bmp`, `build/installer.nsh`, `electron/main.cjs`, `electron/server.mjs`, `electron-builder.yml`, `.npmrc`).
+Everything needed to check dependencies, install FFmpeg/FFprobe, and package **HBL VidEdit** as a Windows installer and portable app is included in this project (`electron-resources/`, `electron/main.cjs`, `electron/preload.cjs`, `electron-builder.yml`, `INSTALL_AND_CHECK.bat`, `BUILD_WINDOWS_EXE.bat`).
 
-## One-Click Build (Recommended)
+## 1. Install & Check Dependencies First (Recommended)
 
 1. Copy/extract this project folder on your Windows PC.
-2. Make sure **Node.js LTS** is installed.
-3. Double-click **`BUILD_WINDOWS_EXE.bat`**.
+2. Make sure **Node.js LTS (v18+)** is installed from https://nodejs.org.
+3. Double-click **`INSTALL_AND_CHECK.bat`**.
 
-The script automatically:
-- Installs dependencies with `.npmrc` (`legacy-peer-deps=true`).
-- Installs `electron`, `electron-builder`, `ffmpeg-static`, and `ffprobe-static`.
-- Builds the frontend (`dist/`) and backend server bundle (`electron/server.mjs`).
-- Generates both files inside `release/`:
-  - `HBL VidEdit-Setup-1.0.0.exe` (styled Windows installer with custom icon & shortcuts)
-  - `HBL VidEdit-Portable-1.0.0-x64.exe` (portable app)
-- Opens the `release/` folder when done.
+It verifies Node.js & npm, checks all icon/installer assets, installs all npm dependencies, installs `electron`, `electron-builder`, `ffmpeg-static`, and `ffprobe-static`, verifies the FFmpeg/FFprobe binaries work, and runs TypeScript checks.
 
-## Manual Command (Alternative)
+## 2. Build the Windows `.exe`
+
+Double-click **`BUILD_WINDOWS_EXE.bat`** (or `build-exe.bat`). It automatically runs all checks, builds the frontend (`dist/`) and bundled server (`electron/server.mjs`), creates both files in `release/`, and opens the folder:
+
+- `HBL VidEdit-Setup-1.0.0.exe` (styled Windows installer with icon & shortcuts)
+- `HBL VidEdit-Portable-1.0.0-x64.exe` (portable app)
+
+## Manual Commands (Alternative)
 
 ```bat
-npm install
-npm install -D electron electron-builder
-npm install ffmpeg-static ffprobe-static
+npm install --legacy-peer-deps
+npm install -D electron electron-builder --legacy-peer-deps
+npm install ffmpeg-static ffprobe-static --legacy-peer-deps
 npm run dist:win
 ```

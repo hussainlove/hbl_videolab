@@ -88,8 +88,11 @@ function waitForServer(url, timeoutMs = 20000) {
 
 function getAppIconPath() {
   const candidates = [
+    path.join(__dirname, '..', 'electron-resources', 'icon.ico'),
+    path.join(__dirname, '..', 'electron-resources', 'icon.png'),
     path.join(__dirname, '..', 'build', 'icon.ico'),
     path.join(__dirname, '..', 'build', 'icon.png'),
+    path.join(__dirname, '..', 'public', 'app-icon.png'),
   ];
   for (const c of candidates) {
     if (fs.existsSync(c)) return c;

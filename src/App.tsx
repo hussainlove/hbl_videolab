@@ -1,5 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { FolderOpen, Monitor, Sliders } from 'lucide-react';
+import {
+  AlertTriangle,
+  AudioLines,
+  CheckCircle2,
+  Download,
+  FolderOpen,
+  Loader2,
+  Monitor,
+  Sliders,
+  X,
+} from 'lucide-react';
 import { CaptionStudioModal } from './components/CaptionStudioModal';
 import { CustomMaskModal } from './components/CustomMaskModal';
 import { ExportModal } from './components/ExportModal';
@@ -88,10 +98,15 @@ import { downloadStockItemAsFile } from './utils/stockMedia';
 import {
   decodeBase64AudioToPcm16k,
   detectOfflineSpeechSegments,
+  extractStandaloneAudioFromVideoAsset,
   extractTimelineAudioForCaptioning,
   prepareCloudCaptionAudioSegments,
 } from './utils/audioExtract';
 import { transcribeAudioOfflineWhisper } from './utils/offlineSpeech';
+import {
+  AutoProMediaTarget,
+  buildProStyleClipsPatch,
+} from './utils/autoProStyle';
 import {
   formatFriendlyNetworkError,
   safeReadResponseJson,
@@ -107,6 +122,7 @@ import {
   alignScriptLinesToAudioEnvelope,
   CaptionCue,
   closeCaptionGaps,
+  closeShortCaptionGaps,
   exportClipsToAss,
   exportClipsToSrt,
   exportClipsToTxt,
@@ -346,6 +362,24 @@ export default function App() {
   const lastNonZeroVolumeRef = useRef(100);
   const [previewScale, setPreviewScale] = useState<'auto' | 'half'>('auto');
   const [canvasEditMode, setCanvasEditMode] = useState<'transform' | 'crop' | 'freehand'>('transform');
+  const [isExtractingAudio, setIsExtractingAudio] = useState(false);
+  const proStyleRoundRef = useRef<{ image: number; video: number }>({ image: 0, video: 0 });
+  const [extractAudioBanner, setExtractAudioBanner] = useState<{
+    kind: 'success' | 'error';
+    title?: string;
+    message: string;
+    downloadUrl?: string;
+    downloadName?: string;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!extractAudioBanner) return;
+    const timer = window.setTimeout(() => {
+      setExtractAudioBanner(null);
+    }, 7500);
+    return () => window.clearTimeout(timer);
+  }, [extractAudioBanner]);
+
   const [autoSyncCaptions, setAutoSyncCaptions] = useState(true);
   const autoSyncCaptionsRef = useRef(autoSyncCaptions);
   autoSyncCaptionsRef.current = autoSyncCaptions;
@@ -366,7 +400,7 @@ export default function App() {
     captionY: 34,
     captionLineMode: 'single-line',
     captionActiveMode: 'none',
-    captionHighlightColor: '#38BDF8',
+    captionHighlightColor: '#FACC15',
     captionActiveBoxColor: '#0EA5E9',
     captionActiveBoxRadius: 10,
     captionBgColor: '#090B10',
@@ -1551,6 +1585,19 @@ export default function App() {
   const allAssetsByIdRef = useRef(allAssetsById);
   allAssetsByIdRef.current = allAssetsById;
 
+  const { timelineImageCount, timelineVideoCount } = useMemo(() => {
+    let img = 0;
+    let vid = 0;
+    for (const c of clips) {
+      if (!isVisualPayloadClip(c)) continue;
+      if (getTrackControl(trackSettings, c.track).locked) continue;
+      const t = allAssetsById.get(c.assetId)?.type;
+      if (t === 'image') img += 1;
+      else if (t === 'video') vid += 1;
+    }
+    return { timelineImageCount: img, timelineVideoCount: vid };
+  }, [clips, allAssetsById, trackSettings]);
+
   // Playback loop: strictly monotonic 60fps clock pushed directly to subscribers without full-tree React re-renders
   useEffect(() => {
     if (!isPlaying) {
@@ -2180,6 +2227,57 @@ export default function App() {
           };
         })
       );
+    },
+    [commitClips]
+  );
+
+  const handleAutoProStyleMedia = useCallback(
+    (targetType: AutoProMediaTarget) => {
+      const round = proStyleRoundRef.current[targetType];
+      const result = buildProStyleClipsPatch(
+        clipsRef.current,
+        allAssetsByIdRef.current,
+        targetType,
+        trackSettingsRef.current,
+        round
+      );
+
+      if (result.updatedCount === 0) {
+        setExtractAudioBanner({
+          kind: 'error',
+          title: targetType === 'image' ? 'All Images Pro FX' : 'All Videos Pro FX',
+          message:
+            targetType === 'image'
+              ? 'Timeline par koi unlocked Image clip nahi mila. Pehle images timeline par rakhein.'
+              : 'Timeline par koi unlocked Video clip nahi mila. Pehle videos timeline par rakhein.',
+        });
+        return;
+      }
+
+      proStyleRoundRef.current[targetType] = round + 1;
+      commitClips(() => result.clips, true);
+
+      const noun =
+        targetType === 'image'
+          ? result.updatedCount === 1
+            ? 'image'
+            : 'images'
+          : result.updatedCount === 1
+          ? 'video'
+          : 'videos';
+
+      setExtractAudioBanner({
+        kind: 'success',
+        title:
+          targetType === 'image'
+            ? `All Images Pro Mix (Variation #${round + 1})`
+            : `All Videos Pro Mix (Variation #${round + 1})`,
+        message: `Styled ${result.updatedCount} ${noun} with unique animations, color & FX presets${
+          result.summary.transitions > 0
+            ? `, and ${result.summary.transitions} seam transitions`
+            : ''
+        }. Click again for a fresh pro mix (Ctrl+Z to undo).`,
+      });
     },
     [commitClips]
   );
@@ -3205,6 +3303,320 @@ export default function App() {
     [handleAddAssetToTimeline]
   );
 
+  const handleExtractAudioFromClips = useCallback(
+    async (explicitClipIds?: string[]) => {
+      const targetIds =
+        explicitClipIds && explicitClipIds.length > 0
+          ? explicitClipIds
+          : selectedClipIdsRef.current;
+      if (targetIds.length === 0) {
+        setExtractAudioBanner({
+          kind: 'error',
+          message: 'Please select a video clip to detach its audio onto an audio track.',
+        });
+        return;
+      }
+
+      const idSet = new Set(targetIds);
+      const targetClips = clipsRef.current.filter(
+        (c) => idSet.has(c.id) && !getTrackControl(trackSettingsRef.current, c.track).locked
+      );
+
+      const videoClips = targetClips.filter((c) => {
+        const a = allAssetsById.get(c.assetId);
+        return a?.type === 'video';
+      });
+
+      if (videoClips.length === 0) {
+        setExtractAudioBanner({
+          kind: 'error',
+          message: 'No unlocked video clips selected. Select a video clip to detach audio.',
+        });
+        return;
+      }
+
+      setIsExtractingAudio(true);
+      try {
+        const createdAudioAssets: MediaAsset[] = [];
+        const pendingBlobs: Array<{ assetId: string; blob: Blob; name: string }> = [];
+        const newAudioClips: TimelineClip[] = [];
+        const workingClips = [...clipsRef.current];
+        const mutedClipIds = new Set<string>();
+
+        for (const vClip of videoClips) {
+          const videoAsset = allAssetsById.get(vClip.assetId);
+          if (!videoAsset) continue;
+
+          const extractDur = vClip.duration * Math.max(0.1, vClip.speed);
+          const extracted = await extractStandaloneAudioFromVideoAsset(videoAsset, {
+            startOffset: vClip.sourceOffset,
+            duration: extractDur,
+            outputName: vClip.name,
+          });
+
+          const newAssetId = uid('aud');
+          const newAudioAsset: MediaAsset = {
+            id: newAssetId,
+            name: extracted.fileName,
+            type: 'audio',
+            url: extracted.url,
+            duration: extracted.duration,
+            waveform: extracted.waveform,
+          };
+          createdAudioAssets.push(newAudioAsset);
+          pendingBlobs.push({
+            assetId: newAssetId,
+            blob: extracted.blob,
+            name: extracted.fileName,
+          });
+
+          const targetTrack = findOrExpandTrackForSpan(
+            workingClips,
+            'A',
+            vClip.startTime,
+            vClip.duration,
+            trackSettingsRef.current,
+            'A1',
+            extraTrackIdsRef.current
+          );
+          ensureTrackRegistered(targetTrack);
+
+          const syncedAudioClip: TimelineClip = {
+            id: uid('clip'),
+            assetId: newAssetId,
+            track: targetTrack,
+            name: extracted.fileName,
+            startTime: vClip.startTime,
+            duration: vClip.duration,
+            sourceOffset: 0,
+            speed: vClip.speed,
+            volume: vClip.volume,
+            muted: false,
+            fadeIn: vClip.fadeIn,
+            fadeOut: vClip.fadeOut,
+            opacity: 100,
+            scale: 100,
+            x: 0,
+            y: 0,
+            kenBurns: 'none',
+            filterPreset: 'neutral',
+            brightness: 100,
+            contrast: 100,
+            saturation: 100,
+            warmth: 0,
+            blur: 0,
+            vignette: 0,
+          };
+
+          workingClips.push(syncedAudioClip);
+          newAudioClips.push(syncedAudioClip);
+          mutedClipIds.add(vClip.id);
+        }
+
+        if (pendingBlobs.length > 0) {
+          await saveMediaBlobsToDb(pendingBlobs);
+        }
+
+        if (createdAudioAssets.length > 0) {
+          setAssets((prev) => [...createdAudioAssets, ...prev]);
+        }
+
+        commitClips((prev) => [
+          ...prev.map((c) => (mutedClipIds.has(c.id) ? { ...c, muted: true } : c)),
+          ...newAudioClips,
+        ]);
+
+        if (newAudioClips.length > 0) {
+          setSelectedClipIds(newAudioClips.map((c) => c.id));
+        }
+
+        const firstExtracted = createdAudioAssets[0];
+        setExtractAudioBanner({
+          kind: 'success',
+          message:
+            newAudioClips.length === 1
+              ? 'Audio detached onto an Audio Track! Video clip audio muted so both can be trimmed/edited separately.'
+              : `Detached audio from ${newAudioClips.length} clips onto Audio tracks!`,
+          downloadUrl: firstExtracted?.url,
+          downloadName: firstExtracted?.name,
+        });
+      } catch (err) {
+        setExtractAudioBanner({
+          kind: 'error',
+          message: err instanceof Error ? err.message : 'Failed to extract audio from video clip.',
+        });
+      } finally {
+        setIsExtractingAudio(false);
+      }
+    },
+    [allAssetsById, commitClips, ensureTrackRegistered]
+  );
+
+  const handleExtractAudioFromAsset = useCallback(
+    async (assetId: string, addToTimeline = false) => {
+      const asset = allAssetsById.get(assetId);
+      if (!asset || asset.type !== 'video') {
+        setExtractAudioBanner({
+          kind: 'error',
+          message: 'Selected asset is not a video file.',
+        });
+        return;
+      }
+
+      setIsExtractingAudio(true);
+      try {
+        const extracted = await extractStandaloneAudioFromVideoAsset(asset);
+        const newAssetId = uid('aud');
+        const newAudioAsset: MediaAsset = {
+          id: newAssetId,
+          name: extracted.fileName,
+          type: 'audio',
+          url: extracted.url,
+          duration: extracted.duration,
+          waveform: extracted.waveform,
+        };
+
+        await saveMediaBlobsToDb([
+          {
+            assetId: newAssetId,
+            blob: extracted.blob,
+            name: extracted.fileName,
+          },
+        ]);
+
+        setAssets((prev) => [newAudioAsset, ...prev]);
+
+        if (addToTimeline) {
+          handleAddAssetToTimeline(newAudioAsset);
+        }
+
+        setExtractAudioBanner({
+          kind: 'success',
+          message: `Extracted audio "${extracted.fileName}" (${extracted.duration.toFixed(1)}s) to Media Bin!`,
+          downloadUrl: extracted.url,
+          downloadName: extracted.fileName,
+        });
+      } catch (err) {
+        setExtractAudioBanner({
+          kind: 'error',
+          message: err instanceof Error ? err.message : 'Failed to extract audio from video asset.',
+        });
+      } finally {
+        setIsExtractingAudio(false);
+      }
+    },
+    [allAssetsById, handleAddAssetToTimeline]
+  );
+
+  const handleCreateCompoundClip = useCallback(
+    (explicitClipIds?: string[]) => {
+      const targetIds =
+        explicitClipIds && explicitClipIds.length > 0
+          ? explicitClipIds
+          : selectedClipIdsRef.current;
+      if (targetIds.length < 2) {
+        setExtractAudioBanner({
+          kind: 'error',
+          message: 'Please select at least 2 clips on timeline to create a Compound Clip.',
+        });
+        return;
+      }
+
+      const idSet = new Set(targetIds);
+      const targets = clipsRef.current.filter((c) => idSet.has(c.id));
+      if (targets.length < 2) return;
+
+      const startTime = Math.min(...targets.map((c) => c.startTime));
+      const endTime = Math.max(...targets.map((c) => c.startTime + c.duration));
+      const duration = Number((endTime - startTime).toFixed(3));
+
+      const children: TimelineClip[] = targets.map((c) => ({
+        ...c,
+        startTime: Number((c.startTime - startTime).toFixed(3)),
+      }));
+
+      const visualTarget = targets.find((c) => !isAudioTrack(c.track));
+      const targetTrack = visualTarget ? visualTarget.track : targets[0].track;
+      const compoundId = uid('compound');
+
+      const compoundClip: TimelineClip = {
+        id: compoundId,
+        assetId: '__compound__',
+        track: targetTrack,
+        name: `Compound Clip (${targets.length})`,
+        startTime,
+        duration,
+        sourceOffset: 0,
+        speed: 1,
+        volume: 100,
+        muted: false,
+        opacity: 100,
+        scale: 100,
+        x: 0,
+        y: 0,
+        fadeIn: 0,
+        fadeOut: 0,
+        kenBurns: 'none',
+        filterPreset: 'neutral',
+        brightness: 100,
+        contrast: 100,
+        saturation: 100,
+        warmth: 0,
+        blur: 0,
+        vignette: 0,
+        isCompound: true,
+        compoundChildren: children,
+      };
+
+      commitClips((prev) => [...prev.filter((c) => !idSet.has(c.id)), compoundClip]);
+      setSelectedClipIds([compoundId]);
+
+      setExtractAudioBanner({
+        kind: 'success',
+        message: `Created Compound Clip "${compoundClip.name}" with ${targets.length} nested clips!`,
+      });
+    },
+    [commitClips]
+  );
+
+  const handleDecomposeCompoundClip = useCallback(
+    (explicitClipId?: string) => {
+      const targetId =
+        explicitClipId ||
+        (selectedClipIdsRef.current.length === 1 ? selectedClipIdsRef.current[0] : null);
+      if (!targetId) return;
+
+      const targetClip = clipsRef.current.find(
+        (c) => c.id === targetId && Boolean(c.isCompound)
+      );
+      if (!targetClip || !targetClip.compoundChildren || targetClip.compoundChildren.length === 0) {
+        setExtractAudioBanner({
+          kind: 'error',
+          message: 'Selected clip is not a compound clip.',
+        });
+        return;
+      }
+
+      const restored: TimelineClip[] = targetClip.compoundChildren.map((child) => ({
+        ...child,
+        startTime: Number((targetClip.startTime + child.startTime).toFixed(3)),
+      }));
+
+      for (const r of restored) {
+        ensureTrackRegistered(r.track);
+      }
+
+      commitClips((prev) => [...prev.filter((c) => c.id !== targetClip.id), ...restored]);
+      setSelectedClipIds(restored.map((c) => c.id));
+
+      setExtractAudioBanner({
+        kind: 'success',
+        message: `Decomposed "${targetClip.name}" back to ${restored.length} original timeline clips!`,
+      });
+    },
+    [commitClips, ensureTrackRegistered]
+  );
+
   const handleChangeDefaultImageDuration = useCallback((nextSec: number) => {
     const clean = Number(clamp(nextSec, 0.1, 86400).toFixed(2));
     setDefaultImageDuration(clean);
@@ -4008,9 +4420,12 @@ export default function App() {
       config: TextConfig,
       atPlayhead = true,
       replaceExistingCaptions = false,
-      recordHistory = true
+      recordHistory = true,
+      preservePauses = false
     ) => {
-      const gaplessCues = closeCaptionGaps(cues);
+      const gaplessCues = preservePauses
+        ? closeShortCaptionGaps(cues, 0.45, 0.25)
+        : closeCaptionGaps(cues);
       if (gaplessCues.length === 0) return;
       const offset = atPlayhead ? Number(currentTime.toFixed(2)) : 0;
       const spanStart = offset + Math.min(...gaplessCues.map((c) => c.startTime));
@@ -4053,12 +4468,20 @@ export default function App() {
       for (let idx = 0; idx < gaplessCues.length; idx++) {
         const cue = gaplessCues[idx];
         const rawStart = Number((offset + cue.startTime).toFixed(2));
-        const start = idx === 0 ? rawStart : cursor;
-        const nextRawStart =
-          idx < gaplessCues.length - 1
-            ? Number((offset + gaplessCues[idx + 1].startTime).toFixed(2))
-            : Number((offset + cue.endTime).toFixed(2));
-        const end = Number(Math.max(start + 0.3, nextRawStart).toFixed(2));
+        const rawEnd = Number((offset + cue.endTime).toFixed(2));
+        let start: number;
+        let end: number;
+        if (preservePauses) {
+          start = idx === 0 ? rawStart : Math.max(cursor, rawStart);
+          end = Number(Math.max(start + 0.25, rawEnd).toFixed(2));
+        } else {
+          start = idx === 0 ? rawStart : cursor;
+          const nextRawStart =
+            idx < gaplessCues.length - 1
+              ? Number((offset + gaplessCues[idx + 1].startTime).toFixed(2))
+              : rawEnd;
+          end = Number(Math.max(start + 0.3, nextRawStart).toFixed(2));
+        }
         const duration = Number((end - start).toFixed(2));
         cursor = end;
 
@@ -4327,7 +4750,7 @@ export default function App() {
         endTime: Number((extracted.startOffset + cue.endTime).toFixed(2)),
         text: cue.text,
       }));
-      handleGenerateCaptions(shiftedCues, nextConfig, false, true);
+      handleGenerateCaptions(shiftedCues, nextConfig, false, true, true, true);
       setMediaLoadTick((t) => t + 1);
       setAutoCaptionStatus({
         kind: 'success',
@@ -4786,7 +5209,7 @@ export default function App() {
             detectedLanguage: detected.languageName,
           };
           setDefaultCaptionConfig(nextConfig);
-          handleGenerateCaptions(parsedTimed, nextConfig, false, true);
+          handleGenerateCaptions(parsedTimed, nextConfig, false, true, true, true);
           setMediaLoadTick((t) => t + 1);
           setAutoCaptionStatus({
             kind: 'success',
@@ -4835,7 +5258,7 @@ export default function App() {
           detectedLanguage: detected.languageName,
         };
         setDefaultCaptionConfig(nextConfig);
-        handleGenerateCaptions(syncedCues, nextConfig, false, true);
+        handleGenerateCaptions(syncedCues, nextConfig, false, true, true, true);
         setMediaLoadTick((t) => t + 1);
         setAutoCaptionStatus({
           kind: 'success',
@@ -6224,6 +6647,16 @@ export default function App() {
         case 'custom-mask-studio':
           setIsCustomMaskModalOpen(true);
           break;
+        case 'extract-audio':
+          void handleExtractAudioFromClips();
+          break;
+        case 'compound':
+          if (selectedClips.length === 1 && selectedClips[0].isCompound) {
+            handleDecomposeCompoundClip(selectedClips[0].id);
+          } else {
+            handleCreateCompoundClip();
+          }
+          break;
         default:
           break;
       }
@@ -6238,6 +6671,10 @@ export default function App() {
       handleUndo,
       handleRedo,
       handleTogglePlay,
+      handleExtractAudioFromClips,
+      handleCreateCompoundClip,
+      handleDecomposeCompoundClip,
+      selectedClips,
     ]
   );
 
@@ -7192,48 +7629,85 @@ export default function App() {
         onOpenProperties={setPropertiesTarget}
       />
 
+      {/* Floating Audio Extraction & Compound Clip Banner */}
+      {extractAudioBanner && (
+        <aside aria-label="Notification banner" className="fixed bottom-20 right-4 z-50 animate-fc-modal-pop max-w-md w-full bg-[#0C101A] border border-white/[0.15] shadow-2xl rounded-xl p-3.5 flex items-start gap-3">
+          <div className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${extractAudioBanner.kind === 'success' ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/40' : 'bg-rose-500/20 text-rose-300 border border-rose-400/40'}`}>
+            {extractAudioBanner.kind === 'success' ? <CheckCircle2 className="w-4 h-4" /> : <AlertTriangle className="w-4 h-4" />}
+          </div>
+          <div className="flex-1 min-w-0">
+            <div className="text-xs font-semibold text-slate-100">
+              {extractAudioBanner.title || (extractAudioBanner.kind === 'success' ? 'Audio & Studio Action' : 'Action Notice')}
+            </div>
+            <div className="text-[11px] text-slate-300 mt-0.5 leading-relaxed">
+              {extractAudioBanner.message}
+            </div>
+            {extractAudioBanner.downloadUrl && (
+              <div className="mt-2 flex items-center gap-2">
+                <a
+                  href={extractAudioBanner.downloadUrl}
+                  download={extractAudioBanner.downloadName || 'Extracted Audio.wav'}
+                  className="glow-btn-prism inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-semibold text-white shadow"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Save WAV File</span>
+                </a>
+              </div>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => setExtractAudioBanner(null)}
+            className="glow-btn w-6 h-6 rounded bg-white/[0.06] text-slate-400 hover:text-white flex items-center justify-center shrink-0"
+            title="Dismiss"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </aside>
+      )}
+
       {/* Mobile & Tablet Workspace Switcher (< 1024px) */}
       <nav
         aria-label="Workspace panels"
-        className="lg:hidden h-10 shrink-0 studio-panel border-b border-white/[0.08] px-2 flex items-center gap-1.5"
+        className="lg:hidden h-8 shrink-0 studio-panel border-b border-white/[0.08] px-1.5 flex items-center gap-1 overflow-x-auto no-scrollbar"
       >
         <button
           type="button"
           onClick={() => setMobilePane('preview')}
-          className={`flex-1 h-7.5 px-2.5 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 border transition-colors whitespace-nowrap ${
+          className={`flex-1 h-6 px-2 rounded-md text-[10.5px] font-medium flex items-center justify-center gap-1 border transition-colors whitespace-nowrap shrink-0 ${
             mobilePane === 'preview'
               ? 'bg-[#1A2130] text-sky-100 border-sky-400/45 shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]'
               : 'bg-[#090C13] text-slate-400 hover:text-white border-white/[0.07]'
           }`}
         >
-          <Monitor className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+          <Monitor className="w-3 h-3 text-sky-400 shrink-0" />
           <span>Canvas &amp; Timeline</span>
         </button>
         <button
           type="button"
           onClick={() => setMobilePane('media')}
-          className={`flex-1 h-7.5 px-2.5 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 border transition-colors whitespace-nowrap ${
+          className={`flex-1 h-6 px-2 rounded-md text-[10.5px] font-medium flex items-center justify-center gap-1 border transition-colors whitespace-nowrap shrink-0 ${
             mobilePane === 'media'
               ? 'bg-[#1A2130] text-sky-100 border-sky-400/45 shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]'
               : 'bg-[#090C13] text-slate-400 hover:text-white border-white/[0.07]'
           }`}
         >
-          <FolderOpen className="w-3.5 h-3.5 text-violet-300 shrink-0" />
+          <FolderOpen className="w-3 h-3 text-violet-300 shrink-0" />
           <span>Media &amp; FX</span>
         </button>
         <button
           type="button"
           onClick={() => setMobilePane('inspector')}
-          className={`flex-1 h-7.5 px-2.5 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 border transition-colors whitespace-nowrap ${
+          className={`flex-1 h-6 px-2 rounded-md text-[10.5px] font-medium flex items-center justify-center gap-1 border transition-colors whitespace-nowrap shrink-0 ${
             mobilePane === 'inspector'
               ? 'bg-[#1A2130] text-sky-100 border-sky-400/45 shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]'
               : 'bg-[#090C13] text-slate-400 hover:text-white border-white/[0.07]'
           }`}
         >
-          <Sliders className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+          <Sliders className="w-3 h-3 text-emerald-300 shrink-0" />
           <span>Inspector</span>
           {selectedClips.length > 0 && (
-            <span className="px-1.5 py-0.5 text-[10px] font-mono rounded-full bg-sky-500/25 text-sky-200 border border-sky-400/40 leading-none">
+            <span className="px-1 py-0.2 text-[9.5px] font-mono rounded bg-sky-500/25 text-sky-200 border border-sky-400/40 leading-none">
               {selectedClips.length}
             </span>
           )}
@@ -7269,6 +7743,10 @@ export default function App() {
           onApplyTransition={handleApplyTransition}
           onQuickAddTransition={handleQuickAddTransition}
           onApplyTransitionToAll={handleApplyTransitionToAll}
+          timelineImageCount={timelineImageCount}
+          timelineVideoCount={timelineVideoCount}
+          onAutoProStyleImages={() => handleAutoProStyleMedia('image')}
+          onAutoProStyleVideos={() => handleAutoProStyleMedia('video')}
           onDownloadEffectItem={handleDownloadEffectItem}
           onDownloadAllEffects={handleDownloadAllEffects}
           onDownloadAllFrames={handleDownloadAllFrames}
@@ -7521,6 +7999,10 @@ export default function App() {
           adjacentNextClip={adjacentNextClip}
           onApplySeamTransition={handleApplySeamTransition}
           onApplyTransitionToAll={handleApplyTransitionToAll}
+          timelineImageCount={timelineImageCount}
+          timelineVideoCount={timelineVideoCount}
+          onAutoProStyleImages={() => handleAutoProStyleMedia('image')}
+          onAutoProStyleVideos={() => handleAutoProStyleMedia('video')}
           onSetBatchDuration={handleSetBatchDuration}
           externalToolFocus={inspectorToolFocus}
           canvasEditMode={canvasEditMode}
@@ -7596,6 +8078,10 @@ export default function App() {
         onOpenFonts={() => setIsFontLibraryOpen(true)}
         onOpenExport={() => setIsExportOpen(true)}
         onSyncImagesToVoice={handleAutoSyncImagesToVoice}
+        timelineImageCount={timelineImageCount}
+        timelineVideoCount={timelineVideoCount}
+        onAutoProStyleImages={() => handleAutoProStyleMedia('image')}
+        onAutoProStyleVideos={() => handleAutoProStyleMedia('video')}
         onDropAssetsAtTime={(assetIds, dropTime, targetTrackId) => {
           const found = assetIds
             .map((id) => allAssets.find((a) => a.id === id))
@@ -7752,6 +8238,10 @@ export default function App() {
         onChangeClipVolume={handleChangeClipVolume}
         onChangeTrackVolume={handleChangeTrackVolume}
         onSetBatchDuration={handleSetBatchDuration}
+        onExtractAudio={() => void handleExtractAudioFromClips()}
+        isExtractingAudio={isExtractingAudio}
+        onCreateCompound={() => handleCreateCompoundClip()}
+        onDecomposeCompound={() => handleDecomposeCompoundClip()}
         prerenderStatus={prerenderStatus}
         onManualRender={handleManualRender}
         height={panelSizes.timelineHeight}
@@ -8006,20 +8496,20 @@ export default function App() {
                 A safety snapshot of your current timeline will be saved in your Backup Folder automatically before clearing.
               </p>
             </div>
-            <div className="px-5 py-3.5 border-t border-white/[0.08] bg-[#0B0E16] flex items-center justify-end gap-2">
+            <div className="px-4 py-2.5 border-t border-white/[0.08] bg-[#0B0E16] flex items-center justify-end gap-1.5">
               <button
                 type="button"
                 onClick={() => setIsClearConfirmOpen(false)}
-                className="glow-btn px-3.5 py-1.5 text-xs font-medium text-slate-300 hover:text-white rounded-lg"
+                className="glow-btn px-2.5 py-1 text-[11px] font-medium text-slate-300 hover:text-white rounded-md whitespace-nowrap"
               >
                 Cancel
               </button>
               <button
                 type="button"
                 onClick={() => void executeClearProject()}
-                className="px-3.5 py-1.5 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-500 rounded-lg"
+                className="px-2.5 py-1 text-[11px] font-semibold text-white bg-rose-600 hover:bg-rose-500 rounded-md whitespace-nowrap"
               >
-                Backup & Clear
+                Backup &amp; Clear
               </button>
             </div>
           </div>

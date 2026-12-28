@@ -16,12 +16,12 @@ export const PWAInstallButton: React.FC<{ compact?: boolean }> = ({ compact = fa
         type="button"
         onClick={() => void install()}
         title="Install HBL VidEdit for full offline desktop & mobile use"
-        className={`glow-btn flex items-center gap-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/35 text-xs font-medium text-sky-100 whitespace-nowrap shrink-0 transition-colors ${
-          compact ? 'px-2.5 py-1.5' : 'px-3 py-2 min-h-[40px]'
+        className={`glow-btn flex items-center gap-1 rounded bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/35 font-medium text-sky-100 whitespace-nowrap shrink-0 transition-colors ${
+          compact ? 'h-6 px-1.5 text-[10px]' : 'h-7 px-2.5 text-[11px]'
         }`}
       >
-        <Download className="w-3.5 h-3.5 text-sky-300 shrink-0" />
-        <span className={compact ? 'hidden md:inline' : ''}>Install App</span>
+        <Download className="w-3 h-3 text-sky-300 shrink-0" />
+        <span className={compact ? 'hidden md:inline' : ''}>Install</span>
       </button>
     );
   }
@@ -33,12 +33,12 @@ export const PWAInstallButton: React.FC<{ compact?: boolean }> = ({ compact = fa
           type="button"
           onClick={() => setShowIOSGuide(true)}
           title="Install HBL VidEdit on iPhone / iPad"
-          className={`glow-btn flex items-center gap-1.5 rounded-lg bg-[#141822] hover:bg-[#1B212F] border border-white/[0.12] text-xs font-medium text-slate-200 whitespace-nowrap shrink-0 ${
-            compact ? 'px-2.5 py-1.5' : 'px-3 py-2 min-h-[40px]'
+          className={`glow-btn flex items-center gap-1 rounded bg-[#141822] hover:bg-[#1B212F] border border-white/[0.12] font-medium text-slate-200 whitespace-nowrap shrink-0 ${
+            compact ? 'h-6 px-1.5 text-[10px]' : 'h-7 px-2.5 text-[11px]'
           }`}
         >
-          <Smartphone className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-          <span className={compact ? 'hidden md:inline' : ''}>Install App</span>
+          <Smartphone className="w-3 h-3 text-sky-400 shrink-0" />
+          <span className={compact ? 'hidden md:inline' : ''}>Install</span>
         </button>
 
         {showIOSGuide && (

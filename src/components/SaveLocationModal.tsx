@@ -272,27 +272,27 @@ export function SaveLocationModal({
         </div>
 
         {/* Footer */}
-        <div className="px-4 py-3 bg-[#070A11] border-t border-white/[0.08] flex items-center justify-between gap-2 flex-wrap">
+        <div className="px-4 py-2 bg-[#070A11] border-t border-white/[0.08] flex flex-nowrap items-center justify-between gap-1.5 overflow-x-auto no-scrollbar">
           {onDownloadProjectJson ? (
             <button
               type="button"
               disabled={isSaving}
               onClick={() => onDownloadProjectJson(fallbackJsonName)}
-              className="flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium text-slate-300 hover:text-white bg-[#0C101A] border border-white/[0.1] rounded-md disabled:opacity-40"
+              className="h-7 flex items-center gap-1 px-2 text-[10.5px] font-medium text-slate-300 hover:text-white bg-[#0C101A] border border-white/[0.1] rounded-md disabled:opacity-40 whitespace-nowrap shrink-0"
               title="Download single portable project file"
             >
-              <Download className="w-3.5 h-3.5 text-sky-400" />
-              <span>Download Portable File</span>
+              <Download className="w-3 h-3 text-sky-400" />
+              <span>Portable File</span>
             </button>
           ) : (
             <span />
           )}
-          <div className="flex items-center gap-2">
+          <div className="flex flex-nowrap items-center gap-1.5 shrink-0">
             <button
               type="button"
               disabled={isSaving}
               onClick={onClose}
-              className="px-3 py-1.5 text-xs font-medium text-slate-300 hover:text-white rounded-md disabled:opacity-40"
+              className="h-7 px-2.5 text-[11px] font-medium text-slate-300 hover:text-white rounded-md disabled:opacity-40 whitespace-nowrap"
             >
               Cancel
             </button>
@@ -300,17 +300,17 @@ export function SaveLocationModal({
               type="button"
               disabled={isSaving}
               onClick={() => void handlePickAndSaveFolder()}
-              className="flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-slate-950 bg-teal-500 hover:bg-teal-400 rounded-md transition-colors disabled:opacity-50 shadow-sm"
+              className="h-7 flex items-center gap-1 px-3 text-[11px] font-semibold text-slate-950 bg-teal-500 hover:bg-teal-400 rounded-md transition-colors disabled:opacity-50 shadow-sm whitespace-nowrap"
             >
               {isSaving ? (
                 <>
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  <span>Saving Folder...</span>
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                  <span>Saving...</span>
                 </>
               ) : (
                 <>
-                  <Save className="w-3.5 h-3.5" />
-                  <span>Choose Location & Save Folder</span>
+                  <Save className="w-3 h-3" />
+                  <span>Save Folder</span>
                 </>
               )}
             </button>

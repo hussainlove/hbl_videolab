@@ -188,6 +188,10 @@ interface MediaBinProps {
   onDeleteAsset?: (assetId: string) => void;
   onPreviewAsset?: (asset: MediaAsset) => void;
   onPreviewItem?: (item: SourcePreviewItem) => void;
+  timelineImageCount?: number;
+  timelineVideoCount?: number;
+  onAutoProStyleImages?: () => void;
+  onAutoProStyleVideos?: () => void;
   width?: number;
 }
 
@@ -292,7 +296,7 @@ function FavoritesFilterButton({
       onClick={onClick}
       aria-pressed={active}
       title="Filter by Favorites"
-      className={`glow-btn ${compact ? 'h-6.5 px-1.5 text-[10px]' : 'px-2 py-1 text-[10px]'} font-medium rounded-md border whitespace-nowrap shrink-0 flex items-center gap-1 transition-colors ${
+      className={`glow-btn ${compact ? 'h-6 px-1.5 text-[10px]' : 'h-6 px-1.5 text-[10px]'} font-medium rounded border whitespace-nowrap shrink-0 flex items-center gap-1 transition-colors ${
         active
           ? 'bg-amber-500/25 border-amber-400/60 text-amber-200'
           : 'bg-[#07090F] border-white/[0.08] text-slate-400 hover:text-amber-200 hover:border-amber-400/35'
@@ -519,6 +523,10 @@ export function MediaBin({
   onDeleteAsset,
   onPreviewAsset,
   onPreviewItem,
+  timelineImageCount = 0,
+  timelineVideoCount = 0,
+  onAutoProStyleImages,
+  onAutoProStyleVideos,
 }: MediaBinProps) {
   const [tab, setTab] = useState<BinTab>('media');
   const [titlesSubTab, setTitlesSubTab] = useState<TitlesSubTab>('titles');
@@ -1079,7 +1087,7 @@ export function MediaBin({
       className="@container w-full lg:w-[var(--panel-w)] shrink-0 min-w-0 studio-panel lg:border-r border-white/[0.08] flex flex-col h-full select-none overflow-hidden"
     >
       {/* Studio Library Category Rail */}
-      <div className="shrink-0 bg-[#070A11] border-b border-white/[0.08] px-1.5 pt-1.5 overflow-x-auto no-scrollbar">
+      <div className="shrink-0 bg-[#070A11] border-b border-white/[0.08] px-1 pt-1 overflow-x-auto no-scrollbar">
         <div className="flex items-stretch gap-0.5 min-w-max">
           {(
             [
@@ -1100,18 +1108,18 @@ export function MediaBin({
                 type="button"
                 onClick={() => setTab(id)}
                 title={title}
-                className={`relative flex flex-col items-center justify-center gap-1 min-w-[48px] px-2 py-2 rounded-t-md text-[10.5px] font-medium whitespace-nowrap shrink-0 transition-colors border border-b-0 ${
+                className={`relative flex flex-col items-center justify-center gap-0.5 min-w-[40px] px-1.5 py-1 rounded-t-md text-[9.5px] font-medium whitespace-nowrap shrink-0 transition-colors border border-b-0 ${
                   active
                     ? 'text-teal-200 bg-[#0C101A] border-white/[0.08]'
                     : 'text-slate-400 border-transparent hover:text-slate-100 hover:bg-white/[0.04]'
                 }`}
               >
-                <Icon className={`w-3.5 h-3.5 shrink-0 ${active ? 'text-teal-400' : 'text-slate-400'}`} />
+                <Icon className={`w-3 h-3 shrink-0 ${active ? 'text-teal-400' : 'text-slate-400'}`} />
                 <span className="leading-none">{label}</span>
                 {active && (
                   <span
                     aria-hidden="true"
-                    className="absolute inset-x-1.5 top-0 h-[2px] rounded-full bg-teal-400"
+                    className="absolute inset-x-1 top-0 h-[2px] rounded-full bg-teal-400"
                   />
                 )}
               </button>
@@ -1122,15 +1130,15 @@ export function MediaBin({
 
       {/* One-Click Download All Pack Strip (shows only until everything is unlocked) */}
       {totalPendingPackCount > 0 && (
-        <div className="shrink-0 px-2 py-1.5 bg-[#0A0F1A] border-b border-sky-500/20 flex items-center justify-between gap-2">
+        <div className="shrink-0 px-2 py-1 bg-[#0A0F1A] border-b border-sky-500/20 flex items-center justify-between gap-1.5">
           <span className="text-[10px] font-medium text-sky-200/90 truncate">
-            {totalPendingPackCount} items ready to unlock
+            {totalPendingPackCount} items ready
           </span>
           <button
             type="button"
             disabled={isDownloadingAllPacks}
             onClick={() => void triggerDownloadAllPacks()}
-            className="glow-btn-prism px-2 py-0.5 rounded text-[10px] font-semibold text-white flex items-center gap-1 shrink-0 disabled:opacity-60"
+            className="glow-btn-prism h-5 px-2 rounded text-[10px] font-semibold text-white flex items-center gap-1 shrink-0 disabled:opacity-60 whitespace-nowrap"
             title="Download all Effects, Animations, Frames, Masks, Transitions, Titles & Caption presets in one click"
           >
             {isDownloadingAllPacks ? (
@@ -1241,8 +1249,8 @@ export function MediaBin({
             />
 
             {mediaAssets.length > 0 && (
-              <div className="flex flex-wrap items-center justify-between gap-1.5 pt-0.5">
-                <div className="flex items-center gap-1.5 min-w-0">
+              <div className="flex flex-nowrap items-center justify-between gap-1 pt-0.5 overflow-x-auto no-scrollbar">
+                <div className="flex items-center gap-1 shrink-0">
                   <button
                     type="button"
                     onClick={() =>
@@ -1253,38 +1261,38 @@ export function MediaBin({
                           : filteredMediaAssets.map((a) => a.id)
                       )
                     }
-                    className="glow-btn px-2 py-1 rounded text-[11px] font-medium text-slate-200 hover:text-white bg-white/[0.04] border border-white/[0.08] whitespace-nowrap"
+                    className="glow-btn h-6 px-1.5 rounded text-[10px] font-medium text-slate-200 hover:text-white bg-white/[0.04] border border-white/[0.08] whitespace-nowrap shrink-0"
                     title="Select all files in natural serial order (1, 2, 3, ..., 10, 11...)"
                   >
                     {validSelectedIds.length === filteredMediaAssets.length &&
                     filteredMediaAssets.length > 0
-                      ? 'Deselect All'
-                      : `Select All (${filteredMediaAssets.length})`}
+                      ? 'Deselect'
+                      : `Select (${filteredMediaAssets.length})`}
                   </button>
                   {validSelectedIds.length > 0 && (
                     <>
-                      <span className="text-[11px] font-mono text-sky-300 whitespace-nowrap">
-                        {validSelectedIds.length} sel
+                      <span className="text-[10px] font-mono text-sky-300 whitespace-nowrap shrink-0">
+                        {validSelectedIds.length}
                       </span>
                       {onDeleteAsset && (
                         <button
                           type="button"
                           onClick={handleBulkDeleteSelected}
-                          className="glow-btn px-2 py-0.5 rounded text-[11px] font-medium text-rose-300 hover:text-white bg-rose-500/10 border border-rose-500/30 whitespace-nowrap flex items-center gap-1"
+                          className="glow-btn h-6 px-1.5 rounded text-[10px] font-medium text-rose-300 hover:text-white bg-rose-500/10 border border-rose-500/30 whitespace-nowrap shrink-0 flex items-center gap-1"
                           title="Delete selected files from media bin"
                         >
-                          <Trash2 className="w-3 h-3" />
-                          <span>Delete</span>
+                          <Trash2 className="w-2.5 h-2.5" />
+                          <span>Del</span>
                         </button>
                       )}
                     </>
                   )}
                 </div>
 
-                <div className="flex items-center gap-1.5 shrink-0">
+                <div className="flex items-center gap-1 shrink-0">
                   {onChangeDefaultImageDuration && (
                     <label
-                      className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#07090F] border border-white/[0.1] text-[10px] text-slate-400"
+                      className="flex items-center gap-0.5 h-6 px-1.5 rounded bg-[#07090F] border border-white/[0.1] text-[10px] text-slate-400 shrink-0"
                       title="Default duration (seconds) for images added to timeline"
                     >
                       <span>Img</span>
@@ -1317,7 +1325,7 @@ export function MediaBin({
                         onKeyDown={(e) => {
                           if (e.key === 'Enter') e.currentTarget.blur();
                         }}
-                        className="w-10 bg-transparent text-right font-mono text-[10.5px] text-slate-100 focus:outline-none"
+                        className="w-8 bg-transparent text-right font-mono text-[10px] text-slate-100 focus:outline-none"
                       />
                       <span className="font-mono text-slate-500">s</span>
                     </label>
@@ -1332,7 +1340,7 @@ export function MediaBin({
                           : filteredMediaAssets
                       )
                     }
-                    className="glow-btn-prism px-2.5 py-1 text-[11px] font-semibold rounded text-white whitespace-nowrap shrink-0"
+                    className="glow-btn-prism h-6 px-2 text-[10px] font-semibold rounded text-white whitespace-nowrap shrink-0"
                     title="Add selected (or all) files serially to timeline in natural 1, 2, 3... order"
                   >
                     {selectedAssetsOrdered.length > 0
@@ -2117,14 +2125,14 @@ export function MediaBin({
                   )}
                 </div>
 
-                <div className="px-4 py-3 border-t border-white/[0.08] flex flex-wrap items-center justify-end gap-2">
+                <div className="px-3 py-2 border-t border-white/[0.08] flex flex-nowrap items-center justify-end gap-1.5 overflow-x-auto no-scrollbar">
                   <button
                     type="button"
                     onClick={() => triggerBrowserStockDownload(previewStockItem)}
-                    className="glow-btn px-3 py-1.5 rounded-lg bg-[#141822] hover:bg-[#1B212F] border border-white/[0.1] text-xs font-medium text-emerald-200 flex items-center gap-1.5"
+                    className="glow-btn h-7 px-2.5 rounded-md bg-[#141822] hover:bg-[#1B212F] border border-white/[0.1] text-[11px] font-medium text-emerald-200 flex items-center gap-1 whitespace-nowrap shrink-0"
                   >
-                    <Download className="w-3.5 h-3.5" />
-                    <span>Download File</span>
+                    <Download className="w-3 h-3" />
+                    <span>Download</span>
                   </button>
                   <button
                     type="button"
@@ -2134,10 +2142,10 @@ export function MediaBin({
                       setPreviewStockItem(null);
                       void handleUseStockItem(target, false);
                     }}
-                    className="glow-btn px-3 py-1.5 rounded-lg bg-[#141822] hover:bg-[#1B212F] border border-white/[0.1] text-xs font-medium text-slate-200 flex items-center gap-1.5 disabled:opacity-50"
+                    className="glow-btn h-7 px-2.5 rounded-md bg-[#141822] hover:bg-[#1B212F] border border-white/[0.1] text-[11px] font-medium text-slate-200 flex items-center gap-1 whitespace-nowrap shrink-0 disabled:opacity-50"
                   >
-                    <BookmarkPlus className="w-3.5 h-3.5" />
-                    <span>Save to Media</span>
+                    <BookmarkPlus className="w-3 h-3" />
+                    <span>Save</span>
                   </button>
                   <button
                     type="button"
@@ -2147,9 +2155,9 @@ export function MediaBin({
                       setPreviewStockItem(null);
                       void handleUseStockItem(target, true);
                     }}
-                    className="glow-btn-prism px-3.5 py-1.5 rounded-lg text-xs font-semibold text-white flex items-center gap-1.5 disabled:opacity-50"
+                    className="glow-btn-prism h-7 px-2.5 rounded-md text-[11px] font-semibold text-white flex items-center gap-1 whitespace-nowrap shrink-0 disabled:opacity-50"
                   >
-                    <Plus className="w-3.5 h-3.5" />
+                    <Plus className="w-3 h-3" />
                     <span>Use in Timeline</span>
                   </button>
                 </div>
@@ -2288,48 +2296,45 @@ export function MediaBin({
                   )}
                 </div>
 
-                <div className="space-y-1.5">
+                <div className="grid grid-cols-3 gap-1">
                   <button
                     type="button"
                     disabled={isAutoCaptionLoading}
                     onClick={() => void onAutoDetectAudioCaptions('auto', 6)}
-                    className="glow-btn-prism w-full py-2 px-2.5 rounded-lg text-xs font-semibold text-white flex items-center justify-center gap-1.5 disabled:opacity-50"
+                    className="glow-btn-prism h-6.5 px-1.5 rounded-md text-[10px] font-semibold text-white flex items-center justify-center gap-1 disabled:opacity-50 whitespace-nowrap"
+                    title="Auto Captions (HD Voice Sync)"
                   >
                     {isAutoCaptionLoading ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <Loader2 className="w-3 h-3 animate-spin shrink-0" />
                     ) : (
-                      <Captions className="w-3.5 h-3.5 text-sky-300" />
+                      <Captions className="w-3 h-3 text-sky-200 shrink-0" />
                     )}
-                    <span>
+                    <span className="truncate">
                       {isAutoCaptionLoading
-                        ? `Transcribing${
-                            typeof autoCaptionStatus?.progressPercent === 'number'
-                              ? ` (${autoCaptionStatus.progressPercent}%)`
-                              : '...'
-                          }`
-                        : 'Auto Captions (HD Voice Sync)'}
+                        ? `${typeof autoCaptionStatus?.progressPercent === 'number' ? `${autoCaptionStatus.progressPercent}%` : '...'}`
+                        : 'Auto Sync'}
                     </span>
                   </button>
 
-                  <div className="grid grid-cols-2 gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => onOpenCaptionStudio?.()}
-                      className="glow-btn py-1.5 px-2 rounded-lg bg-[#141822] hover:bg-[#1B212F] border border-white/[0.1] text-[11px] font-medium text-sky-200 hover:text-white flex items-center justify-center gap-1.5"
-                    >
-                      <Captions className="w-3 h-3 text-sky-400" />
-                      <span>Caption Studio</span>
-                    </button>
+                  <button
+                    type="button"
+                    onClick={() => onOpenCaptionStudio?.()}
+                    className="glow-btn h-6.5 px-1.5 rounded-md bg-[#141822] hover:bg-[#1B212F] border border-white/[0.1] text-[10px] font-medium text-sky-200 hover:text-white flex items-center justify-center gap-1 whitespace-nowrap"
+                    title="Open Caption Studio"
+                  >
+                    <Captions className="w-3 h-3 text-sky-400 shrink-0" />
+                    <span className="truncate">Cap Studio</span>
+                  </button>
 
-                    <button
-                      type="button"
-                      onClick={() => onOpenTextStudio?.()}
-                      className="glow-btn py-1.5 px-2 rounded-lg bg-[#141822] hover:bg-[#1B212F] border border-white/[0.1] text-[11px] font-medium text-slate-200 hover:text-white flex items-center justify-center gap-1.5"
-                    >
-                      <Type className="w-3 h-3 text-violet-400" />
-                      <span>Text Studio</span>
-                    </button>
-                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onOpenTextStudio?.()}
+                    className="glow-btn h-6.5 px-1.5 rounded-md bg-[#141822] hover:bg-[#1B212F] border border-white/[0.1] text-[10px] font-medium text-slate-200 hover:text-white flex items-center justify-center gap-1 whitespace-nowrap"
+                    title="Open Text Studio"
+                  >
+                    <Type className="w-3 h-3 text-violet-400 shrink-0" />
+                    <span className="truncate">Txt Studio</span>
+                  </button>
                 </div>
 
                 {(isAutoCaptionLoading || autoCaptionStatus) && (
@@ -3462,18 +3467,43 @@ export function MediaBin({
           <div className="flex-1 overflow-y-auto studio-scroll p-3 space-y-2.5">
             {fxSubTab === 'effects' && (
               <>
-                <div className="space-y-2">
+                <div className="space-y-1.5">
                   <div className="flex items-center justify-between">
-                    <span className="text-xs font-medium text-slate-200">
+                    <span className="text-[11px] font-medium text-slate-200">
                       Famous Internet FX Library
                     </span>
-                    <span className="text-[11px] font-mono text-slate-500">
+                    <span className="text-[10px] font-mono text-slate-500">
                       {effectCatalog.length - pendingEffects.length}/{effectCatalog.length}
                     </span>
                   </div>
 
+                  {(onAutoProStyleImages || onAutoProStyleVideos) && (
+                    <div className="grid grid-cols-2 gap-1">
+                      <button
+                        type="button"
+                        disabled={timelineImageCount === 0 || !onAutoProStyleImages}
+                        onClick={onAutoProStyleImages}
+                        title="Apply varied pro animations, effects & motion to all timeline images (click again to cycle fresh mix)"
+                        className="glow-btn h-6 px-1.5 rounded bg-gradient-to-r from-amber-500/20 to-rose-500/20 hover:from-amber-500/35 hover:to-rose-500/35 border border-amber-400/40 text-[10px] font-semibold text-amber-100 flex items-center justify-center gap-1 whitespace-nowrap disabled:opacity-40"
+                      >
+                        <ImageIcon className="w-2.5 h-2.5 text-amber-300 shrink-0" />
+                        <span>All Images ({timelineImageCount})</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={timelineVideoCount === 0 || !onAutoProStyleVideos}
+                        onClick={onAutoProStyleVideos}
+                        title="Apply varied pro animations, effects & smooth cuts to all timeline videos (click again to cycle fresh mix)"
+                        className="glow-btn h-6 px-1.5 rounded bg-gradient-to-r from-fuchsia-500/20 to-sky-500/20 hover:from-fuchsia-500/35 hover:to-sky-500/35 border border-fuchsia-400/40 text-[10px] font-semibold text-fuchsia-100 flex items-center justify-center gap-1 whitespace-nowrap disabled:opacity-40"
+                      >
+                        <Film className="w-2.5 h-2.5 text-fuchsia-300 shrink-0" />
+                        <span>All Videos ({timelineVideoCount})</span>
+                      </button>
+                    </div>
+                  )}
+
                   {/* Interactive Category Filter Bar */}
-                  <div className="flex items-center gap-1 overflow-x-auto studio-scroll-thin pb-1">
+                  <div className="flex items-center gap-1 overflow-x-auto studio-scroll-thin pb-0.5">
                     <FavoritesFilterButton
                       active={favoritesOnlySections.effects}
                       count={countSectionFavorites('effects')}
@@ -3485,7 +3515,7 @@ export function MediaBin({
                           key={cat}
                           type="button"
                           onClick={() => setFxCategory(cat)}
-                          className={`glow-btn px-2 py-1 text-[10px] font-medium rounded-md border whitespace-nowrap shrink-0 ${
+                          className={`glow-btn h-6 px-1.5 text-[10px] font-medium rounded border whitespace-nowrap shrink-0 ${
                             fxCategory === cat
                               ? 'bg-sky-500/20 border-sky-400/50 text-sky-200'
                               : 'bg-[#07090F] border-white/[0.07] text-slate-400 hover:text-white'
@@ -3501,22 +3531,22 @@ export function MediaBin({
                     <button
                       type="button"
                       onClick={() => void onDownloadAllEffects()}
-                      className="glow-btn w-full py-2 px-3 rounded-lg bg-gradient-to-r from-blue-600/20 via-purple-500/15 to-cyan-500/20 border border-sky-400/35 text-xs font-medium text-sky-100 flex items-center justify-center gap-2"
+                      className="glow-btn w-full h-6.5 px-2 rounded-md bg-gradient-to-r from-blue-600/20 via-purple-500/15 to-cyan-500/20 border border-sky-400/35 text-[10.5px] font-medium text-sky-100 flex items-center justify-center gap-1.5 whitespace-nowrap"
                     >
-                      <Download className="w-3.5 h-3.5 text-sky-300" />
+                      <Download className="w-3 h-3 text-sky-300" />
                       <span>Download All Famous FX ({pendingEffects.length})</span>
                     </button>
                   )}
 
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] text-slate-500">
+                    <span className="text-[10.5px] text-slate-500">
                       {hasSelectedClip ? 'Apply or drag onto clip' : 'Select clip or download FX'}
                     </span>
                     {hasSelectedClip && (
                       <button
                         type="button"
                         onClick={() => onApplyVisualEffect('none')}
-                        className="glow-btn px-2 py-0.5 rounded text-[11px] text-slate-400 hover:text-white border border-transparent"
+                        className="glow-btn h-5.5 px-1.5 rounded text-[10px] text-slate-400 hover:text-white border border-transparent whitespace-nowrap"
                       >
                         Reset FX
                       </button>
@@ -3606,7 +3636,7 @@ export function MediaBin({
                                 type="button"
                                 disabled={!hasSelectedClip}
                                 onClick={() => onApplyVisualEffect(fx.id)}
-                                className="glow-btn flex-1 py-1 px-2 text-[10.5px] font-medium rounded bg-[#07090F] text-slate-200 hover:text-white border border-white/[0.08] disabled:opacity-40 disabled:pointer-events-none"
+                                className="glow-btn flex-1 h-6 px-1.5 text-[10px] font-medium rounded bg-[#07090F] text-slate-200 hover:text-white border border-white/[0.08] disabled:opacity-40 disabled:pointer-events-none whitespace-nowrap"
                                 title="Apply directly onto selected clip"
                               >
                                 Apply
@@ -3615,7 +3645,7 @@ export function MediaBin({
                                 <button
                                   type="button"
                                   onClick={() => onAddFxAsLayer(fx.id)}
-                                  className="glow-btn py-1 px-2 text-[10.5px] font-medium rounded bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-200 border border-cyan-400/35 shrink-0"
+                                  className="glow-btn h-6 px-1.5 text-[10px] font-medium rounded bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-200 border border-cyan-400/35 shrink-0 whitespace-nowrap"
                                   title="Add as independent FX overlay track above videos"
                                 >
                                   + Layer
@@ -3626,9 +3656,9 @@ export function MediaBin({
                             <button
                               type="button"
                               onClick={() => void onDownloadEffectItem(storageKey, fx.label)}
-                              className="glow-btn w-full py-1.5 px-2.5 text-[11px] font-medium rounded bg-[#07090F] text-slate-200 hover:text-white border border-white/[0.1] flex items-center justify-center gap-1.5"
+                              className="glow-btn w-full h-6 px-2 text-[10px] font-medium rounded bg-[#07090F] text-slate-200 hover:text-white border border-white/[0.1] flex items-center justify-center gap-1 whitespace-nowrap"
                             >
-                              <Download className="w-3 h-3" />
+                              <Download className="w-2.5 h-2.5" />
                               <span>Download & Save</span>
                             </button>
                           )}
@@ -3663,9 +3693,9 @@ export function MediaBin({
                     <button
                       type="button"
                       onClick={() => void onDownloadAllFrames()}
-                      className="glow-btn w-full py-2 px-3 rounded-lg bg-gradient-to-r from-blue-600/20 via-purple-500/15 to-cyan-500/20 border border-sky-400/35 text-xs font-medium text-sky-100 flex items-center justify-center gap-2"
+                      className="glow-btn w-full h-6.5 px-2 rounded-md bg-gradient-to-r from-blue-600/20 via-purple-500/15 to-cyan-500/20 border border-sky-400/35 text-[10.5px] font-medium text-sky-100 flex items-center justify-center gap-1.5 whitespace-nowrap"
                     >
-                      <Download className="w-3.5 h-3.5 text-sky-300" />
+                      <Download className="w-3 h-3 text-sky-300" />
                       <span>Download All Frames ({pendingFrames.length})</span>
                     </button>
                   )}
@@ -3816,9 +3846,9 @@ export function MediaBin({
                     <button
                       type="button"
                       onClick={() => void onDownloadAllMasks()}
-                      className="glow-btn w-full py-2 px-3 rounded-lg bg-gradient-to-r from-blue-600/20 via-purple-500/15 to-cyan-500/20 border border-sky-400/35 text-xs font-medium text-sky-100 flex items-center justify-center gap-2"
+                      className="glow-btn w-full h-6.5 px-2 rounded-md bg-gradient-to-r from-blue-600/20 via-purple-500/15 to-cyan-500/20 border border-sky-400/35 text-[10.5px] font-medium text-sky-100 flex items-center justify-center gap-1.5 whitespace-nowrap"
                     >
-                      <Download className="w-3.5 h-3.5 text-sky-300" />
+                      <Download className="w-3 h-3 text-sky-300" />
                       <span>Download All Masks ({pendingMasks.length})</span>
                     </button>
                   )}
@@ -3929,17 +3959,42 @@ export function MediaBin({
 
             {fxSubTab === 'animations' && (
               <>
-                <div className="space-y-2">
+                <div className="space-y-1.5">
                   <div className="flex items-center justify-between">
-                    <span className="text-xs font-medium text-slate-200">
+                    <span className="text-[11px] font-medium text-slate-200">
                       Clip Intro & Outro Animations
                     </span>
-                    <span className="text-[11px] font-mono text-slate-500">
+                    <span className="text-[10px] font-mono text-slate-500">
                       {ANIMATION_PRESETS.length} presets
                     </span>
                   </div>
 
-                  <div className="flex items-center gap-1 overflow-x-auto studio-scroll-thin pb-1">
+                  {(onAutoProStyleImages || onAutoProStyleVideos) && (
+                    <div className="grid grid-cols-2 gap-1">
+                      <button
+                        type="button"
+                        disabled={timelineImageCount === 0 || !onAutoProStyleImages}
+                        onClick={onAutoProStyleImages}
+                        title="Apply varied pro animations, effects & motion to all timeline images (click again to cycle fresh mix)"
+                        className="glow-btn h-6 px-1.5 rounded bg-gradient-to-r from-amber-500/20 to-rose-500/20 hover:from-amber-500/35 hover:to-rose-500/35 border border-amber-400/40 text-[10px] font-semibold text-amber-100 flex items-center justify-center gap-1 whitespace-nowrap disabled:opacity-40"
+                      >
+                        <ImageIcon className="w-2.5 h-2.5 text-amber-300 shrink-0" />
+                        <span>All Images ({timelineImageCount})</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={timelineVideoCount === 0 || !onAutoProStyleVideos}
+                        onClick={onAutoProStyleVideos}
+                        title="Apply varied pro animations, effects & smooth cuts to all timeline videos (click again to cycle fresh mix)"
+                        className="glow-btn h-6 px-1.5 rounded bg-gradient-to-r from-fuchsia-500/20 to-sky-500/20 hover:from-fuchsia-500/35 hover:to-sky-500/35 border border-fuchsia-400/40 text-[10px] font-semibold text-fuchsia-100 flex items-center justify-center gap-1 whitespace-nowrap disabled:opacity-40"
+                      >
+                        <Film className="w-2.5 h-2.5 text-fuchsia-300 shrink-0" />
+                        <span>All Videos ({timelineVideoCount})</span>
+                      </button>
+                    </div>
+                  )}
+
+                  <div className="flex items-center gap-1 overflow-x-auto studio-scroll-thin pb-0.5">
                     <FavoritesFilterButton
                       active={favoritesOnlySections.animations}
                       count={countSectionFavorites('animations')}
@@ -3950,7 +4005,7 @@ export function MediaBin({
                         key={cat}
                         type="button"
                         onClick={() => setAnimCategory(cat)}
-                        className={`glow-btn px-2 py-1 text-[10px] font-medium rounded-md border whitespace-nowrap shrink-0 ${
+                        className={`glow-btn h-6 px-1.5 text-[10px] font-medium rounded border whitespace-nowrap shrink-0 ${
                           animCategory === cat
                             ? 'bg-sky-500/20 border-sky-400/50 text-sky-200'
                             : 'bg-[#07090F] border-white/[0.07] text-slate-400 hover:text-white'
@@ -4014,7 +4069,7 @@ export function MediaBin({
                           type="button"
                           disabled={!hasSelectedClip}
                           onClick={() => onApplyAnimationPreset(anim.id, anim.category)}
-                          className="glow-btn px-2 py-1 rounded text-[10.5px] font-medium bg-sky-500/20 text-sky-100 border border-sky-400/40 disabled:opacity-40 shrink-0"
+                          className="glow-btn h-6 px-1.5 rounded text-[10px] font-medium bg-sky-500/20 text-sky-100 border border-sky-400/40 disabled:opacity-40 shrink-0 whitespace-nowrap"
                           title="Apply directly onto selected clip"
                         >
                           Apply
@@ -4023,7 +4078,7 @@ export function MediaBin({
                           <button
                             type="button"
                             onClick={() => onAddAnimationAsLayer(anim.id, anim.category)}
-                            className="glow-btn px-2 py-1 rounded text-[10.5px] font-medium bg-fuchsia-500/15 hover:bg-fuchsia-500/25 text-fuchsia-200 border border-fuchsia-400/35 shrink-0"
+                            className="glow-btn h-6 px-1.5 rounded text-[10px] font-medium bg-fuchsia-500/15 hover:bg-fuchsia-500/25 text-fuchsia-200 border border-fuchsia-400/35 shrink-0 whitespace-nowrap"
                             title="Add as independent animation overlay track above videos"
                           >
                             + Layer
@@ -4059,9 +4114,9 @@ export function MediaBin({
                     <button
                       type="button"
                       onClick={() => void onDownloadAllTransitions()}
-                      className="glow-btn w-full py-2 px-3 rounded-lg bg-teal-500/12 hover:bg-teal-500/20 border border-teal-400/35 text-xs font-medium text-teal-200 flex items-center justify-center gap-2"
+                      className="glow-btn w-full h-6.5 px-2 rounded-md bg-teal-500/12 hover:bg-teal-500/20 border border-teal-400/35 text-[10.5px] font-medium text-teal-200 flex items-center justify-center gap-1.5 whitespace-nowrap"
                     >
-                      <Download className="w-3.5 h-3.5 text-teal-300" />
+                      <Download className="w-3 h-3 text-teal-300" />
                       <span>Download All ({pendingTransitions.length})</span>
                     </button>
                   )}
@@ -4102,7 +4157,7 @@ export function MediaBin({
                             onPreviewItem?.({ kind: 'transition', transition: preset });
                           }}
                           title="Double-click to preview · Click + to add or drag onto seam (Right-click for settings)"
-                          className={`glow-card p-2.5 rounded-lg bg-[#141822] border border-white/[0.06] space-y-2 ${
+                          className={`glow-card p-2 rounded-lg bg-[#141822] border border-white/[0.06] space-y-1.5 ${
                             isReady ? 'cursor-grab active:cursor-grabbing' : ''
                           }`}
                         >
@@ -4135,9 +4190,9 @@ export function MediaBin({
                                       : onApplyTransition(preset.id, 'in', preset.defaultDuration)
                                   }
                                   title="Auto-add transition to timeline (+)"
-                                  className="glow-btn shrink-0 flex items-center gap-1 px-2 py-1 rounded-md bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/45 text-[11px] font-semibold text-sky-100 disabled:opacity-40 disabled:pointer-events-none"
+                                  className="glow-btn h-6 shrink-0 flex items-center gap-0.5 px-1.5 rounded bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/45 text-[10px] font-semibold text-sky-100 disabled:opacity-40 disabled:pointer-events-none whitespace-nowrap"
                                 >
-                                  <Plus className="w-3 h-3" />
+                                  <Plus className="w-2.5 h-2.5" />
                                   <span>Add</span>
                                 </button>
                               )}
@@ -4145,14 +4200,14 @@ export function MediaBin({
                           </div>
 
                           {isReady ? (
-                            <div className="grid grid-cols-3 gap-1.5">
+                            <div className="grid grid-cols-3 gap-1">
                               <button
                                 type="button"
                                 disabled={!hasSelectedClip}
                                 onClick={() =>
                                   onApplyTransition(preset.id, 'in', preset.defaultDuration)
                                 }
-                                className="glow-btn py-1 px-1.5 text-[11px] font-medium rounded bg-[#07090F] text-slate-300 hover:text-white border border-white/[0.08] disabled:opacity-40 disabled:pointer-events-none"
+                                className="glow-btn h-6 px-1 text-[10px] font-medium rounded bg-[#07090F] text-slate-300 hover:text-white border border-white/[0.08] disabled:opacity-40 disabled:pointer-events-none whitespace-nowrap"
                               >
                                 In
                               </button>
@@ -4162,7 +4217,7 @@ export function MediaBin({
                                 onClick={() =>
                                   onApplyTransition(preset.id, 'out', preset.defaultDuration)
                                 }
-                                className="glow-btn py-1 px-1.5 text-[11px] font-medium rounded bg-[#07090F] text-slate-300 hover:text-white border border-white/[0.08] disabled:opacity-40 disabled:pointer-events-none"
+                                className="glow-btn h-6 px-1 text-[10px] font-medium rounded bg-[#07090F] text-slate-300 hover:text-white border border-white/[0.08] disabled:opacity-40 disabled:pointer-events-none whitespace-nowrap"
                               >
                                 Out
                               </button>
@@ -4173,7 +4228,7 @@ export function MediaBin({
                                   onApplyTransitionToAll?.(preset.id, preset.defaultDuration)
                                 }
                                 title="Apply this transition between all clips on timeline"
-                                className="glow-btn py-1 px-1.5 text-[11px] font-medium rounded bg-sky-500/15 hover:bg-sky-500/25 text-sky-200 hover:text-white border border-sky-400/30 disabled:opacity-40 disabled:pointer-events-none"
+                                className="glow-btn h-6 px-1 text-[10px] font-medium rounded bg-sky-500/15 hover:bg-sky-500/25 text-sky-200 hover:text-white border border-sky-400/30 disabled:opacity-40 disabled:pointer-events-none whitespace-nowrap"
                               >
                                 Apply All
                               </button>
@@ -4182,9 +4237,9 @@ export function MediaBin({
                             <button
                               type="button"
                               onClick={() => void onDownloadTransition(preset)}
-                              className="glow-btn w-full py-1.5 px-2.5 text-[11px] font-medium rounded bg-[#07090F] text-slate-200 hover:text-white border border-white/[0.1] flex items-center justify-center gap-1.5"
+                              className="glow-btn w-full h-6 px-2 text-[10px] font-medium rounded bg-[#07090F] text-slate-200 hover:text-white border border-white/[0.1] flex items-center justify-center gap-1 whitespace-nowrap"
                             >
-                              <Download className="w-3 h-3" />
+                              <Download className="w-2.5 h-2.5" />
                               <span>Download & Save</span>
                             </button>
                           )}

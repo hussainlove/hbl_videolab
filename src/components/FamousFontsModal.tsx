@@ -373,18 +373,18 @@ export function FamousFontsModal({
                 type="button"
                 onClick={() => void handleDownloadAllInView()}
                 disabled={Boolean(batchProgress)}
-                className="glow-btn-prism px-3.5 py-2 text-xs font-medium text-white disabled:opacity-60 rounded-lg flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                className="glow-btn-prism h-7 px-2.5 text-[11px] font-medium text-white disabled:opacity-60 rounded-md flex items-center gap-1 whitespace-nowrap shrink-0"
               >
                 {batchProgress ? (
                   <>
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <Loader2 className="w-3 h-3 animate-spin" />
                     <span className="font-mono">
                       {batchProgress.done}/{batchProgress.total}
                     </span>
                   </>
                 ) : (
                   <>
-                    <Download className="w-3.5 h-3.5" />
+                    <Download className="w-3 h-3" />
                     <span>Download All ({unInstalledInView.length})</span>
                   </>
                 )}

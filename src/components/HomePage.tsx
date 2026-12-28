@@ -345,12 +345,12 @@ export function HomePage({
   return (
     <div className="min-h-[100dvh] h-[100dvh] w-screen flex flex-col bg-[#05070C] text-slate-100 overflow-hidden">
       {/* Zone 1 - Zone 2 - Zone 3 Top Bar */}
-      <header className="min-h-14 h-auto py-2 shrink-0 bg-[#0C101A] border-b border-white/[0.08] px-3 sm:px-6 lg:px-8 flex items-center justify-between gap-2 sm:gap-6">
+      <header className="h-10 shrink-0 bg-[#0C101A] border-b border-white/[0.08] px-3 sm:px-5 lg:px-6 flex items-center justify-between gap-2 sm:gap-4">
         <BrandWordmark size="lg" />
 
         <nav
           aria-label="Project views"
-          className="hidden sm:flex items-center gap-6 text-xs font-medium"
+          className="hidden sm:flex items-center gap-4 text-[11px] font-medium"
         >
           <button
             type="button"
@@ -387,14 +387,14 @@ export function HomePage({
           </button>
         </nav>
 
-        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0">
           <PWAInstallButton compact />
           <button
             type="button"
             onClick={openNewProjectModal}
-            className="glow-btn-prism flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-4 py-2 text-xs font-semibold text-white rounded-lg whitespace-nowrap shrink-0 min-h-[38px] sm:min-h-[40px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-400"
+            className="glow-btn-prism h-7 flex items-center gap-1 px-2.5 text-[11px] font-semibold text-white rounded-md whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-400"
           >
-            <Plus className="w-4 h-4 shrink-0" />
+            <Plus className="w-3.5 h-3.5 shrink-0" />
             <span>New Project</span>
           </button>
         </div>
@@ -415,7 +415,7 @@ export function HomePage({
               </p>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <div className="flex flex-nowrap items-center gap-1.5 shrink-0 overflow-x-auto no-scrollbar">
               <input
                 ref={fileInputRef}
                 type="file"
@@ -440,10 +440,10 @@ export function HomePage({
                 <button
                   type="button"
                   onClick={() => void handleOpenBackupFolderModal()}
-                  className="glow-btn flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-emerald-200 bg-emerald-500/10 border border-emerald-500/25 hover:border-emerald-400/50 rounded-lg whitespace-nowrap shrink-0 min-h-[40px]"
+                  className="glow-btn h-7 flex items-center gap-1.5 px-2.5 text-[11px] font-medium text-emerald-200 bg-emerald-500/10 border border-emerald-500/25 hover:border-emerald-400/50 rounded-md whitespace-nowrap shrink-0"
                   title="View and restore projects safely kept in your Backup Folder"
                 >
-                  <ArchiveRestore className="w-3.5 h-3.5 text-emerald-400" />
+                  <ArchiveRestore className="w-3 h-3 text-emerald-400" />
                   <span>Backup Folder</span>
                 </button>
               )}
@@ -451,20 +451,20 @@ export function HomePage({
                 <button
                   type="button"
                   onClick={() => folderInputRef.current?.click()}
-                  className="glow-btn flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-teal-200 bg-teal-500/12 border border-teal-400/35 hover:border-teal-400/60 rounded-lg whitespace-nowrap shrink-0 min-h-[40px]"
+                  className="glow-btn h-7 flex items-center gap-1.5 px-2.5 text-[11px] font-medium text-teal-200 bg-teal-500/12 border border-teal-400/35 hover:border-teal-400/60 rounded-md whitespace-nowrap shrink-0"
                   title="Open any saved HBL VidEdit project folder (loads timeline + media automatically)"
                 >
-                  <FolderOpen className="w-3.5 h-3.5 text-teal-300" />
-                  <span>Open Project Folder</span>
+                  <FolderOpen className="w-3 h-3 text-teal-300" />
+                  <span>Open Folder</span>
                 </button>
               )}
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                className="glow-btn flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-slate-200 bg-[#121622] border border-white/[0.1] rounded-lg whitespace-nowrap shrink-0 min-h-[40px]"
+                className="glow-btn h-7 flex items-center gap-1.5 px-2.5 text-[11px] font-medium text-slate-200 bg-[#121622] border border-white/[0.1] rounded-md whitespace-nowrap shrink-0"
               >
-                <FolderOpen className="w-3.5 h-3.5 text-sky-400" />
-                <span>Open Project File</span>
+                <FolderOpen className="w-3 h-3 text-sky-400" />
+                <span>Open File</span>
               </button>
             </div>
           </div>
@@ -538,13 +538,13 @@ export function HomePage({
                   Create a blank timeline or start with the sample studio sequence. Every edit and timeline position saves automatically and remains here until you delete it.
                 </p>
               </div>
-              <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+              <div className="flex flex-nowrap items-center justify-center gap-2 pt-1">
                 <button
                   type="button"
                   onClick={openNewProjectModal}
-                  className="glow-btn-prism flex items-center gap-2 px-5 py-2.5 text-xs font-semibold text-white rounded-lg min-h-[40px]"
+                  className="glow-btn-prism h-7.5 flex items-center gap-1.5 px-3 text-[11px] font-semibold text-white rounded-md whitespace-nowrap"
                 >
-                  <Plus className="w-4 h-4" />
+                  <Plus className="w-3.5 h-3.5" />
                   <span>Create New Project</span>
                 </button>
                 <button
@@ -557,9 +557,9 @@ export function HomePage({
                       starter: 'sample',
                     })
                   }
-                  className="glow-btn flex items-center gap-2 px-4 py-2.5 text-xs font-medium text-slate-200 bg-[#141824] border border-white/[0.1] rounded-lg min-h-[40px]"
+                  className="glow-btn h-7.5 flex items-center gap-1.5 px-3 text-[11px] font-medium text-slate-200 bg-[#141824] border border-white/[0.1] rounded-md whitespace-nowrap"
                 >
-                  <Play className="w-3.5 h-3.5 text-sky-400" />
+                  <Play className="w-3 h-3 text-sky-400" />
                   <span>Start with Sample Edit</span>
                 </button>
               </div>
@@ -709,31 +709,31 @@ export function HomePage({
                       </div>
 
                       <div
-                        className="flex flex-wrap items-center gap-2.5 pt-2"
+                        className="flex flex-nowrap items-center gap-1.5 pt-2 overflow-x-auto no-scrollbar"
                         onClick={(e) => e.stopPropagation()}
                       >
                         <button
                           type="button"
                           onClick={() => onOpenProject(currentProject.id)}
-                          className="glow-btn-prism flex items-center gap-2 px-5 py-2.5 text-xs font-semibold text-white rounded-lg whitespace-nowrap shrink-0 min-h-[40px]"
+                          className="glow-btn-prism h-7 flex items-center gap-1.5 px-3 text-[11px] font-semibold text-white rounded-md whitespace-nowrap shrink-0"
                         >
-                          <Play className="w-3.5 h-3.5 fill-current" />
+                          <Play className="w-3 h-3 fill-current" />
                           <span>Continue Editing</span>
                         </button>
                         <button
                           type="button"
                           onClick={() => void onDuplicateProject(currentProject.id)}
-                          className="glow-btn flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-200 bg-[#141926] border border-white/[0.1] rounded-lg whitespace-nowrap shrink-0 min-h-[40px]"
+                          className="glow-btn h-7 flex items-center gap-1 px-2.5 text-[11px] font-medium text-slate-200 bg-[#141926] border border-white/[0.1] rounded-md whitespace-nowrap shrink-0"
                         >
-                          <Copy className="w-3.5 h-3.5" />
+                          <Copy className="w-3 h-3" />
                           <span>Duplicate</span>
                         </button>
                         <button
                           type="button"
                           onClick={() => setDeleteTarget(currentProject)}
-                          className="glow-btn flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-rose-300 hover:text-rose-200 bg-rose-500/10 border border-rose-500/25 rounded-lg whitespace-nowrap shrink-0 min-h-[40px]"
+                          className="glow-btn h-7 flex items-center gap-1 px-2.5 text-[11px] font-medium text-rose-300 hover:text-rose-200 bg-rose-500/10 border border-rose-500/25 rounded-md whitespace-nowrap shrink-0"
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
+                          <Trash2 className="w-3 h-3" />
                           <span>Delete</span>
                         </button>
                       </div>
@@ -942,34 +942,34 @@ export function HomePage({
                               </div>
 
                               <div
-                                className="flex items-center justify-between gap-2 pt-2 border-t border-white/[0.06]"
+                                className="flex flex-nowrap items-center justify-between gap-1.5 pt-1.5 border-t border-white/[0.06]"
                                 onClick={(e) => e.stopPropagation()}
                               >
                                 <button
                                   type="button"
                                   onClick={() => onOpenProject(project.id)}
-                                  className="glow-btn flex-1 flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-100 bg-[#151B29] border border-white/[0.1] rounded-lg whitespace-nowrap min-h-[36px]"
+                                  className="glow-btn h-6.5 flex-1 flex items-center justify-center gap-1 px-2 text-[11px] font-medium text-slate-100 bg-[#151B29] border border-white/[0.1] rounded-md whitespace-nowrap"
                                 >
-                                  <Play className="w-3 h-3 text-sky-400 fill-current" />
+                                  <Play className="w-2.5 h-2.5 text-sky-400 fill-current" />
                                   <span>Open</span>
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => void onDuplicateProject(project.id)}
-                                  className="glow-btn p-2 text-slate-300 hover:text-white bg-[#131722] border border-white/[0.08] rounded-lg shrink-0 min-h-[36px] min-w-[36px] flex items-center justify-center"
+                                  className="glow-btn w-6.5 h-6.5 text-slate-300 hover:text-white bg-[#131722] border border-white/[0.08] rounded-md shrink-0 flex items-center justify-center"
                                   title="Duplicate project"
                                   aria-label={`Duplicate ${project.projectName}`}
                                 >
-                                  <Copy className="w-3.5 h-3.5" />
+                                  <Copy className="w-3 h-3" />
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => setDeleteTarget(project)}
-                                  className="glow-btn p-2 text-rose-300 hover:text-rose-200 bg-rose-500/10 border border-rose-500/25 rounded-lg shrink-0 min-h-[36px] min-w-[36px] flex items-center justify-center"
+                                  className="glow-btn w-6.5 h-6.5 text-rose-300 hover:text-rose-200 bg-rose-500/10 border border-rose-500/25 rounded-md shrink-0 flex items-center justify-center"
                                   title="Delete project"
                                   aria-label={`Delete ${project.projectName}`}
                                 >
-                                  <Trash2 className="w-3.5 h-3.5" />
+                                  <Trash2 className="w-3 h-3" />
                                 </button>
                               </div>
                             </div>
@@ -1106,32 +1106,32 @@ export function HomePage({
                             </div>
 
                             <div
-                              className="flex items-center gap-2 shrink-0"
+                              className="flex flex-nowrap items-center gap-1.5 shrink-0"
                               onClick={(e) => e.stopPropagation()}
                             >
                               <button
                                 type="button"
                                 onClick={() => onOpenProject(project.id)}
-                                className="glow-btn flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-100 bg-[#151B29] border border-white/[0.1] rounded-lg whitespace-nowrap min-h-[36px]"
+                                className="glow-btn h-6.5 flex items-center gap-1 px-2.5 text-[11px] font-medium text-slate-100 bg-[#151B29] border border-white/[0.1] rounded-md whitespace-nowrap"
                               >
-                                <Play className="w-3 h-3 text-sky-400 fill-current" />
+                                <Play className="w-2.5 h-2.5 text-sky-400 fill-current" />
                                 <span>Open</span>
                               </button>
                               <button
                                 type="button"
                                 onClick={() => void onDuplicateProject(project.id)}
-                                className="glow-btn p-2 text-slate-300 hover:text-white bg-[#131722] border border-white/[0.08] rounded-lg min-h-[36px]"
+                                className="glow-btn w-6.5 h-6.5 text-slate-300 hover:text-white bg-[#131722] border border-white/[0.08] rounded-md flex items-center justify-center"
                                 title="Duplicate project"
                               >
-                                <Copy className="w-3.5 h-3.5" />
+                                <Copy className="w-3 h-3" />
                               </button>
                               <button
                                 type="button"
                                 onClick={() => setDeleteTarget(project)}
-                                className="glow-btn flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-rose-300 hover:text-rose-200 bg-rose-500/10 border border-rose-500/25 rounded-lg whitespace-nowrap min-h-[36px]"
+                                className="glow-btn h-6.5 flex items-center gap-1 px-2 text-[11px] font-medium text-rose-300 hover:text-rose-200 bg-rose-500/10 border border-rose-500/25 rounded-md whitespace-nowrap"
                                 title="Delete project"
                               >
-                                <Trash2 className="w-3.5 h-3.5" />
+                                <Trash2 className="w-3 h-3" />
                                 <span>Delete</span>
                               </button>
                             </div>
@@ -1260,19 +1260,19 @@ export function HomePage({
               </div>
             </div>
 
-            <div className="px-4 sm:px-5 py-3.5 border-t border-white/[0.08] bg-[#0B0E16] flex items-center justify-end gap-2.5 shrink-0">
+            <div className="px-4 py-2.5 border-t border-white/[0.08] bg-[#0B0E16] flex items-center justify-end gap-2 shrink-0">
               <button
                 type="button"
                 onClick={() => setIsNewModalOpen(false)}
-                className="glow-btn px-4 py-2 text-xs font-medium text-slate-300 hover:text-white rounded-lg"
+                className="glow-btn h-7 px-3 text-[11px] font-medium text-slate-300 hover:text-white rounded-md"
               >
                 Cancel
               </button>
               <button
                 type="submit"
-                className="glow-btn-prism flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white rounded-lg"
+                className="glow-btn-prism h-7 flex items-center gap-1 px-3 text-[11px] font-semibold text-white rounded-md whitespace-nowrap"
               >
-                <Plus className="w-3.5 h-3.5" />
+                <Plus className="w-3 h-3" />
                 <span>Create Project</span>
               </button>
             </div>
@@ -1312,12 +1312,12 @@ export function HomePage({
               </p>
             </div>
 
-            <div className="px-5 py-3.5 border-t border-white/[0.08] bg-[#0B0E16] flex items-center justify-end gap-2.5">
+            <div className="px-4 py-2.5 border-t border-white/[0.08] bg-[#0B0E16] flex items-center justify-end gap-2">
               <button
                 type="button"
                 disabled={isDeleting}
                 onClick={() => setDeleteTarget(null)}
-                className="glow-btn px-4 py-2 text-xs font-medium text-slate-300 hover:text-white rounded-lg"
+                className="glow-btn h-7 px-3 text-[11px] font-medium text-slate-300 hover:text-white rounded-md"
               >
                 Cancel
               </button>
@@ -1325,10 +1325,10 @@ export function HomePage({
                 type="button"
                 disabled={isDeleting}
                 onClick={() => void handleConfirmDelete()}
-                className="flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-500 rounded-lg transition-colors disabled:opacity-50"
+                className="h-7 flex items-center gap-1 px-3 text-[11px] font-semibold text-white bg-rose-600 hover:bg-rose-500 rounded-md transition-colors disabled:opacity-50 whitespace-nowrap"
               >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>{isDeleting ? 'Deleting...' : 'Remove from Home'}</span>
+                <Trash2 className="w-3 h-3" />
+                <span>{isDeleting ? 'Deleting...' : 'Remove'}</span>
               </button>
             </div>
           </div>

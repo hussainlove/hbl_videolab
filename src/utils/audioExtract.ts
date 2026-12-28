@@ -1,4 +1,5 @@
 import { isAudioTrack, MediaAsset, TimelineClip } from '../types/editor';
+import { audioBufferToWavBlob, computeWaveformPeaks } from './audioSynth';
 import { recoverAssetBlobFromStorage } from './projectStorage';
 import { safeReadResponseJson } from './safeJson';
 import { clamp } from './time';
@@ -1267,3 +1268,150 @@ export async function detectOfflineSpeechSegments(
     },
   };
 }
+
+export interface ExtractedStandaloneAudio {
+  blob: Blob;
+  url: string;
+  duration: number;
+  waveform: number[];
+  mimeType: string;
+  fileName: string;
+  method: 'browser' | 'ffmpeg';
+}
+
+function buildExtractedAudioFileName(baseName: string, ext: string): string {
+  const clean = (baseName || 'Video').trim().replace(/\.[^.]+$/, '');
+  const withTag = /\(audio\)$/i.test(clean) ? clean : `${clean} (Audio)`;
+  return `${withTag}.${ext}`;
+}
+
+function sliceAudioBufferRange(
+  source: AudioBuffer,
+  startOffsetSec: number,
+  durationSec?: number
+): AudioBuffer | null {
+  const sampleRate = source.sampleRate;
+  const startSample = clamp(Math.floor(Math.max(0, startOffsetSec) * sampleRate), 0, source.length);
+  const targetLen =
+    durationSec !== undefined && Number.isFinite(durationSec) && durationSec > 0
+      ? Math.min(source.length - startSample, Math.max(1, Math.round(durationSec * sampleRate)))
+      : source.length - startSample;
+
+  if (targetLen <= 0) return null;
+
+  if (startSample === 0 && targetLen === source.length) {
+    return source;
+  }
+
+  const numChannels = Math.max(1, source.numberOfChannels);
+  const AudioCtx =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+  const ctx = new AudioCtx();
+  try {
+    const sliced = ctx.createBuffer(numChannels, targetLen, sampleRate);
+    for (let ch = 0; ch < numChannels; ch++) {
+      const srcData = source.getChannelData(ch);
+      const dstData = sliced.getChannelData(ch);
+      dstData.set(srcData.subarray(startSample, startSample + targetLen));
+    }
+    return sliced;
+  } finally {
+    void ctx.close().catch(() => {});
+  }
+}
+
+export async function extractStandaloneAudioFromVideoAsset(
+  asset: MediaAsset,
+  options?: {
+    startOffset?: number;
+    duration?: number;
+    outputName?: string;
+    cache?: Map<string, AudioBuffer>;
+  }
+): Promise<ExtractedStandaloneAudio> {
+  const cache = options?.cache ?? new Map<string, AudioBuffer>();
+  const startOffset = Math.max(0, options?.startOffset ?? 0);
+  const requestedDuration = options?.duration;
+  const baseLabel = options?.outputName || asset.name || 'Video';
+
+  const decoded = await decodeAssetAudio(asset, cache);
+  if (decoded) {
+    const sliced = sliceAudioBufferRange(decoded, startOffset, requestedDuration);
+    if (!sliced) {
+      throw new Error('Selected video clip range has no audio samples to extract.');
+    }
+    const wavBlob = audioBufferToWavBlob(sliced);
+    const waveform = computeWaveformPeaks(sliced, 96);
+    const url = URL.createObjectURL(wavBlob);
+    return {
+      blob: wavBlob,
+      url,
+      duration: Number(sliced.duration.toFixed(2)),
+      waveform,
+      mimeType: 'audio/wav',
+      fileName: buildExtractedAudioFileName(baseLabel, 'wav'),
+      method: 'browser',
+    };
+  }
+
+  // Fallback to server / desktop FFmpeg extraction (supports >60MB or AC3/MKV/HEVC files)
+  if (typeof navigator !== 'undefined' && navigator.onLine === false && window.location.hostname !== '127.0.0.1' && window.location.hostname !== 'localhost') {
+    throw new Error('Could not decode video audio locally in offline mode.');
+  }
+
+  const ff = await extractMediaAudioViaFfmpeg(
+    asset,
+    startOffset,
+    requestedDuration ?? (asset.duration > 0 ? asset.duration : 86400)
+  );
+  if (ff.silent || !ff.audioBase64) {
+    throw new Error(`"${asset.name}" does not have an audible audio track to extract.`);
+  }
+
+  const binary = atob(ff.audioBase64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  const mimeType = ff.mimeType || 'audio/mpeg';
+  const ext = mimeType.includes('wav') ? 'wav' : mimeType.includes('aac') || mimeType.includes('mp4') ? 'm4a' : 'mp3';
+  const blob = new Blob([bytes], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+
+  let waveform: number[] = Array.from(
+    { length: 96 },
+    (_, i) => 0.24 + 0.36 * Math.abs(Math.sin(i * 0.42))
+  );
+  let resolvedDur = Number((ff.duration || requestedDuration || asset.duration || 5).toFixed(2));
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    const ctx = new AudioCtx();
+    try {
+      const ffBuf = await withTimeout(
+        ctx.decodeAudioData(bytes.buffer.slice(0)),
+        10000,
+        'Waveform decode'
+      );
+      waveform = computeWaveformPeaks(ffBuf, 96);
+      resolvedDur = Number(ffBuf.duration.toFixed(2));
+    } finally {
+      await ctx.close().catch(() => {});
+    }
+  } catch {
+    // Keep estimated duration + smooth fallback waveform
+  }
+
+  return {
+    blob,
+    url,
+    duration: resolvedDur,
+    waveform,
+    mimeType,
+    fileName: buildExtractedAudioFileName(baseLabel, ext),
+    method: 'ffmpeg',
+  };
+}
+

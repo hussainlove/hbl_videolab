@@ -12,6 +12,8 @@ import {
   Crosshair,
   Diamond,
   Download,
+  Film,
+  Image as ImageIcon,
   Layers,
   PenTool,
   Plus,
@@ -127,6 +129,10 @@ interface InspectorProps {
   externalToolFocus?: { query: string; nonce: number } | null;
   canvasEditMode?: 'transform' | 'crop' | 'freehand';
   onChangeCanvasEditMode?: (mode: 'transform' | 'crop' | 'freehand') => void;
+  timelineImageCount?: number;
+  timelineVideoCount?: number;
+  onAutoProStyleImages?: () => void;
+  onAutoProStyleVideos?: () => void;
   width?: number;
 }
 
@@ -296,6 +302,10 @@ export function Inspector({
   externalToolFocus = null,
   canvasEditMode = 'transform',
   onChangeCanvasEditMode,
+  timelineImageCount = 0,
+  timelineVideoCount = 0,
+  onAutoProStyleImages,
+  onAutoProStyleVideos,
   width = 292,
 }: InspectorProps) {
   const fontInputRef = useRef<HTMLInputElement>(null);
@@ -482,13 +492,13 @@ export function Inspector({
           <button
             type="button"
             onClick={onClearSelection}
-            className="glow-btn text-[11px] font-medium text-slate-300 hover:text-white px-2 py-1 bg-white/[0.04] rounded-md border border-white/[0.08] shrink-0"
+            className="glow-btn h-6 text-[10px] font-medium text-slate-300 hover:text-white px-2 bg-white/[0.04] rounded border border-white/[0.08] shrink-0 whitespace-nowrap"
           >
             Clear
           </button>
         </div>
 
-        <div className="px-3 @[260px]:px-3.5 py-2 bg-[#0C101A] border-b border-white/[0.08]">
+        <div className="px-3 @[260px]:px-3.5 py-1.5 bg-[#0C101A] border-b border-white/[0.08]">
           <InspectorSearchInput
             value={batchSearch}
             onChange={setBatchSearch}
@@ -496,31 +506,55 @@ export function Inspector({
           />
         </div>
 
-        <div className="p-3 @[260px]:p-4 space-y-5">
+        <div className="p-3 @[260px]:p-3.5 space-y-4">
           {(() => {
             const batchNeedle = batchSearch.trim().toLowerCase();
             const showBatch = (keywords: string) =>
               !batchNeedle || keywords.toLowerCase().includes(batchNeedle);
             return (
               <>
-          <div className="grid grid-cols-1 @[220px]:grid-cols-2 gap-2">
+          <div className="grid grid-cols-2 gap-1.5">
             <button
               type="button"
               onClick={onDuplicateSelected}
-              className="glow-btn flex items-center justify-center gap-1.5 py-2 px-3 text-xs font-medium text-slate-200 hover:text-white bg-[#161B26] border border-white/[0.08] rounded-lg"
+              className="glow-btn h-6.5 flex items-center justify-center gap-1 px-2 text-[10.5px] font-medium text-slate-200 hover:text-white bg-[#161B26] border border-white/[0.08] rounded-md whitespace-nowrap"
             >
-              <Copy className="w-3.5 h-3.5" />
+              <Copy className="w-3 h-3 shrink-0" />
               <span>Duplicate</span>
             </button>
             <button
               type="button"
               onClick={onDeleteSelected}
-              className="glow-btn flex items-center justify-center gap-1.5 py-2 px-3 text-xs font-medium text-rose-300 hover:text-white bg-rose-500/10 border border-rose-500/25 rounded-lg"
+              className="glow-btn h-6.5 flex items-center justify-center gap-1 px-2 text-[10.5px] font-medium text-rose-300 hover:text-white bg-rose-500/10 border border-rose-500/25 rounded-md whitespace-nowrap"
             >
-              <Trash2 className="w-3.5 h-3.5" />
+              <Trash2 className="w-3 h-3 shrink-0" />
               <span>Delete All</span>
             </button>
           </div>
+          {(onAutoProStyleImages || onAutoProStyleVideos) && (
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                disabled={timelineImageCount === 0 || !onAutoProStyleImages}
+                onClick={onAutoProStyleImages}
+                title="Apply varied pro animations, effects & motion to all timeline images"
+                className="glow-btn h-6 px-1.5 rounded bg-gradient-to-r from-amber-500/20 to-rose-500/20 hover:from-amber-500/35 hover:to-rose-500/35 border border-amber-400/40 text-[10px] font-semibold text-amber-100 flex items-center justify-center gap-1 whitespace-nowrap disabled:opacity-40"
+              >
+                <ImageIcon className="w-2.5 h-2.5 text-amber-300 shrink-0" />
+                <span>All Images ({timelineImageCount})</span>
+              </button>
+              <button
+                type="button"
+                disabled={timelineVideoCount === 0 || !onAutoProStyleVideos}
+                onClick={onAutoProStyleVideos}
+                title="Apply varied pro animations, effects & smooth cuts to all timeline videos"
+                className="glow-btn h-6 px-1.5 rounded bg-gradient-to-r from-fuchsia-500/20 to-sky-500/20 hover:from-fuchsia-500/35 hover:to-sky-500/35 border border-fuchsia-400/40 text-[10px] font-semibold text-fuchsia-100 flex items-center justify-center gap-1 whitespace-nowrap disabled:opacity-40"
+              >
+                <Film className="w-2.5 h-2.5 text-fuchsia-300 shrink-0" />
+                <span>All Videos ({timelineVideoCount})</span>
+              </button>
+            </div>
+          )}
 
           {showBatch('batch adjustments duration scale opacity fade in fade out timing picture photo same') && (
           <div className="pt-4 border-t border-white/[0.08] space-y-3.5">
@@ -576,12 +610,12 @@ export function Inspector({
                       onBatchUpdateSelected({ duration: clamped });
                     }
                   }}
-                  className="glow-btn-prism flex-1 py-1 px-2.5 text-[11px] font-semibold text-white rounded-md whitespace-nowrap"
+                  className="glow-btn-prism flex-1 h-6 px-2 text-[10.5px] font-semibold text-white rounded whitespace-nowrap"
                 >
                   Apply All
                 </button>
               </div>
-              <div className="flex flex-wrap items-center gap-1">
+              <div className="flex flex-nowrap items-center gap-1 overflow-x-auto no-scrollbar">
                 {[0.5, 1, 2, 3, 5].map((presetSec) => (
                   <button
                     key={presetSec}
@@ -594,7 +628,7 @@ export function Inspector({
                         onBatchUpdateSelected({ duration: presetSec });
                       }
                     }}
-                    className="glow-btn px-2 py-0.5 text-[10px] font-mono rounded bg-white/[0.04] hover:bg-sky-500/20 text-slate-300 hover:text-sky-200 border border-white/[0.08]"
+                    className="glow-btn h-5.5 px-1.5 text-[10px] font-mono rounded bg-white/[0.04] hover:bg-sky-500/20 text-slate-300 hover:text-sky-200 border border-white/[0.08] shrink-0"
                   >
                     {presetSec}s
                   </button>
@@ -1002,8 +1036,36 @@ export function Inspector({
                   </div>
                 )}
 
+                {(onAutoProStyleImages || onAutoProStyleVideos) && showSeq('pro mix effects animations images videos style auto') && (
+                  <div className="space-y-1.5 border-b border-white/[0.08] pb-3">
+                    <span className="text-slate-400 text-[10.5px] block">1-Click Pro Mix</span>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        disabled={timelineImageCount === 0 || !onAutoProStyleImages}
+                        onClick={onAutoProStyleImages}
+                        title="Apply varied pro animations, effects & motion to all timeline images (click again to cycle fresh mix)"
+                        className="glow-btn h-6.5 px-2 rounded bg-gradient-to-r from-amber-500/20 to-rose-500/20 hover:from-amber-500/35 hover:to-rose-500/35 border border-amber-400/40 text-[10px] font-semibold text-amber-100 flex items-center justify-center gap-1 whitespace-nowrap disabled:opacity-40"
+                      >
+                        <ImageIcon className="w-2.5 h-2.5 text-amber-300 shrink-0" />
+                        <span>All Images ({timelineImageCount})</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={timelineVideoCount === 0 || !onAutoProStyleVideos}
+                        onClick={onAutoProStyleVideos}
+                        title="Apply varied pro animations, effects & smooth cuts to all timeline videos (click again to cycle fresh mix)"
+                        className="glow-btn h-6.5 px-2 rounded bg-gradient-to-r from-fuchsia-500/20 to-sky-500/20 hover:from-fuchsia-500/35 hover:to-sky-500/35 border border-fuchsia-400/40 text-[10px] font-semibold text-fuchsia-100 flex items-center justify-center gap-1 whitespace-nowrap disabled:opacity-40"
+                      >
+                        <Film className="w-2.5 h-2.5 text-fuchsia-300 shrink-0" />
+                        <span>All Videos ({timelineVideoCount})</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 {showSeq('aspect ratio') && (
-                  <div className="space-y-1.5 text-xs border-b border-white/[0.08] pb-3.5">
+                  <div className="space-y-1.5 text-xs border-b border-white/[0.08] pb-3">
                     <span className="text-slate-400 text-[11px]">Aspect ratio</span>
                     <div className="flex gap-1">
                       {ASPECT_OPTIONS.map((ratio) => (
@@ -1011,7 +1073,7 @@ export function Inspector({
                           key={ratio}
                           type="button"
                           onClick={() => onChangeAspectRatio(ratio)}
-                          className={`flex-1 py-1 text-[11px] font-mono rounded border ${
+                          className={`flex-1 h-6 text-[10.5px] font-mono rounded border whitespace-nowrap ${
                             aspectRatio === ratio
                               ? 'bg-teal-500/20 text-teal-300 border-teal-500/40 font-semibold'
                               : 'bg-[#07090F] text-slate-400 border-white/[0.08] hover:text-white'
@@ -1025,7 +1087,7 @@ export function Inspector({
                 )}
 
                 {showSeq('resolution color space frame rate fps') && (
-                  <div className="space-y-2 text-xs border-b border-white/[0.08] pb-3.5">
+                  <div className="space-y-2 text-xs border-b border-white/[0.08] pb-3">
                     <div className="flex items-center justify-between">
                       <span className="text-slate-400 text-[11px]">Resolution</span>
                       <span className="font-mono text-slate-200 text-[11px]">
@@ -1044,7 +1106,7 @@ export function Inspector({
                             key={rate}
                             type="button"
                             onClick={() => onChangeFps(rate)}
-                            className={`px-2 py-0.5 text-[11px] font-mono rounded border ${
+                            className={`h-6 px-1.5 text-[10px] font-mono rounded border whitespace-nowrap ${
                               fps === rate
                                 ? 'bg-teal-500/20 text-teal-300 border-teal-500/40 font-semibold'
                                 : 'bg-[#07090F] text-slate-400 border-white/[0.08] hover:text-white'
@@ -1832,6 +1894,11 @@ export function Inspector({
                         textConfig: {
                           ...selectedClip.textConfig!,
                           captionHighlightColor: e.target.value,
+                          captionWordHighlight: true,
+                          ...(!selectedClip.textConfig!.captionActiveMode ||
+                          selectedClip.textConfig!.captionActiveMode === 'none'
+                            ? { captionActiveMode: 'word-color' as const }
+                            : {}),
                         },
                       })
                     }
@@ -1848,6 +1915,11 @@ export function Inspector({
                         textConfig: {
                           ...selectedClip.textConfig!,
                           captionActiveBoxColor: e.target.value,
+                          captionWordHighlight: true,
+                          ...(selectedClip.textConfig!.captionActiveMode !== 'active-box' &&
+                          selectedClip.textConfig!.captionActiveMode !== 'active-box-scale'
+                            ? { captionActiveMode: 'active-box' as const }
+                            : {}),
                         },
                       })
                     }
@@ -2404,7 +2476,7 @@ export function Inspector({
                 )}
               </div>
 
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-2 gap-1.5">
                 <button
                   type="button"
                   onClick={() =>
@@ -2413,7 +2485,7 @@ export function Inspector({
                       bgRemovalCutout: false,
                     })
                   }
-                  className={`px-3 py-2 rounded-lg text-xs font-medium border transition-colors flex items-center justify-center gap-1.5 ${
+                  className={`h-6.5 px-2 rounded-md text-[10.5px] font-medium border transition-colors flex items-center justify-center gap-1 whitespace-nowrap ${
                     isChromaOn
                       ? 'bg-emerald-500/20 text-emerald-200 border-emerald-400/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]'
                       : 'bg-[#07090F] text-slate-400 hover:text-white border-white/[0.09]'
@@ -2436,7 +2508,7 @@ export function Inspector({
                       cutoutEdgeShrink: selectedClip.cutoutEdgeShrink ?? 0,
                     });
                   }}
-                  className={`px-3 py-2 rounded-lg text-xs font-medium border transition-colors flex items-center justify-center gap-1.5 ${
+                  className={`h-6.5 px-2 rounded-md text-[10.5px] font-medium border transition-colors flex items-center justify-center gap-1 whitespace-nowrap ${
                     isCutoutOn
                       ? 'bg-sky-500/20 text-sky-200 border-sky-400/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]'
                       : 'bg-[#07090F] text-slate-400 hover:text-white border-white/[0.09]'
@@ -2679,7 +2751,7 @@ export function Inspector({
 
                   <div className="space-y-1.5">
                     <span className="block text-[11px] text-slate-400">Outline Effect Style</span>
-                    <div className="grid grid-cols-3 gap-1.5">
+                    <div className="grid grid-cols-3 gap-1">
                       {OUTLINE_EFFECT_PRESETS.map((preset) => {
                         const isActive = borderEffect === preset.id;
                         return (
@@ -2694,7 +2766,7 @@ export function Inspector({
                                 borderSecondaryColor: preset.defaultSecondaryColor,
                               })
                             }
-                            className={`px-2 py-1.5 rounded-md text-[11px] font-medium border transition-colors ${
+                            className={`h-6 px-1.5 rounded text-[10px] font-medium border transition-colors whitespace-nowrap truncate ${
                               isActive
                                 ? 'bg-sky-500/25 border-sky-400/60 text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]'
                                 : 'bg-[#0B0F17] border-white/[0.08] text-slate-400 hover:text-white hover:border-white/20'
@@ -3006,39 +3078,39 @@ export function Inspector({
                 )}
               </select>
 
-              <div className="flex items-center gap-1.5">
+              <div className="flex flex-nowrap items-center gap-1">
                 {onChangeCanvasEditMode && (
                   <button
                     type="button"
                     onClick={() =>
                       onChangeCanvasEditMode(canvasEditMode === 'freehand' ? 'transform' : 'freehand')
                     }
-                    className={`glow-btn flex-1 py-1.5 px-2 text-[11px] font-medium rounded-lg border flex items-center justify-center gap-1.5 ${
+                    className={`glow-btn flex-1 h-6 px-1.5 text-[10px] font-medium rounded border flex items-center justify-center gap-1 whitespace-nowrap ${
                       canvasEditMode === 'freehand'
                         ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
                         : 'bg-[#141822] border-emerald-400/30 text-emerald-200'
                     }`}
                   >
-                    <PenTool className="w-3 h-3" />
-                    <span>{canvasEditMode === 'freehand' ? 'Done Drawing' : 'Draw Free-Hand'}</span>
+                    <PenTool className="w-2.5 h-2.5 shrink-0" />
+                    <span>{canvasEditMode === 'freehand' ? 'Done' : 'Free-Hand'}</span>
                   </button>
                 )}
                 <button
                   type="button"
                   onClick={onOpenCustomMaskModal}
-                  className="glow-btn flex-1 py-1.5 px-2 text-[11px] font-medium rounded-lg bg-[#141822] border border-sky-400/30 text-sky-200 flex items-center justify-center gap-1.5"
+                  className="glow-btn flex-1 h-6 px-1.5 text-[10px] font-medium rounded bg-[#141822] border border-sky-400/30 text-sky-200 flex items-center justify-center gap-1 whitespace-nowrap"
                 >
-                  <Sparkles className="w-3 h-3" />
+                  <Sparkles className="w-2.5 h-2.5 shrink-0" />
                   <span>Design / Upload</span>
                 </button>
                 {activeCustomMask && (
                   <button
                     type="button"
                     onClick={() => downloadCustomMaskPng(activeCustomMask)}
-                    className="glow-btn py-1.5 px-2 text-[11px] font-medium rounded-lg bg-[#141822] border border-white/[0.12] text-slate-200 flex items-center gap-1"
+                    className="glow-btn h-6 px-1.5 text-[10px] font-medium rounded bg-[#141822] border border-white/[0.12] text-slate-200 flex items-center gap-1 whitespace-nowrap shrink-0"
                     title="Download active custom mask as PNG"
                   >
-                    <Download className="w-3 h-3 text-sky-300" />
+                    <Download className="w-2.5 h-2.5 text-sky-300" />
                     <span>PNG</span>
                   </button>
                 )}
@@ -3176,32 +3248,32 @@ export function Inspector({
                 </div>
               </div>
 
-              <div className="flex items-center gap-1.5">
+              <div className="flex items-center gap-1">
                 <button
                   type="button"
                   disabled={!prevKf}
                   onClick={() => prevKf && onSeek(selectedClip.startTime + prevKf.time)}
-                  className="glow-btn p-1.5 rounded-md bg-[#07090F] border border-white/[0.08] text-slate-300 hover:text-white disabled:opacity-35"
+                  className="glow-btn h-6 w-6 rounded bg-[#07090F] border border-white/[0.08] text-slate-300 hover:text-white disabled:opacity-35 flex items-center justify-center shrink-0"
                   title="Jump to previous keyframe"
                 >
-                  <ChevronLeft className="w-3.5 h-3.5" />
+                  <ChevronLeft className="w-3 h-3" />
                 </button>
                 <button
                   type="button"
                   onClick={handleUpsertKeyframe}
-                  className="glow-btn flex-1 py-1.5 px-2.5 text-[11px] font-medium rounded-md bg-amber-500/15 border border-amber-400/40 text-amber-200 hover:text-white flex items-center justify-center gap-1.5"
+                  className="glow-btn flex-1 h-6 px-2 text-[10.5px] font-medium rounded bg-amber-500/15 border border-amber-400/40 text-amber-200 hover:text-white flex items-center justify-center gap-1 whitespace-nowrap"
                 >
-                  <Diamond className="w-3 h-3" />
+                  <Diamond className="w-2.5 h-2.5" />
                   <span>{matchingKf ? 'Update Keyframe' : 'Add Keyframe'}</span>
                 </button>
                 <button
                   type="button"
                   disabled={!nextKf}
                   onClick={() => nextKf && onSeek(selectedClip.startTime + nextKf.time)}
-                  className="glow-btn p-1.5 rounded-md bg-[#07090F] border border-white/[0.08] text-slate-300 hover:text-white disabled:opacity-35"
+                  className="glow-btn h-6 w-6 rounded bg-[#07090F] border border-white/[0.08] text-slate-300 hover:text-white disabled:opacity-35 flex items-center justify-center shrink-0"
                   title="Jump to next keyframe"
                 >
-                  <ChevronRight className="w-3.5 h-3.5" />
+                  <ChevronRight className="w-3 h-3" />
                 </button>
               </div>
 
@@ -3766,7 +3838,7 @@ export function Inspector({
                       : selectedClip.transitionOutDuration ?? 0.5;
                   onApplyTransitionToAll(chosen, dur);
                 }}
-                className="glow-btn w-full py-1.5 px-2.5 text-[11px] font-medium rounded-lg bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/35 text-sky-100 flex items-center justify-center gap-1.5"
+                className="glow-btn w-full h-6.5 px-2 text-[10.5px] font-medium rounded-md bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/35 text-sky-100 flex items-center justify-center gap-1.5 whitespace-nowrap"
                 title="Apply this transition between all clips on timeline"
               >
                 <ArrowLeftRight className="w-3 h-3 text-sky-300" />
@@ -4152,7 +4224,7 @@ export function Inspector({
               onChange={setColorSearch}
               placeholder="Search filters (4K, 8K, HDR, Dolby, cinema)..."
             />
-            <div className="grid grid-cols-2 @[250px]:grid-cols-3 gap-1.5">
+            <div className="grid grid-cols-2 @[250px]:grid-cols-3 gap-1">
               {filteredFilterPresetKeys.map((presetKey) => {
                 const active = selectedClip.filterPreset === presetKey;
                 return (
@@ -4160,7 +4232,7 @@ export function Inspector({
                     key={presetKey}
                     type="button"
                     onClick={() => applyFilterPreset(presetKey)}
-                    className={`glow-btn px-2 py-1.5 text-[11px] font-medium rounded-md border truncate ${
+                    className={`glow-btn h-6 px-1.5 text-[10px] font-medium rounded border truncate ${
                       active
                         ? 'bg-blue-600/20 border-sky-400 text-sky-200'
                         : 'bg-[#07090F] border-white/[0.08] text-slate-400 hover:text-white'

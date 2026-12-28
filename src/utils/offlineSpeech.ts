@@ -1,4 +1,4 @@
-import { CaptionCue, closeCaptionGaps, splitScriptIntoCaptionCues } from './captions';
+import { CaptionCue, closeShortCaptionGaps, splitScriptIntoCaptionCues } from './captions';
 import {
   detectTextLanguage,
   SUPPORTED_CAPTION_LANGUAGES,
@@ -174,7 +174,7 @@ function normalizeWhisperChunksToCues(
     cursor = end;
   }
 
-  return closeCaptionGaps(nonOverlapping);
+  return closeShortCaptionGaps(nonOverlapping, 0.45, 0.3);
 }
 
 export interface OfflineTranscriptionResult {
@@ -504,7 +504,7 @@ export async function transcribeAudioOfflineWhisper(
     throw lastWorkerErr;
   }
 
-  const gaplessCues = closeCaptionGaps(stitchedCues);
+  const gaplessCues = closeShortCaptionGaps(stitchedCues, 0.45, 0.3);
   const joined = gaplessCues.map((c) => c.text).join(' ') || rawTexts.join(' ').trim();
   const langInfo = detectTextLanguage(joined);
   const codeMatch = detectedCode

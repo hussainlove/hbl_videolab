@@ -13,6 +13,64 @@ export interface CaptionCue {
   text: string;
 }
 
+export interface AudioEnergyCurve {
+  startOffset: number;
+  dt: number;
+  rms: number[];
+  threshold: number;
+}
+
+function parseHexToRgbValues(hex?: string): { r: number; g: number; b: number } | null {
+  if (!hex || typeof hex !== 'string') return null;
+  const cleaned = hex.trim().replace(/^#/, '');
+  if (/^[0-9a-f]{3}$/i.test(cleaned)) {
+    return {
+      r: parseInt(cleaned[0] + cleaned[0], 16),
+      g: parseInt(cleaned[1] + cleaned[1], 16),
+      b: parseInt(cleaned[2] + cleaned[2], 16),
+    };
+  }
+  if (/^[0-9a-f]{6}$/i.test(cleaned)) {
+    return {
+      r: parseInt(cleaned.slice(0, 2), 16),
+      g: parseInt(cleaned.slice(2, 4), 16),
+      b: parseInt(cleaned.slice(4, 6), 16),
+    };
+  }
+  return null;
+}
+
+function relativeLuminance(rgb: { r: number; g: number; b: number }): number {
+  const chan = (v: number) => {
+    const s = v / 255;
+    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+  };
+  return 0.2126 * chan(rgb.r) + 0.7152 * chan(rgb.g) + 0.0722 * chan(rgb.b);
+}
+
+/**
+ * Ensures text drawn inside a solid active-word highlight box always stays legible.
+ * Preserves the user's chosen text color whenever it has sufficient contrast (>= 2.6:1),
+ * and falls back to crisp dark or white ink if the two colors collide (e.g. blue on blue).
+ */
+export function resolveActiveBoxTextColor(boxHex: string, desiredTextHex?: string): string {
+  const boxRgb = parseHexToRgbValues(boxHex);
+  const candidate = desiredTextHex && desiredTextHex.trim() ? desiredTextHex.trim() : '#FFFFFF';
+  const textRgb = parseHexToRgbValues(candidate);
+  if (!boxRgb) return candidate;
+
+  const boxLum = relativeLuminance(boxRgb);
+  if (textRgb) {
+    const textLum = relativeLuminance(textRgb);
+    const ratio = (Math.max(boxLum, textLum) + 0.05) / (Math.min(boxLum, textLum) + 0.05);
+    if (ratio >= 2.6) {
+      return candidate;
+    }
+  }
+
+  return boxLum > 0.42 ? '#0B0F19' : '#FFFFFF';
+}
+
 /**
  * Ensures sorted, non-overlapping caption cues with zero gaps between consecutive cues
  * by extending each cue's endTime cleanly to meet the next cue's startTime.
@@ -44,6 +102,55 @@ export function closeCaptionGaps(cues: CaptionCue[], minCueDuration = 0.3): Capt
     const endTime = Number(Math.max(startTime + minCueDuration, cue.endTime).toFixed(2));
     if (prev) {
       prev.endTime = startTime;
+    }
+    result.push({
+      startTime,
+      endTime,
+      text: cue.text,
+    });
+  }
+
+  return result;
+}
+
+/**
+ * Ensures sorted, non-overlapping caption cues while only closing brief breathing micro-gaps
+ * (<= maxGapSec). Longer silent pauses remain open so captions stay synced to real voice onset.
+ */
+export function closeShortCaptionGaps(
+  cues: CaptionCue[],
+  maxGapSec = 0.45,
+  minCueDuration = 0.25
+): CaptionCue[] {
+  const cleaned = cues
+    .filter((c) => Boolean(c && typeof c.text === 'string' && c.text.trim().length > 0))
+    .map((c) => {
+      const start = Math.max(0, Number(c.startTime) || 0);
+      const end = Math.max(start + minCueDuration, Number(c.endTime) || start + minCueDuration);
+      return {
+        startTime: Number(start.toFixed(2)),
+        endTime: Number(end.toFixed(2)),
+        text: c.text.trim(),
+      };
+    })
+    .sort((a, b) => a.startTime - b.startTime);
+
+  if (cleaned.length <= 1) return cleaned;
+
+  const result: CaptionCue[] = [];
+  for (let i = 0; i < cleaned.length; i++) {
+    const cue = cleaned[i];
+    const prev = result[result.length - 1];
+    let startTime = cue.startTime;
+    if (prev && startTime < prev.startTime + minCueDuration) {
+      startTime = Number((prev.startTime + minCueDuration).toFixed(2));
+    }
+    const endTime = Number(Math.max(startTime + minCueDuration, cue.endTime).toFixed(2));
+    if (prev) {
+      const gap = startTime - prev.endTime;
+      if (gap < 0 || gap <= maxGapSec) {
+        prev.endTime = startTime;
+      }
     }
     result.push({
       startTime,
@@ -505,29 +612,42 @@ export function applyCaptionPresetToTextConfig(
 
 export function splitScriptIntoNaturalPhrases(text: string, maxWordsPerCue = 8): string[] {
   if (!text || !text.trim()) return [];
+  const safeMax = clamp(Math.round(maxWordsPerCue || 8), 1, 24);
   const rawSentences = text
     .replace(/\r\n/g, '\n')
-    .split(/([.?!;\n]+)/g);
+    .split(/([.?!;۔؟।！。\n]+)/g);
 
   const sentences: string[] = [];
   for (let i = 0; i < rawSentences.length; i += 2) {
     const sent = rawSentences[i]?.trim();
-    const punct = rawSentences[i + 1] || '';
+    const punct = (rawSentences[i + 1] || '').replace(/\n+/g, '').trim();
     if (sent) {
-      sentences.push(sent + punct);
+      sentences.push(punct ? sent + punct : sent);
     }
   }
 
   const phrases: string[] = [];
   for (const sentence of sentences) {
     const words = sentence.split(/\s+/).filter(Boolean);
-    if (words.length <= maxWordsPerCue) {
+    if (
+      words.length === 1 &&
+      SPACELESS_SCRIPT_RE.test(sentence) &&
+      Array.from(sentence).length > safeMax * 2
+    ) {
+      const chars = Array.from(sentence);
+      const chunkSize = Math.max(6, safeMax * 2);
+      for (let i = 0; i < chars.length; i += chunkSize) {
+        phrases.push(chars.slice(i, i + chunkSize).join(''));
+      }
+      continue;
+    }
+    if (words.length <= safeMax) {
       phrases.push(words.join(' '));
     } else {
       let currentChunk: string[] = [];
       for (const word of words) {
         currentChunk.push(word);
-        if (currentChunk.length >= maxWordsPerCue || /,$/.test(word)) {
+        if (currentChunk.length >= safeMax || /[,،；、]$/.test(word)) {
           phrases.push(currentChunk.join(' '));
           currentChunk = [];
         }
@@ -538,32 +658,249 @@ export function splitScriptIntoNaturalPhrases(text: string, maxWordsPerCue = 8):
     }
   }
 
-  return phrases.filter(p => p.trim().length > 0);
+  return phrases.filter((p) => p.trim().length > 0);
 }
 
+/**
+ * Aligns script lines strictly to detected voice segments and (when available)
+ * the 20ms RMS audio energy envelope, snapping phrase boundaries to real pauses
+ * and local RMS energy valleys while preserving silent gaps (> 0.45s).
+ */
 export function alignScriptLinesToAudioEnvelope(
   lines: string[],
   segments: Array<{ startTime: number; endTime: number }>,
-  energyCurve?: any
+  energyCurve?: AudioEnergyCurve | null
 ): CaptionCue[] {
-  if (!lines || lines.length === 0) return [];
-  const validSegments = (segments && segments.length > 0)
-    ? segments
-    : [{ startTime: 0, endTime: Math.max(5, lines.length * 2) }];
+  const cleanedLines = (lines || []).map((l) => l.trim()).filter(Boolean);
+  if (cleanedLines.length === 0) return [];
 
-  const cues: CaptionCue[] = [];
-  let currentTime = validSegments[0]?.startTime || 0;
+  const validSegments = (segments || [])
+    .filter(
+      (s) =>
+        s &&
+        Number.isFinite(s.startTime) &&
+        Number.isFinite(s.endTime) &&
+        s.endTime > s.startTime
+    )
+    .map((s) => ({
+      startTime: Math.max(0, Number(s.startTime)),
+      endTime: Math.max(Number(s.startTime) + 0.15, Number(s.endTime)),
+    }))
+    .sort((a, b) => a.startTime - b.startTime);
 
-  for (let i = 0; i < lines.length; i++) {
-    const text = lines[i];
-    const wordCount = text.split(/\s+/).length;
-    const duration = Math.max(0.8, wordCount * 0.35);
-    const startTime = Number(currentTime.toFixed(2));
-    const endTime = Number((startTime + duration).toFixed(2));
-    cues.push({ startTime, endTime, text });
-    currentTime = endTime + 0.1;
+  if (validSegments.length === 0) {
+    return splitScriptIntoCaptionCues(cleanedLines.join('\n'), 0, 2.0, 8);
   }
 
-  return closeCaptionGaps(cues);
+  // Exact 1-to-1 match when line count matches detected spoken segments
+  if (cleanedLines.length === validSegments.length) {
+    return closeShortCaptionGaps(
+      cleanedLines.map((text, i) => ({
+        startTime: Number(validSegments[i].startTime.toFixed(2)),
+        endTime: Number(validSegments[i].endTime.toFixed(2)),
+        text,
+      })),
+      0.45,
+      0.25
+    );
+  }
+
+  // Single line covers active span
+  if (cleanedLines.length === 1) {
+    return [
+      {
+        startTime: Number(validSegments[0].startTime.toFixed(2)),
+        endTime: Number(validSegments[validSegments.length - 1].endTime.toFixed(2)),
+        text: cleanedLines[0],
+      },
+    ];
+  }
+
+  const hasCurve = Boolean(
+    energyCurve &&
+      Array.isArray(energyCurve.rms) &&
+      energyCurve.rms.length >= 4 &&
+      Number.isFinite(energyCurve.dt) &&
+      energyCurve.dt > 0
+  );
+
+  // Build weighted speech samples strictly inside validSegments (skipping silence gaps)
+  const sampleTimes: number[] = [];
+  const cumWeights: number[] = [];
+  const sampleSegIdx: number[] = [];
+  let totalSpeechWeight = 0;
+
+  if (hasCurve && energyCurve) {
+    const dt = energyCurve.dt;
+    const baseOffset = Number.isFinite(energyCurve.startOffset) ? energyCurve.startOffset : 0;
+    const thresh = Math.max(0.002, energyCurve.threshold || 0.005);
+
+    validSegments.forEach((seg, sIdx) => {
+      const startIdx = clamp(
+        Math.floor((seg.startTime - baseOffset) / dt),
+        0,
+        energyCurve.rms.length - 1
+      );
+      const endIdx = clamp(
+        Math.ceil((seg.endTime - baseOffset) / dt),
+        startIdx,
+        energyCurve.rms.length - 1
+      );
+      for (let i = startIdx; i <= endIdx; i++) {
+        const t = clamp(baseOffset + i * dt, seg.startTime, seg.endTime);
+        const rmsVal = Math.max(0, Number(energyCurve.rms[i]) || 0);
+        // Blend baseline time progression with active speech energy so pauses advance slowly
+        // while spoken syllables drive proportional progress
+        const activeBoost = rmsVal >= thresh * 0.65 ? Math.min(2.5, rmsVal / thresh) : 0.08;
+        const w = (0.35 + 0.65 * activeBoost) * dt;
+        totalSpeechWeight += w;
+        sampleTimes.push(t);
+        cumWeights.push(totalSpeechWeight);
+        sampleSegIdx.push(sIdx);
+      }
+    });
+  }
+
+  // When no RMS curve is provided, build uniform samples inside validSegments so pause snapping still works
+  if (sampleTimes.length < 2 || totalSpeechWeight <= 0.01) {
+    sampleTimes.length = 0;
+    cumWeights.length = 0;
+    sampleSegIdx.length = 0;
+    totalSpeechWeight = 0;
+    const step = 0.05;
+    validSegments.forEach((seg, sIdx) => {
+      const segDur = Math.max(step, seg.endTime - seg.startTime);
+      const count = Math.max(2, Math.ceil(segDur / step));
+      const dtLocal = segDur / count;
+      for (let i = 0; i <= count; i++) {
+        const t = clamp(seg.startTime + i * dtLocal, seg.startTime, seg.endTime);
+        totalSpeechWeight += dtLocal;
+        sampleTimes.push(t);
+        cumWeights.push(totalSpeechWeight);
+        sampleSegIdx.push(sIdx);
+      }
+    });
+  }
+
+  const findSampleAtWeight = (targetW: number): number => {
+    const clampedW = clamp(targetW, 0, totalSpeechWeight);
+    let lo = 0;
+    let hi = cumWeights.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (cumWeights[mid] < clampedW) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  };
+
+  const snapSplitToEnergyValley = (sampleIdx: number, minTime: number, maxTime: number): number => {
+    if (!hasCurve || !energyCurve) return sampleTimes[sampleIdx];
+    const targetTime = sampleTimes[sampleIdx];
+    const segIdx = sampleSegIdx[sampleIdx];
+    const seg = validSegments[segIdx];
+    const windowSec = 0.28;
+    const winStart = Math.max(minTime, seg.startTime + 0.12, targetTime - windowSec);
+    const winEnd = Math.min(maxTime, seg.endTime - 0.12, targetTime + windowSec);
+    if (winEnd <= winStart) return clamp(targetTime, minTime, maxTime);
+
+    const dt = energyCurve.dt;
+    const baseOffset = Number.isFinite(energyCurve.startOffset) ? energyCurve.startOffset : 0;
+    const iMin = clamp(Math.floor((winStart - baseOffset) / dt), 0, energyCurve.rms.length - 1);
+    const iMax = clamp(Math.ceil((winEnd - baseOffset) / dt), iMin, energyCurve.rms.length - 1);
+    const peakLocal = Math.max(
+      0.005,
+      ...energyCurve.rms.slice(iMin, iMax + 1).map((v) => Math.max(0, v))
+    );
+
+    let bestTime = clamp(targetTime, winStart, winEnd);
+    let bestScore = Number.POSITIVE_INFINITY;
+    for (let i = iMin; i <= iMax; i++) {
+      const t = baseOffset + i * dt;
+      const distPenalty = (Math.abs(t - targetTime) / windowSec) * 0.28 * peakLocal;
+      const score = Math.max(0, energyCurve.rms[i]) + distPenalty;
+      if (score < bestScore) {
+        bestScore = score;
+        bestTime = t;
+      }
+    }
+    return clamp(bestTime, minTime, maxTime);
+  };
+
+  const weights = cleanedLines.map(computeCueReadingWeight);
+  const totalTextWeight = weights.reduce((a, b) => a + b, 0);
+
+  // Compute exact segment boundary positions along cumulative weight axis so we snap to real pauses
+  const segBoundaries: Array<{ segEndTime: number; nextSegStartTime: number; gap: number; weightAtEnd: number }> = [];
+  for (let i = 0; i < sampleSegIdx.length - 1; i++) {
+    if (sampleSegIdx[i] !== sampleSegIdx[i + 1]) {
+      const prevSeg = validSegments[sampleSegIdx[i]];
+      const nextSeg = validSegments[sampleSegIdx[i + 1]];
+      segBoundaries.push({
+        segEndTime: prevSeg.endTime,
+        nextSegStartTime: nextSeg.startTime,
+        gap: nextSeg.startTime - prevSeg.endTime,
+        weightAtEnd: cumWeights[i],
+      });
+    }
+  }
+
+  // First determine split boundaries (N - 1 internal boundaries between N lines)
+  const usedPauseBoundarySet = new Set<number>();
+  const splitStartTimes: number[] = [validSegments[0].startTime];
+  const splitEndTimes: number[] = [];
+
+  let accTextW = 0;
+  for (let i = 0; i < cleanedLines.length - 1; i++) {
+    accTextW += weights[i];
+    const targetSpeechW = (accTextW / totalTextWeight) * totalSpeechWeight;
+    const minPrevEnd = Math.max(splitStartTimes[i] + 0.28, validSegments[0].startTime + 0.28);
+    const remainingMin = (cleanedLines.length - 1 - i) * 0.28;
+    const maxAllowedEnd = Math.max(
+      minPrevEnd,
+      validSegments[validSegments.length - 1].endTime - remainingMin
+    );
+
+    // Prefer snapping to a nearby real silence pause (> 0.35s) within the proportional weight window
+    let snappedBoundaryIdx = -1;
+    let bestPauseDist = Number.POSITIVE_INFINITY;
+    const maxPauseSnapWeight = Math.max(
+      totalSpeechWeight * 0.08,
+      ((weights[i] + weights[i + 1]) * 0.5 / totalTextWeight) * totalSpeechWeight * 0.48
+    );
+
+    for (let bIdx = 0; bIdx < segBoundaries.length; bIdx++) {
+      if (usedPauseBoundarySet.has(bIdx)) continue;
+      const b = segBoundaries[bIdx];
+      if (b.gap <= 0.35) continue;
+      if (b.segEndTime < minPrevEnd || b.nextSegStartTime > maxAllowedEnd + 0.05) continue;
+      const dist = Math.abs(b.weightAtEnd - targetSpeechW);
+      if (dist <= maxPauseSnapWeight && dist < bestPauseDist) {
+        bestPauseDist = dist;
+        snappedBoundaryIdx = bIdx;
+      }
+    }
+
+    if (snappedBoundaryIdx >= 0) {
+      const snappedBoundary = segBoundaries[snappedBoundaryIdx];
+      usedPauseBoundarySet.add(snappedBoundaryIdx);
+      splitEndTimes.push(snappedBoundary.segEndTime);
+      splitStartTimes.push(snappedBoundary.nextSegStartTime);
+    } else {
+      const sIdx = findSampleAtWeight(targetSpeechW);
+      const splitTime = snapSplitToEnergyValley(sIdx, minPrevEnd, maxAllowedEnd);
+      splitEndTimes.push(splitTime);
+      splitStartTimes.push(splitTime);
+    }
+  }
+  splitEndTimes.push(validSegments[validSegments.length - 1].endTime);
+
+  const cues: CaptionCue[] = cleanedLines.map((text, idx) => {
+    const startTime = Number(splitStartTimes[idx].toFixed(2));
+    const endTime = Number(Math.max(startTime + 0.25, splitEndTimes[idx]).toFixed(2));
+    return { startTime, endTime, text };
+  });
+
+  return closeShortCaptionGaps(cues, 0.45, 0.25);
 }
 
