@@ -7,14 +7,14 @@ directories:
 files:
   - electron/main.cjs
   - electron/preload.cjs
-  - electron/server.mjs
+  - electron/server.cjs
   - dist/**/*
   - electron-resources/icon.ico
   - electron-resources/icon.png
   - package.json
 asar: true
 asarUnpack:
-  - electron/server.mjs
+  - electron/server.cjs
   - dist/**/*
   - "**/ffmpeg-static/**"
   - "**/ffprobe-static/**"

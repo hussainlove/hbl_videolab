@@ -11,9 +11,9 @@
     "build": "vite build",
     "preview": "vite preview",
     "start": "node server.ts",
-    "clean": "rm -rf dist dev-dist server.js electron/server.mjs release",
+    "clean": "rm -rf dist dev-dist server.js electron/server.cjs electron/server.mjs release",
     "lint": "tsc --noEmit",
-    "build:server": "esbuild server.ts --bundle --platform=node --format=esm --outfile=electron/server.mjs --external:express --external:multer --external:@google/genai --external:dotenv --external:vite",
+    "build:server": "esbuild server.ts --bundle --platform=node --format=cjs --outfile=electron/server.cjs --external:vite",
     "dist:win": "npm run build && npm run build:server && npx electron-builder --win nsis && npx electron-builder --win portable"
   },
   "dependencies": {

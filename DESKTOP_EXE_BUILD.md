@@ -13,7 +13,7 @@ The script automatically:
 - Verifies Node.js, npm, and all required Electron/icon files (`electron-resources/`).
 - Installs project dependencies, `electron`, `electron-builder`, `ffmpeg-static`, and `ffprobe-static`.
 - Verifies the FFmpeg and FFprobe binaries are ready.
-- Runs TypeScript check, Vite frontend build (`dist/`), and server bundle (`electron/server.mjs`).
+- Runs TypeScript check, Vite frontend build (`dist/`), and server bundle (`electron/server.cjs`).
 - Packages both Windows `.exe` files into `release/`:
   - `HBL VidEdit-Setup-1.0.0.exe` (Setup Installer)
   - `HBL VidEdit-Portable-1.0.0-x64.exe` (Portable App)

@@ -104,6 +104,9 @@ function resolveServerEntryPath() {
   const appPath = app.getAppPath();
   const unpackedBase = appPath.replace(/app\.asar([\\/]?)$/i, 'app.asar.unpacked$1');
   const candidates = [
+    path.join(unpackedBase, 'electron', 'server.cjs'),
+    path.join(appPath, 'electron', 'server.cjs'),
+    path.join(__dirname, 'server.cjs'),
     path.join(unpackedBase, 'electron', 'server.mjs'),
     path.join(appPath, 'electron', 'server.mjs'),
     path.join(__dirname, 'server.mjs'),
@@ -125,7 +128,7 @@ async function startLocalServer() {
   const userDataDir = app.getPath('userData');
   fs.mkdirSync(userDataDir, { recursive: true });
 
-  // Configure env BEFORE loading server.mjs in-process (eliminates child_process ENOENT inside app.asar!)
+  // Configure env BEFORE loading server bundle in-process (eliminates child_process ENOENT inside app.asar!)
   process.env.NODE_ENV = 'production';
   process.env.PORT = String(port);
   process.env.HOST = '127.0.0.1';
@@ -155,7 +158,11 @@ async function startLocalServer() {
 
   if (!serverStarted) {
     serverStarted = true;
-    await import(pathToFileURL(serverEntry).href);
+    if (serverEntry.endsWith('.cjs')) {
+      require(serverEntry);
+    } else {
+      await import(pathToFileURL(serverEntry).href);
+    }
   }
 
   const serverUrl = `http://127.0.0.1:${port}`;

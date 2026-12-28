@@ -180,8 +180,8 @@ if errorlevel 1 (
   set "FAIL_STEP=Server bundle build failed."
   goto :FAIL
 )
-if not exist "electron\server.mjs" (
-  set "FAIL_STEP=electron\server.mjs was not created."
+if not exist "electron\server.cjs" (
+  set "FAIL_STEP=electron\server.cjs was not created."
   goto :FAIL
 )
 echo [OK] Frontend and server built cleanly.

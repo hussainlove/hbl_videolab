@@ -16,7 +16,12 @@ import { GoogleGenAI } from '@google/genai';
 
 const execFileAsync = promisify(execFile);
 
-const __filename = fileURLToPath(import.meta.url);
+const __filename =
+  typeof import.meta?.url === 'string' && import.meta.url
+    ? fileURLToPath(import.meta.url)
+    : process.env.HBL_DIST_DIR
+      ? path.join(path.resolve(process.env.HBL_DIST_DIR), '..', 'electron', 'server.cjs')
+      : path.resolve(process.cwd(), 'server.cjs');
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
