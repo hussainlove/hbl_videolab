@@ -381,6 +381,44 @@ function getScratchCanvas(key: string, width: number, height: number): HTMLCanva
   return c;
 }
 
+function drawFastBlurredImage(
+  targetCtx: CanvasRenderingContext2D,
+  source: CanvasImageSource,
+  dx: number,
+  dy: number,
+  dw: number,
+  dh: number,
+  blurPx: number,
+  extraFilter = '',
+  downsampleFactor = 4
+): boolean {
+  if (typeof document === 'undefined' || dw < 8 || dh < 8 || blurPx <= 0.4) return false;
+  const factor = clamp(downsampleFactor, 2, 8);
+  const smallW = Math.max(24, Math.round(dw / factor));
+  const smallH = Math.max(24, Math.round(dh / factor));
+  const buf = getScratchCanvas('fastBlurBuf', smallW, smallH);
+  const bCtx = buf.getContext('2d');
+  if (!bCtx) return false;
+  bCtx.save();
+  bCtx.imageSmoothingEnabled = true;
+  bCtx.imageSmoothingQuality = 'low';
+  bCtx.clearRect(0, 0, smallW, smallH);
+  const scaledBlur = Math.max(0.6, blurPx / factor);
+  bCtx.filter = extraFilter
+    ? `blur(${scaledBlur.toFixed(1)}px) ${extraFilter}`
+    : `blur(${scaledBlur.toFixed(1)}px)`;
+  bCtx.drawImage(source, 0, 0, smallW, smallH);
+  bCtx.filter = 'none';
+  bCtx.restore();
+
+  targetCtx.save();
+  targetCtx.imageSmoothingEnabled = true;
+  targetCtx.imageSmoothingQuality = 'medium';
+  targetCtx.drawImage(buf, dx, dy, dw, dh);
+  targetCtx.restore();
+  return true;
+}
+
 function getOrComputeStaticChromaKeyCanvas(
   cacheKey: string,
   source: CanvasImageSource,
@@ -3429,7 +3467,12 @@ export function measureVisualSelectionBox(
     }
   }
 
-  const baseScale = asset.type === 'motion' ? 1 : Math.max(width / Math.max(1, srcW), height / Math.max(1, srcH));
+  const baseScale =
+    asset.type === 'motion'
+      ? 1
+      : clip.mediaFitMode === 'contain'
+        ? Math.min(width / Math.max(1, srcW), height / Math.max(1, srcH))
+        : Math.max(width / Math.max(1, srcW), height / Math.max(1, srcH));
   const userScale = clamp(evalT.scale, 10, 1000) / 100;
   const sxMult = clamp((clip.scaleX ?? 100) / 100, 0.05, 5);
   const syMult = clamp((clip.scaleY ?? 100) / 100, 0.05, 5);
@@ -3669,8 +3712,9 @@ function drawAudioWaveSticker(
     waveStyle === 'circular-ring' || waveStyle === 'bass-ripples' || waveStyle === 'ai-orb';
 
   const isBorderlessPlayer = waveStyle === 'mp3-player-borderless';
+  const isPureWave = waveStyle === 'pure-wave';
 
-  if (showBadgeBg && !isBorderlessPlayer) {
+  if (showBadgeBg && !isBorderlessPlayer && !isPureWave) {
     const radius = isCircular ? halfH : Math.max(10, sizePx * 0.16);
     ctx.fillStyle = 'rgba(8, 12, 22, 0.86)';
     ctx.beginPath();
@@ -3689,10 +3733,10 @@ function drawAudioWaveSticker(
   grad.addColorStop(0, primaryColor);
   grad.addColorStop(1, accentColor);
 
-  const hasLabel = label.trim().length > 0;
+  const hasLabel = !isPureWave && label.trim().length > 0;
   const waveTopOffset = hasLabel && !isCircular ? -boxH * 0.08 : 0;
-  const innerW = boxW * 0.82;
-  const innerH = boxH * (hasLabel && !isCircular ? 0.56 : 0.72);
+  const innerW = boxW * (isPureWave ? 0.92 : 0.82);
+  const innerH = boxH * (isPureWave ? 0.86 : hasLabel && !isCircular ? 0.56 : 0.72);
 
   if (waveStyle === 'classic-bars') {
     const count = 18;
@@ -4468,6 +4512,21 @@ function drawAudioWaveSticker(
       ctx.stroke();
     }
     ctx.globalAlpha = 1;
+  } else if (waveStyle === 'pure-wave') {
+    const count = 25;
+    const step = innerW / count;
+    const barW = Math.max(2, step * 0.56);
+    ctx.fillStyle = grad;
+    for (let i = 0; i < count; i++) {
+      const centerDist = Math.abs(i - (count - 1) / 2) / ((count - 1) / 2);
+      const envelope = 0.35 + 0.65 * Math.cos(centerDist * Math.PI * 0.48);
+      const amp = synthWaveLevel(i, count, time) * envelope;
+      const bh = Math.max(barW * 1.1, amp * innerH * 0.96);
+      const bx = -innerW / 2 + i * step + (step - barW) / 2;
+      ctx.beginPath();
+      ctx.roundRect(bx, -bh / 2, barW, bh, barW / 2);
+      ctx.fill();
+    }
   }
 
   if (hasLabel) {
@@ -5076,7 +5135,11 @@ function drawStickerClip(
   height: number,
   time: number,
   clip: TimelineClip,
-  options?: { selectedTextClipId?: string | null; hideSelectionOutline?: boolean }
+  options?: {
+    selectedTextClipId?: string | null;
+    hideSelectionOutline?: boolean;
+    livePlayback?: boolean;
+  }
 ) {
   const sc = clip.stickerConfig;
   if (!sc) return;
@@ -5136,7 +5199,9 @@ function drawStickerClip(
 
   const glowStrength = clamp((clip.glowIntensity ?? 0) / 100, 0, 1);
   const glowColor = clip.glowColor || sc.accentColor || sc.primaryColor;
-  const fxBlurPx = extraBlurPx > 0.3 ? (extraBlurPx * width) / 1280 : 0;
+  const isLiveSticker = Boolean(options?.livePlayback);
+  const rawFxBlurPx = extraBlurPx > 0.3 ? (extraBlurPx * width) / 1280 : 0;
+  const fxBlurPx = isLiveSticker ? Math.min(rawFxBlurPx, 4) : rawFxBlurPx;
   if (fxBlurPx > 0.3) {
     ctx.filter = `blur(${fxBlurPx.toFixed(1)}px)`;
   }
@@ -5146,10 +5211,12 @@ function drawStickerClip(
 
   if (glowStrength > 0.01) {
     ctx.shadowColor = glowColor;
-    ctx.shadowBlur = Math.max(10, sizePx * 0.42 * glowStrength);
+    const gBlur = Math.max(10, sizePx * 0.42 * glowStrength);
+    ctx.shadowBlur = isLiveSticker ? Math.min(8, gBlur) : gBlur;
   } else {
     ctx.shadowColor = 'rgba(0, 0, 0, 0.42)';
-    ctx.shadowBlur = Math.max(6, sizePx * 0.14);
+    const sBlur = Math.max(6, sizePx * 0.14);
+    ctx.shadowBlur = isLiveSticker ? Math.min(6, sBlur) : sBlur;
     ctx.shadowOffsetY = Math.max(2, sizePx * 0.04);
   }
 
@@ -6016,6 +6083,7 @@ export function renderFrameToContext(
     hideSelectionOutline?: boolean;
     skipVideoSnapshotCache?: boolean;
     fastExport?: boolean;
+    livePlayback?: boolean;
     transparentOverlaysOnly?: boolean;
     skipBackgroundFill?: boolean;
     hiddenTracks?: Record<string, boolean>;
@@ -6032,8 +6100,12 @@ export function renderFrameToContext(
     ctx.fillRect(0, 0, width, height);
   }
 
+  const isLivePlayback = Boolean(options?.livePlayback);
   const assetById = getAssetByIdMap(assets);
-  const smoothQuality: ImageSmoothingQuality = options?.fastExport ? 'medium' : 'high';
+  const smoothQuality: ImageSmoothingQuality =
+    options?.fastExport || isLivePlayback ? 'medium' : 'high';
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = smoothQuality;
 
   const processVisualClipEffects = (
     source: CanvasImageSource,
@@ -6278,7 +6350,46 @@ export function renderFrameToContext(
 
     if (!drawSource || srcW <= 0 || srcH <= 0) return;
 
-    const baseScale = Math.max(width / srcW, height / srcH);
+    if (clip.bgFillMode === 'color') {
+      targetCtx.save();
+      targetCtx.filter = 'none';
+      targetCtx.fillStyle = clip.bgColor ?? '#0B1120';
+      targetCtx.fillRect(0, 0, width, height);
+      targetCtx.restore();
+    } else if (clip.bgFillMode === 'blur') {
+      const coverScale = Math.max(width / srcW, height / srcH) * 1.08;
+      const bgW = srcW * coverScale;
+      const bgH = srcH * coverScale;
+      const strength = clamp(clip.bgBlurStrength ?? 45, 0, 100) / 100;
+      const blurPx = Math.max(4, Math.round((width / 1280) * (10 + strength * 42)));
+      const usedFastBlur = drawFastBlurredImage(
+        targetCtx,
+        drawSource,
+        (width - bgW) / 2,
+        (height - bgH) / 2,
+        bgW,
+        bgH,
+        blurPx,
+        'brightness(0.72) saturate(1.12)',
+        6
+      );
+      if (!usedFastBlur) {
+        targetCtx.save();
+        targetCtx.filter = `blur(${blurPx}px) brightness(0.72) saturate(1.12)`;
+        targetCtx.drawImage(drawSource, (width - bgW) / 2, (height - bgH) / 2, bgW, bgH);
+        targetCtx.filter = 'none';
+        targetCtx.restore();
+      }
+      targetCtx.save();
+      targetCtx.fillStyle = 'rgba(4, 6, 12, 0.14)';
+      targetCtx.fillRect(0, 0, width, height);
+      targetCtx.restore();
+    }
+
+    const baseScale =
+      clip.mediaFitMode === 'contain'
+        ? Math.min(width / srcW, height / srcH)
+        : Math.max(width / srcW, height / srcH);
     const userScale = evalT.scale / 100;
 
     let kbScale = 1;
@@ -6756,9 +6867,45 @@ export function renderFrameToContext(
         }
       }
     } else {
-      drawCtx.filter = filterStr;
-      drawRawVisualMedia(drawCtx, clip, asset, progress, sampleTime, evalT);
-      drawCtx.filter = 'none';
+      const animExtraBlur = (trans?.extraBlurPx ?? 0) + animFx.extraBlurPx;
+      const scaledExtraBlur = (animExtraBlur * width) / 1280;
+      if (isLivePlayback && animExtraBlur > 1.2 && (clip.blur ?? 0) <= 0.1 && typeof document !== 'undefined') {
+        const animSrcBuf = getScratchCanvas('animBlurSrc', width, height);
+        const asCtx = animSrcBuf.getContext('2d');
+        if (asCtx) {
+          const baseFilterNoBlur = buildFilterString(clip, width, 0);
+          asCtx.save();
+          asCtx.clearRect(0, 0, width, height);
+          asCtx.filter = baseFilterNoBlur;
+          drawRawVisualMedia(asCtx, clip, asset, progress, sampleTime, evalT);
+          asCtx.filter = 'none';
+          asCtx.restore();
+          const usedFast = drawFastBlurredImage(
+            drawCtx,
+            animSrcBuf,
+            0,
+            0,
+            width,
+            height,
+            scaledExtraBlur,
+            '',
+            4
+          );
+          if (!usedFast) {
+            drawCtx.filter = filterStr;
+            drawRawVisualMedia(drawCtx, clip, asset, progress, sampleTime, evalT);
+            drawCtx.filter = 'none';
+          }
+        } else {
+          drawCtx.filter = filterStr;
+          drawRawVisualMedia(drawCtx, clip, asset, progress, sampleTime, evalT);
+          drawCtx.filter = 'none';
+        }
+      } else {
+        drawCtx.filter = filterStr;
+        drawRawVisualMedia(drawCtx, clip, asset, progress, sampleTime, evalT);
+        drawCtx.filter = 'none';
+      }
     }
 
     const filterCfg = FILTER_PRESET_VALUES[clip.filterPreset];
@@ -7057,7 +7204,8 @@ export function renderFrameToContext(
     const titleFx = clip.fxPreset ?? 'none';
     const titleFxStrength = clamp((clip.fxIntensity ?? 75) / 100, 0, 1);
 
-    const animBlurPx = titleAnim.extraBlurPx > 0.3 ? (titleAnim.extraBlurPx * width) / 1280 : 0;
+    const rawAnimBlurPx = titleAnim.extraBlurPx > 0.3 ? (titleAnim.extraBlurPx * width) / 1280 : 0;
+    const animBlurPx = isLivePlayback ? Math.min(rawAnimBlurPx, 4.5) : rawAnimBlurPx;
     if (titleFx === 'gaussian-blur' || titleFx === 'frosted-glass' || animBlurPx > 0.3) {
       const fxBlur =
         titleFx === 'gaussian-blur' || titleFx === 'frosted-glass'
@@ -7118,11 +7266,11 @@ export function renderFrameToContext(
       tCtx.shadowOffsetX = 0;
       tCtx.shadowOffsetY = 0;
       const glowBlur = Math.max(8, fontSizePx * 0.65 * effectiveGlow);
-      tCtx.shadowBlur = options?.fastExport ? Math.min(10, glowBlur) : glowBlur;
+      tCtx.shadowBlur = options?.fastExport || isLivePlayback ? Math.min(10, glowBlur) : glowBlur;
       lines.forEach((line, idx) => {
         tCtx.fillText(line, posX, startY + idx * lineHeight);
       });
-      if (!options?.fastExport) {
+      if (!options?.fastExport && !isLivePlayback) {
         tCtx.shadowBlur = Math.max(4, fontSizePx * 0.25 * effectiveGlow);
         lines.forEach((line, idx) => {
           tCtx.fillText(line, posX, startY + idx * lineHeight);
@@ -7404,59 +7552,86 @@ export function renderFrameToContext(
     } else if (clip.overlayLayerConfig) {
       // Adjustment / FX / Animation overlay layer applied to everything rendered below this track
       const localTime = clamp(time - clip.startTime, 0, clip.duration);
-      const srcCanvas = getScratchCanvas('overlayLayerSrc', width, height);
-      const srcCtx = srcCanvas.getContext('2d');
-      if (srcCtx) {
-        srcCtx.clearRect(0, 0, width, height);
-        srcCtx.drawImage(ctx.canvas, 0, 0, width, height);
+      const fx = clip.fxPreset ?? 'none';
+      const fxStrength = clamp((clip.fxIntensity ?? 75) / 100, 0, 1);
+      const animFx = computeClipAnimationEffect(clip, localTime, width, height);
+      const hasAnimTransform =
+        animFx.offsetX !== 0 ||
+        animFx.offsetY !== 0 ||
+        animFx.scaleX !== 1 ||
+        animFx.scaleY !== 1 ||
+        animFx.rotateRad !== 0 ||
+        animFx.skewXRad !== 0 ||
+        animFx.alphaMult !== 1 ||
+        animFx.clipCenterFracX !== undefined ||
+        animFx.extraBlurPx > 0.3;
 
-        const fx = clip.fxPreset ?? 'none';
-        const fxStrength = clamp((clip.fxIntensity ?? 75) / 100, 0, 1);
-        const animFx = computeClipAnimationEffect(clip, localTime, width, height);
-        const hasAnimTransform =
-          clip.overlayLayerConfig.kind === 'animation' ||
-          animFx.offsetX !== 0 ||
-          animFx.offsetY !== 0 ||
-          animFx.scaleX !== 1 ||
-          animFx.scaleY !== 1 ||
-          animFx.rotateRad !== 0 ||
-          animFx.alphaMult !== 1 ||
-          animFx.clipCenterFracX !== undefined;
+      const filterStr = buildFilterString(clip, width, animFx.extraBlurPx);
+      const needsCopy = hasAnimTransform || filterStr !== 'none';
 
-        const filterStr = buildFilterString(clip, width);
-        ctx.save();
-        ctx.setTransform(1, 0, 0, 1, 0, 0);
-        if (hasAnimTransform) {
+      if (needsCopy) {
+        const srcCanvas = getScratchCanvas('overlayLayerSrc', width, height);
+        const srcCtx = srcCanvas.getContext('2d');
+        if (srcCtx) {
+          srcCtx.clearRect(0, 0, width, height);
+          srcCtx.drawImage(ctx.canvas, 0, 0, width, height);
+
+          ctx.save();
+          ctx.setTransform(1, 0, 0, 1, 0, 0);
           ctx.clearRect(0, 0, width, height);
-          ctx.globalAlpha = clamp(animFx.alphaMult, 0, 1);
-          if (animFx.clipCenterFracX !== undefined) {
-            const revealW = width * clamp(animFx.clipCenterFracX, 0.01, 1);
-            ctx.beginPath();
-            ctx.rect((width - revealW) / 2, 0, revealW, height);
-            ctx.clip();
+          if (hasAnimTransform) {
+            ctx.globalAlpha = clamp(animFx.alphaMult, 0, 1);
+            if (animFx.clipCenterFracX !== undefined) {
+              const revealW = width * clamp(animFx.clipCenterFracX, 0.01, 1);
+              ctx.beginPath();
+              ctx.rect((width - revealW) / 2, 0, revealW, height);
+              ctx.clip();
+            }
+            ctx.translate(width / 2 + animFx.offsetX, height / 2 + animFx.offsetY);
+            if (animFx.rotateRad) {
+              ctx.rotate(animFx.rotateRad);
+            }
+            if (animFx.skewXRad) {
+              ctx.transform(1, 0, Math.tan(animFx.skewXRad), 1, 0, 0);
+            }
+            if (animFx.scaleX !== 1 || animFx.scaleY !== 1) {
+              ctx.scale(animFx.scaleX, animFx.scaleY);
+            }
+            const usedFastOverlayBlur =
+              isLivePlayback && animFx.extraBlurPx > 1.2 && (clip.blur ?? 0) <= 0.1
+                ? drawFastBlurredImage(
+                    ctx,
+                    srcCanvas,
+                    -width / 2,
+                    -height / 2,
+                    width,
+                    height,
+                    (animFx.extraBlurPx * width) / 1280,
+                    buildFilterString(clip, width, 0) !== 'none'
+                      ? buildFilterString(clip, width, 0)
+                      : '',
+                    4
+                  )
+                : false;
+            if (!usedFastOverlayBlur) {
+              ctx.filter = filterStr;
+              ctx.drawImage(srcCanvas, -width / 2, -height / 2, width, height);
+              ctx.filter = 'none';
+            }
+          } else {
+            ctx.filter = filterStr;
+            ctx.drawImage(srcCanvas, 0, 0, width, height);
+            ctx.filter = 'none';
           }
-          ctx.translate(width / 2 + animFx.offsetX, height / 2 + animFx.offsetY);
-          if (animFx.rotateRad) {
-            ctx.rotate(animFx.rotateRad);
-          }
-          ctx.scale(animFx.scaleX, animFx.scaleY);
-          ctx.filter = filterStr;
-          ctx.drawImage(srcCanvas, -width / 2, -height / 2, width, height);
-          ctx.filter = 'none';
-        } else if (filterStr !== 'none') {
-          ctx.clearRect(0, 0, width, height);
-          ctx.filter = filterStr;
-          ctx.drawImage(srcCanvas, 0, 0, width, height);
-          ctx.filter = 'none';
+          ctx.restore();
         }
-        ctx.restore();
+      }
 
-        if (fx !== 'none' && fxStrength > 0.01) {
-          drawVisualFxOverlayPass(ctx, width, height, fx, fxStrength, time, localTime, clip.duration);
-        }
-        if (fx === 'frame-electro' && fxStrength > 0.01 && (!clip.framePreset || clip.framePreset === 'none')) {
-          drawFrameOverlay(ctx, width, height, 'electro-frame', '#22D3EE', 52, time);
-        }
+      if (fx !== 'none' && fxStrength > 0.01) {
+        drawVisualFxOverlayPass(ctx, width, height, fx, fxStrength, time, localTime, clip.duration);
+      }
+      if (fx === 'frame-electro' && fxStrength > 0.01 && (!clip.framePreset || clip.framePreset === 'none')) {
+        drawFrameOverlay(ctx, width, height, 'electro-frame', '#22D3EE', 52, time);
       }
     } else {
       const localTime = clamp(time - clip.startTime, 0, clip.duration);

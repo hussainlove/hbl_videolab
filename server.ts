@@ -24,6 +24,37 @@ const __filename =
       : path.resolve(process.cwd(), 'server.cjs');
 const __dirname = path.dirname(__filename);
 
+function loadEnvFileIfPresent(filePath: string): void {
+  try {
+    if (!fs.existsSync(filePath)) return;
+    const content = fs.readFileSync(filePath, 'utf8');
+    for (const rawLine of content.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith('#')) continue;
+      const eqIdx = line.indexOf('=');
+      if (eqIdx <= 0) continue;
+      const key = line.slice(0, eqIdx).trim();
+      if (!key || process.env[key] !== undefined) continue;
+      let val = line.slice(eqIdx + 1).trim();
+      if (
+        (val.startsWith('"') && val.endsWith('"')) ||
+        (val.startsWith("'") && val.endsWith("'"))
+      ) {
+        val = val.slice(1, -1);
+      }
+      process.env[key] = val;
+    }
+  } catch {
+    // ignore unreadable .env files
+  }
+}
+
+loadEnvFileIfPresent(path.join(process.cwd(), '.env'));
+if (process.env.HBL_DATA_DIR?.trim()) {
+  loadEnvFileIfPresent(path.join(path.resolve(process.env.HBL_DATA_DIR.trim()), '.env'));
+}
+loadEnvFileIfPresent(path.join(__dirname, '.env'));
+
 const PORT = Number(process.env.PORT) || 3000;
 const CAPTION_CHUNK_ROOT = path.resolve(os.tmpdir(), 'framecut-cap-chunks');
 const EXPORT_JOBS_ROOT = path.resolve(os.tmpdir(), 'framecut-direct-exports');
@@ -2408,6 +2439,7 @@ async function startServer() {
 
       const pexelsKey = process.env.PEXELS_API_KEY?.trim();
       const pixabayKey = process.env.PIXABAY_API_KEY?.trim();
+      const coverrKey = process.env.COVERR_API_KEY?.trim();
       const wantsImages = typeParam === 'all' || typeParam === 'image';
       const wantsVideos = typeParam === 'all' || typeParam === 'video';
 
@@ -2582,6 +2614,61 @@ async function startServer() {
                 mimeType: 'video/mp4',
                 rawThumbUrl: thumb,
                 rawMediaUrl: vid.url,
+              });
+            }
+            return results;
+          })()
+        );
+      }
+
+      // 2b. Optional Coverr (100% Free, No Attribution Required - HD/4K Stock Videos)
+      if (coverrKey && wantsVideos) {
+        jobs.push(
+          (async () => {
+            const coverrPage = Math.max(0, page - 1);
+            const data = await fetchJsonWithTimeout<{
+              hits?: Array<{
+                id?: string;
+                title?: string;
+                description?: string;
+                poster?: string;
+                thumbnail?: string;
+                duration?: number;
+                max_width?: number;
+                max_height?: number;
+                urls?: {
+                  mp4?: string;
+                  mp4_preview?: string;
+                  mp4_download?: string;
+                };
+              }>;
+            }>(
+              `https://api.coverr.co/videos?query=${encodeURIComponent(query)}&page=${coverrPage}&page_size=8&urls=true`,
+              { 'x-api-key': coverrKey },
+              6500
+            );
+            const results: RawStockEntry[] = [];
+            for (const h of data?.hits ?? []) {
+              const mp4Url = h.urls?.mp4_download || h.urls?.mp4 || h.urls?.mp4_preview || '';
+              const thumbUrl = h.thumbnail || h.poster || '';
+              if (!h.id || !mp4Url.startsWith('https://') || !thumbUrl.startsWith('https://')) {
+                continue;
+              }
+              const duration = Number(h.duration);
+              results.push({
+                id: `coverr-vid-${String(h.id).slice(0, 64)}`,
+                type: 'video',
+                title: (h.title || h.description || `${query} Coverr Clip`).trim().slice(0, 120),
+                author: 'Coverr',
+                license: 'Coverr Free',
+                isPublicDomainZero: true,
+                source: 'Coverr',
+                width: Math.max(320, Number(h.max_width) || 1920),
+                height: Math.max(180, Number(h.max_height) || 1080),
+                duration: Number.isFinite(duration) && duration > 0 ? Number(duration.toFixed(1)) : 12,
+                mimeType: 'video/mp4',
+                rawThumbUrl: thumbUrl,
+                rawMediaUrl: mp4Url,
               });
             }
             return results;
@@ -2902,6 +2989,7 @@ async function startServer() {
         providersConfigured: {
           pexels: Boolean(pexelsKey),
           pixabay: Boolean(pixabayKey),
+          coverr: Boolean(coverrKey),
         },
       });
     } catch (err) {

@@ -679,20 +679,23 @@ export function PreviewCanvas({
       selectedVisualClipId,
       canvasEditMode: st.canvasEditMode,
       hideSelectionOutline: st.isPlaying,
+      livePlayback: st.isPlaying,
       hiddenTracks,
       trackOrder: st.trackOrder,
     });
   };
 
-  // Subscribe directly to 60fps RAF playback clock when playing (bypasses React reconciliation overhead)
+  // Subscribe directly to 60fps playhead clock for both live playback and instant paused scrubbing/arrow stepping
   useEffect(() => {
-    if (!isPlaying || !subscribePlaybackTime) return;
+    if (!subscribePlaybackTime) return;
     lastPlaybackPaintPerfRef.current = 0;
     return subscribePlaybackTime((t) => {
       latestTimeRef.current = t;
       const nowPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
       const skipCanvas =
-        lastPlaybackPaintPerfRef.current > 0 && nowPerf - lastPlaybackPaintPerfRef.current < 14;
+        isPlaying &&
+        lastPlaybackPaintPerfRef.current > 0 &&
+        nowPerf - lastPlaybackPaintPerfRef.current < 14;
       if (!skipCanvas) {
         lastPlaybackPaintPerfRef.current = nowPerf;
       }
@@ -700,9 +703,11 @@ export function PreviewCanvas({
     });
   }, [isPlaying, subscribePlaybackTime]);
 
-  // Render paused scrubbing time without causing duplicate repaints during 60fps RAF playback
+  // Render external paused time changes without duplicate repaints during direct scrubbing/playback
   useEffect(() => {
-    if (isPlaying && subscribePlaybackTime) return;
+    if (subscribePlaybackTime && (isPlaying || Math.abs(currentTime - latestTimeRef.current) < 0.0005)) {
+      return;
+    }
     latestTimeRef.current = currentTime;
     paintAtTimeRef.current(currentTime, false);
   }, [currentTime, isPlaying, subscribePlaybackTime]);
@@ -1052,21 +1057,31 @@ export function PreviewCanvas({
       const pt = getCanvasPoint(e);
       if (!pt) return;
 
-      // Side handles on visual clip resize independently on Left/Right (scaleX) or Top/Bottom (scaleY)
+      // Side handles preserve true aspect ratio by default; hold Shift to stretch width/height independently
       if (drag.kind === 'visual' && (drag.handle === 'e' || drag.handle === 'w')) {
         const sideSign = drag.handle === 'e' ? 1 : -1;
         const dx = (pt.x - drag.startCanvasX) * sideSign;
         const ratio = Math.max(0.08, 1 + (dx * 2) / drag.origBoxW);
-        const nextScaleX = Math.round(clamp(drag.origScaleX * ratio, 10, 500));
-        scheduleDragCommit(() => onUpdateClipPatch?.(drag.clipId, { scaleX: nextScaleX }, false));
+        if (e.shiftKey) {
+          const nextScaleX = Math.round(clamp(drag.origScaleX * ratio, 10, 500));
+          scheduleDragCommit(() => onUpdateClipPatch?.(drag.clipId, { scaleX: nextScaleX }, false));
+        } else {
+          const nextScale = Math.round(clamp(drag.origScale * ratio, 10, 500));
+          scheduleDragCommit(() => onUpdateClipScale?.(drag.clipId, nextScale, false));
+        }
         return;
       }
       if (drag.kind === 'visual' && (drag.handle === 'n' || drag.handle === 's')) {
         const sideSign = drag.handle === 's' ? 1 : -1;
         const dy = (pt.y - drag.startCanvasY) * sideSign;
         const ratio = Math.max(0.08, 1 + (dy * 2) / drag.origBoxH);
-        const nextScaleY = Math.round(clamp(drag.origScaleY * ratio, 10, 500));
-        scheduleDragCommit(() => onUpdateClipPatch?.(drag.clipId, { scaleY: nextScaleY }, false));
+        if (e.shiftKey) {
+          const nextScaleY = Math.round(clamp(drag.origScaleY * ratio, 10, 500));
+          scheduleDragCommit(() => onUpdateClipPatch?.(drag.clipId, { scaleY: nextScaleY }, false));
+        } else {
+          const nextScale = Math.round(clamp(drag.origScale * ratio, 10, 500));
+          scheduleDragCommit(() => onUpdateClipScale?.(drag.clipId, nextScale, false));
+        }
         return;
       }
 
@@ -1141,7 +1156,10 @@ export function PreviewCanvas({
     >
       {/* Top Monitor Header Bar — compact single strip, nothing overlaps the video */}
       <div className="h-8 shrink-0 px-2.5 bg-[#0C101A] border-b border-white/[0.08] flex items-center justify-between gap-2 min-w-0">
-        <div className="flex items-center gap-1.5 min-w-0">
+        <div
+          className="flex items-center gap-1.5 min-w-0"
+          data-source-preview-keep={activeSourcePreview ? 'true' : undefined}
+        >
           <span
             className={`w-4.5 h-4.5 rounded border flex items-center justify-center shrink-0 ${
               activeSourcePreview
@@ -1568,7 +1586,10 @@ export function PreviewCanvas({
           )}
 
           {activeSourcePreview && (
-            <div className="absolute inset-0 z-30 bg-[#05070C] flex flex-col items-center justify-center overflow-hidden">
+            <div
+              data-source-preview-keep="true"
+              className="absolute inset-0 z-30 bg-[#05070C] flex flex-col items-center justify-center overflow-hidden"
+            >
               {activeSourcePreview.kind === 'asset' &&
                 (activeSourcePreview.asset.type === 'video' ? (
                   <video

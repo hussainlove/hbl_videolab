@@ -2771,6 +2771,19 @@ export function MediaBin({
                             {stk.emoji && <span className="shrink-0">{stk.emoji}</span>}
                             <span className="truncate">{stk.label}</span>
                           </div>
+                        ) : stk.waveStyle === 'pure-wave' ? (
+                          <div className="flex items-center justify-center gap-[3px] h-7">
+                            {[0.32, 0.58, 0.9, 0.68, 1, 0.72, 0.92, 0.54, 0.78, 0.42, 0.62, 0.3].map((h, idx) => (
+                              <span
+                                key={idx}
+                                className="w-[3px] rounded-full"
+                                style={{
+                                  height: `${Math.round(h * 26)}px`,
+                                  background: `linear-gradient(180deg, ${stk.primaryColor}, ${stk.accentColor})`,
+                                }}
+                              />
+                            ))}
+                          </div>
                         ) : (
                           <span
                             style={{

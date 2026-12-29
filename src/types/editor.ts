@@ -2323,7 +2323,8 @@ export type AudioWaveStyle =
   | 'heart-ecg'
   | 'neon-pill-eq'
   | 'stereo-wings'
-  | 'beat-rings';
+  | 'beat-rings'
+  | 'pure-wave';
 
 export const AUDIO_WAVE_STYLE_OPTIONS: Array<{ id: AudioWaveStyle; label: string }> = [
   { id: 'classic-bars', label: 'Classic Equalizer Bars' },
@@ -2352,6 +2353,7 @@ export const AUDIO_WAVE_STYLE_OPTIONS: Array<{ id: AudioWaveStyle; label: string
   { id: 'neon-pill-eq', label: 'Floating Neon Pill Soundbar' },
   { id: 'stereo-wings', label: 'Symmetrical Stereo Wings Wave' },
   { id: 'beat-rings', label: 'Triple Sonic Beat Rings' },
+  { id: 'pure-wave', label: 'PURE WAVE (No Outline, No Text)' },
 ];
 
 export interface StickerConfig {
@@ -3502,6 +3504,20 @@ export const FAMOUS_STICKERS: StickerPresetInfo[] = [
     defaultSize: 215,
   },
   {
+    id: 'wave-pure-clean',
+    label: 'PURE WAVE',
+    emoji: '',
+    category: 'Audio Wave',
+    kind: 'audio-wave',
+    waveStyle: 'pure-wave',
+    description: 'Clean minimal audio wave bars with NO outline, NO background box, and NO text',
+    primaryColor: '#38BDF8',
+    accentColor: '#A855F7',
+    textColor: '#F8FAFC',
+    showBadgeBg: false,
+    defaultSize: 195,
+  },
+  {
     id: 'wave-classic-eq',
     label: 'EQUALIZER',
     emoji: '🎵',
@@ -3915,7 +3931,7 @@ export const FAMOUS_STICKERS: StickerPresetInfo[] = [
     defaultCombo: 'float-hover',
   },
   {
-    id: 'social-save-post',
+    id: 'social-save-this',
     label: 'SAVE THIS',
     emoji: '🔖',
     category: 'Social',
@@ -6131,6 +6147,11 @@ export interface TimelineClip {
   // Compound Clip / Nested Group
   isCompound?: boolean;
   compoundChildren?: TimelineClip[];
+  // Canvas Background / Fit (fills black bars behind shorts or scaled clips)
+  mediaFitMode?: 'cover' | 'contain';
+  bgFillMode?: 'none' | 'blur' | 'color';
+  bgBlurStrength?: number;
+  bgColor?: string;
   // Audio Role & Ducking
   isBgm?: boolean;
   duckingEnabled?: boolean;

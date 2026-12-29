@@ -125,6 +125,9 @@ interface InspectorProps {
     duration: number
   ) => void;
   onApplyTransitionToAll?: (transitionType: TransitionType, duration: number) => void;
+  onApplyBgFillToAll?: (
+    patch: Pick<TimelineClip, 'mediaFitMode' | 'bgFillMode' | 'bgBlurStrength' | 'bgColor'>
+  ) => void;
   onSetBatchDuration?: (durationSeconds: number, rippleSequence?: boolean) => void;
   externalToolFocus?: { query: string; nonce: number } | null;
   canvasEditMode?: 'transform' | 'crop' | 'freehand';
@@ -298,6 +301,7 @@ export function Inspector({
   adjacentNextClip = null,
   onApplySeamTransition,
   onApplyTransitionToAll,
+  onApplyBgFillToAll,
   onSetBatchDuration,
   externalToolFocus = null,
   canvasEditMode = 'transform',
@@ -1237,6 +1241,10 @@ export function Inspector({
                 animationOut: 'none',
                 animationCombo: 'none',
                 animationIntensity: 75,
+                mediaFitMode: 'cover',
+                bgFillMode: 'none',
+                bgBlurStrength: 45,
+                bgColor: '#0B1120',
                 keyframes: [],
               })
             }
@@ -2208,6 +2216,130 @@ export function Inspector({
             </label>
           </div>
         )}
+
+        {/* Background Blur & Frame Fit (Shorts / Non-Fullscreen Clips) */}
+        {isVisual && showSection('background bg blur black bars fit contain cover fill color short vertical') && (() => {
+          const fitMode = selectedClip.mediaFitMode ?? 'cover';
+          const bgMode = selectedClip.bgFillMode ?? 'none';
+          const bgBlur = selectedClip.bgBlurStrength ?? 45;
+          const bgColor = selectedClip.bgColor ?? '#0B1120';
+
+          return (
+            <div className="pt-3 border-t border-white/[0.08] space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-slate-200 flex items-center gap-1.5">
+                  <ImageIcon className="w-3.5 h-3.5 text-teal-400" />
+                  <span>Background &amp; Fit</span>
+                </span>
+                {onApplyBgFillToAll && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onApplyBgFillToAll({
+                        mediaFitMode: fitMode,
+                        bgFillMode: bgMode,
+                        bgBlurStrength: bgBlur,
+                        bgColor,
+                      })
+                    }
+                    className="glow-btn h-5.5 px-2 rounded text-[10px] font-medium text-teal-200 bg-teal-500/15 hover:bg-teal-500/25 border border-teal-400/35 whitespace-nowrap"
+                    title="Apply background blur & fit to all visual clips"
+                  >
+                    Apply All
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 gap-1">
+                {([
+                  { id: 'cover', label: 'Fill Screen' },
+                  { id: 'contain', label: 'Fit Full' },
+                ] as const).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => onUpdateClip(selectedClip.id, { mediaFitMode: opt.id })}
+                    className={`glow-btn h-6 rounded text-[10px] font-medium border transition-colors whitespace-nowrap ${
+                      fitMode === opt.id
+                        ? 'bg-sky-500/20 border-sky-400/50 text-sky-100'
+                        : 'bg-[#111622] border-white/[0.08] text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="grid grid-cols-3 gap-1">
+                {([
+                  { id: 'none', label: 'Black' },
+                  { id: 'blur', label: 'Blur BG' },
+                  { id: 'color', label: 'Color' },
+                ] as const).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() =>
+                      onUpdateClip(selectedClip.id, {
+                        bgFillMode: opt.id,
+                        ...(opt.id === 'blur' ? { bgBlurStrength: bgBlur } : {}),
+                        ...(opt.id === 'color' ? { bgColor } : {}),
+                      })
+                    }
+                    className={`glow-btn h-6 rounded text-[10px] font-medium border transition-colors whitespace-nowrap ${
+                      bgMode === opt.id
+                        ? 'bg-teal-500/20 border-teal-400/50 text-teal-100'
+                        : 'bg-[#111622] border-white/[0.08] text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+
+              {bgMode === 'blur' && (
+                <SliderRow
+                  label="Blur Strength"
+                  value={bgBlur}
+                  min={5}
+                  max={100}
+                  unit="%"
+                  onChange={(val) =>
+                    onUpdateClip(selectedClip.id, { bgBlurStrength: val }, false)
+                  }
+                />
+              )}
+
+              {bgMode === 'color' && (
+                <div className="flex items-center justify-between gap-2 pt-0.5">
+                  <div className="flex items-center gap-1">
+                    {['#0B1120', '#18181B', '#1E293B', '#0F172A', '#FFFFFF'].map((sw) => (
+                      <button
+                        key={sw}
+                        type="button"
+                        onClick={() => onUpdateClip(selectedClip.id, { bgColor: sw })}
+                        className={`w-5 h-5 rounded border transition-transform ${
+                          bgColor.toLowerCase() === sw.toLowerCase()
+                            ? 'border-teal-300 scale-110'
+                            : 'border-white/20'
+                        }`}
+                        style={{ backgroundColor: sw }}
+                        title={sw}
+                      />
+                    ))}
+                  </div>
+                  <input
+                    type="color"
+                    value={bgColor}
+                    onChange={(e) => onUpdateClip(selectedClip.id, { bgColor: e.target.value })}
+                    className="w-6 h-5 bg-transparent border border-white/15 rounded cursor-pointer p-0"
+                    title="Pick custom background color"
+                  />
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
         {/* Dedicated Splice / Blending Mode (Visual Clips) */}
         {isVisual && showSection('blending splice mode normal darken multiply color burn linear darker lighten screen dodge add lighter overlay soft hard vivid linear pin mix difference exclusion subtract divide hue saturation color luminosity opacity dark light') && (

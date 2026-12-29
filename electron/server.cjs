@@ -78524,6 +78524,31 @@ var import_meta = {};
 var execFileAsync = (0, import_util.promisify)(import_child_process.execFile);
 var __filename = typeof import_meta?.url === "string" && import_meta.url ? (0, import_url.fileURLToPath)(import_meta.url) : process.env.HBL_DIST_DIR ? import_path.default.join(import_path.default.resolve(process.env.HBL_DIST_DIR), "..", "electron", "server.cjs") : import_path.default.resolve(process.cwd(), "server.cjs");
 var __dirname = import_path.default.dirname(__filename);
+function loadEnvFileIfPresent(filePath) {
+  try {
+    if (!import_fs2.default.existsSync(filePath)) return;
+    const content = import_fs2.default.readFileSync(filePath, "utf8");
+    for (const rawLine of content.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith("#")) continue;
+      const eqIdx = line.indexOf("=");
+      if (eqIdx <= 0) continue;
+      const key = line.slice(0, eqIdx).trim();
+      if (!key || process.env[key] !== void 0) continue;
+      let val = line.slice(eqIdx + 1).trim();
+      if (val.startsWith('"') && val.endsWith('"') || val.startsWith("'") && val.endsWith("'")) {
+        val = val.slice(1, -1);
+      }
+      process.env[key] = val;
+    }
+  } catch {
+  }
+}
+loadEnvFileIfPresent(import_path.default.join(process.cwd(), ".env"));
+if (process.env.HBL_DATA_DIR?.trim()) {
+  loadEnvFileIfPresent(import_path.default.join(import_path.default.resolve(process.env.HBL_DATA_DIR.trim()), ".env"));
+}
+loadEnvFileIfPresent(import_path.default.join(__dirname, ".env"));
 var PORT = Number(process.env.PORT) || 3e3;
 var CAPTION_CHUNK_ROOT = import_path.default.resolve(import_os.default.tmpdir(), "framecut-cap-chunks");
 var EXPORT_JOBS_ROOT = import_path.default.resolve(import_os.default.tmpdir(), "framecut-direct-exports");
@@ -80435,6 +80460,7 @@ ${cleanText}`;
       const page = clampNum(Math.round(Number(req.query.page) || 1), 1, 20);
       const pexelsKey = process.env.PEXELS_API_KEY?.trim();
       const pixabayKey = process.env.PIXABAY_API_KEY?.trim();
+      const coverrKey = process.env.COVERR_API_KEY?.trim();
       const wantsImages = typeParam === "all" || typeParam === "image";
       const wantsVideos = typeParam === "all" || typeParam === "video";
       const jobs = [];
@@ -80542,6 +80568,43 @@ ${cleanText}`;
                 mimeType: "video/mp4",
                 rawThumbUrl: thumb,
                 rawMediaUrl: vid.url
+              });
+            }
+            return results;
+          })()
+        );
+      }
+      if (coverrKey && wantsVideos) {
+        jobs.push(
+          (async () => {
+            const coverrPage = Math.max(0, page - 1);
+            const data = await fetchJsonWithTimeout(
+              `https://api.coverr.co/videos?query=${encodeURIComponent(query)}&page=${coverrPage}&page_size=8&urls=true`,
+              { "x-api-key": coverrKey },
+              6500
+            );
+            const results = [];
+            for (const h2 of data?.hits ?? []) {
+              const mp4Url = h2.urls?.mp4_download || h2.urls?.mp4 || h2.urls?.mp4_preview || "";
+              const thumbUrl = h2.thumbnail || h2.poster || "";
+              if (!h2.id || !mp4Url.startsWith("https://") || !thumbUrl.startsWith("https://")) {
+                continue;
+              }
+              const duration = Number(h2.duration);
+              results.push({
+                id: `coverr-vid-${String(h2.id).slice(0, 64)}`,
+                type: "video",
+                title: (h2.title || h2.description || `${query} Coverr Clip`).trim().slice(0, 120),
+                author: "Coverr",
+                license: "Coverr Free",
+                isPublicDomainZero: true,
+                source: "Coverr",
+                width: Math.max(320, Number(h2.max_width) || 1920),
+                height: Math.max(180, Number(h2.max_height) || 1080),
+                duration: Number.isFinite(duration) && duration > 0 ? Number(duration.toFixed(1)) : 12,
+                mimeType: "video/mp4",
+                rawThumbUrl: thumbUrl,
+                rawMediaUrl: mp4Url
               });
             }
             return results;
@@ -80764,7 +80827,8 @@ ${cleanText}`;
         query,
         providersConfigured: {
           pexels: Boolean(pexelsKey),
-          pixabay: Boolean(pixabayKey)
+          pixabay: Boolean(pixabayKey),
+          coverr: Boolean(coverrKey)
         }
       });
     } catch (err) {

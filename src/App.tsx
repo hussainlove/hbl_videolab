@@ -326,6 +326,18 @@ export default function App() {
     setIsPlaying(false);
     setSourcePreviewItem(item);
   }, []);
+  useEffect(() => {
+    if (!sourcePreviewItem) return;
+    const handleOutsidePointerDown = (e: PointerEvent) => {
+      const target = e.target;
+      if (target instanceof Element && target.closest('[data-source-preview-keep="true"]')) {
+        return;
+      }
+      setSourcePreviewItem(null);
+    };
+    document.addEventListener('pointerdown', handleOutsidePointerDown, true);
+    return () => document.removeEventListener('pointerdown', handleOutsidePointerDown, true);
+  }, [sourcePreviewItem]);
   const [isFontLibraryOpen, setIsFontLibraryOpen] = useState(false);
   const [isCustomMaskModalOpen, setIsCustomMaskModalOpen] = useState(false);
   const [isCaptionStudioOpen, setIsCaptionStudioOpen] = useState(false);
@@ -352,6 +364,11 @@ export default function App() {
   const [isPlaying, setIsPlaying] = useState(false);
   const isPlayingRef = useRef(false);
   isPlayingRef.current = isPlaying;
+  useEffect(() => {
+    if (isPlaying && sourcePreviewItem) {
+      setSourcePreviewItem(null);
+    }
+  }, [isPlaying, sourcePreviewItem]);
   const [mobilePane, setMobilePane] = useState<'preview' | 'media' | 'inspector'>('preview');
   const [isMuted, setIsMuted] = useState(false);
   const [previewVolume, setPreviewVolume] = useState(100);
@@ -990,6 +1007,10 @@ export default function App() {
   const activeVideoClipIdByAssetRef = useRef<Map<string, string>>(new Map());
   const warmedClipKeysRef = useRef<Map<string, string>>(new Map());
   const seekVersionRef = useRef(0);
+  const seekReactSyncTimerRef = useRef<number | null>(null);
+  const seekMediaSyncTimerRef = useRef<number | null>(null);
+  const lastSeekMediaSyncPerfRef = useRef(0);
+  const lastSyncedMediaTimeRef = useRef(-1);
 
   const allAssets = useMemo(() => [...assets, ...BUILTIN_MOTION_ASSETS], [assets]);
   const allAssetsById = useMemo(
@@ -1759,12 +1780,26 @@ export default function App() {
     };
   }, [isPlaying, totalDuration, stopAllAudioNodes]);
 
-  // Keep scrubbed frames synced when paused
+  // Keep scrubbed frames synced when paused (skip duplicate seek right after handleSeek)
   useEffect(() => {
-    if (!isPlaying) {
+    if (!isPlaying && Math.abs(currentTime - lastSyncedMediaTimeRef.current) > 0.0005) {
+      lastSyncedMediaTimeRef.current = currentTime;
       syncMediaToTime(currentTime, false);
     }
   }, [currentTime, isPlaying, mediaLoadTick, syncMediaToTime]);
+
+  useEffect(() => {
+    return () => {
+      if (seekReactSyncTimerRef.current !== null) {
+        window.clearTimeout(seekReactSyncTimerRef.current);
+        seekReactSyncTimerRef.current = null;
+      }
+      if (seekMediaSyncTimerRef.current !== null) {
+        window.clearTimeout(seekMediaSyncTimerRef.current);
+        seekMediaSyncTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const handleSeek = useCallback(
     (time: number) => {
@@ -1777,16 +1812,46 @@ export default function App() {
       for (const key of lastVideoCorrectiveSeekRef.current.keys()) {
         lastVideoCorrectiveSeekRef.current.set(key, nowPerf);
       }
+
+      // 1. Instant 0ms GPU playhead move & direct canvas paint (bypasses React)
       for (const listener of playbackListenersRef.current) {
         listener(clamped);
       }
-      setCurrentTime(clamped);
+
+      // 2. Coalesce full-tree React currentTime state updates during rapid scrubbing / held arrow keys
+      if (seekReactSyncTimerRef.current !== null) {
+        window.clearTimeout(seekReactSyncTimerRef.current);
+      }
+      seekReactSyncTimerRef.current = window.setTimeout(() => {
+        seekReactSyncTimerRef.current = null;
+        setCurrentTime(currentTimeRef.current);
+      }, 90);
+
+      // 3. Immediate media seek on single tap; smooth throttled + trailing seek when held/scrubbing
       if (isPlaying) {
+        lastSyncedMediaTimeRef.current = clamped;
         stopAllAudioNodes();
         syncMediaToTime(clamped, true);
         syncAudioTracks(clamped, true);
       } else {
-        syncMediaToTime(clamped, false);
+        const elapsed = nowPerf - lastSeekMediaSyncPerfRef.current;
+        if (seekMediaSyncTimerRef.current !== null) {
+          window.clearTimeout(seekMediaSyncTimerRef.current);
+          seekMediaSyncTimerRef.current = null;
+        }
+        if (elapsed >= 45) {
+          lastSeekMediaSyncPerfRef.current = nowPerf;
+          lastSyncedMediaTimeRef.current = clamped;
+          syncMediaToTime(clamped, false);
+        } else {
+          seekMediaSyncTimerRef.current = window.setTimeout(() => {
+            seekMediaSyncTimerRef.current = null;
+            const targetTime = currentTimeRef.current;
+            lastSeekMediaSyncPerfRef.current = performance.now();
+            lastSyncedMediaTimeRef.current = targetTime;
+            syncMediaToTime(targetTime, false);
+          }, Math.max(12, 45 - elapsed));
+        }
       }
     },
     [totalDuration, isPlaying, stopAllAudioNodes, syncMediaToTime, syncAudioTracks]
@@ -1797,6 +1862,7 @@ export default function App() {
     const nextPlaying = !isPlayingRef.current;
     isPlayingRef.current = nextPlaying;
     if (nextPlaying) {
+      setSourcePreviewItem(null);
       const startTime = currentTimeRef.current >= totalDuration ? 0 : currentTimeRef.current;
       // Unlock Web Audio & video elements synchronously within the user gesture
       try {
@@ -2227,6 +2293,34 @@ export default function App() {
           };
         })
       );
+    },
+    [commitClips]
+  );
+
+  const handleApplyBgFillToAll = useCallback(
+    (patch: Pick<TimelineClip, 'mediaFitMode' | 'bgFillMode' | 'bgBlurStrength' | 'bgColor'>) => {
+      let count = 0;
+      commitClips((prev) =>
+        prev.map((c) => {
+          if (!isVisualPayloadClip(c)) return c;
+          if (getTrackControl(trackSettingsRef.current, c.track).locked) return c;
+          count += 1;
+          return { ...c, ...patch };
+        })
+      );
+      if (count > 0) {
+        setExtractAudioBanner({
+          kind: 'success',
+          title: 'Background & Fit',
+          message: `Applied ${
+            patch.bgFillMode === 'blur'
+              ? 'blurred background'
+              : patch.bgFillMode === 'color'
+                ? 'solid background color'
+                : 'default black background'
+          } (${patch.mediaFitMode === 'contain' ? 'Fit Full' : 'Fill Screen'}) to ${count} visual clip${count === 1 ? '' : 's'}.`,
+        });
+      }
     },
     [commitClips]
   );
@@ -3861,8 +3955,8 @@ export default function App() {
         clipDur,
         {
           stickerId: preset.id,
-          label: preset.id === 'wave-mp3-2' ? '' : preset.label,
-          emoji: preset.emoji,
+          label: preset.id === 'wave-mp3-2' || preset.id === 'wave-pure-clean' ? '' : preset.label,
+          emoji: preset.id === 'wave-pure-clean' ? '' : preset.emoji,
           kind: preset.kind,
           waveStyle: preset.waveStyle,
           subscribeVariant: preset.subscribeVariant,
@@ -7428,10 +7522,11 @@ export default function App() {
         const isSeekRange = isRangeInput && target?.dataset?.previewSeek === 'true';
         if (isRangeInput && !isSeekRange) return;
 
-        const isCanvasFocused = target?.dataset?.framecutPreview === 'true';
         const isVerticalArrow = e.key === 'ArrowUp' || e.key === 'ArrowDown';
 
-        if (e.altKey || isCanvasFocused || isVerticalArrow) {
+        // Plain ArrowLeft/ArrowRight always move the timeline playhead (even when preview canvas is focused).
+        // Hold Alt+Arrow or press Up/Down to nudge selected objects on the canvas.
+        if (e.altKey || isVerticalArrow) {
           const step = e.shiftKey ? 5 : e.altKey ? 0.5 : 1;
           const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
           const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
@@ -7442,12 +7537,13 @@ export default function App() {
           }
         }
 
+        const seekStep = e.shiftKey ? 1 : Math.max(1 / fps, 0.1);
         if (e.key === 'ArrowLeft') {
           e.preventDefault();
-          handleSeek(currentTimeRef.current - (e.shiftKey ? 1 : 1 / fps));
+          handleSeek(currentTimeRef.current - seekStep);
         } else if (e.key === 'ArrowRight') {
           e.preventDefault();
-          handleSeek(currentTimeRef.current + (e.shiftKey ? 1 : 1 / fps));
+          handleSeek(currentTimeRef.current + seekStep);
         }
       } else if (!mod && !e.altKey && (e.key === ',' || e.key === '<')) {
         e.preventDefault();
@@ -7497,7 +7593,6 @@ export default function App() {
     isClearConfirmOpen,
     isFontLibraryOpen,
     isCustomMaskModalOpen,
-    currentTime,
     totalDuration,
     fps,
   ]);
@@ -7999,6 +8094,7 @@ export default function App() {
           adjacentNextClip={adjacentNextClip}
           onApplySeamTransition={handleApplySeamTransition}
           onApplyTransitionToAll={handleApplyTransitionToAll}
+          onApplyBgFillToAll={handleApplyBgFillToAll}
           timelineImageCount={timelineImageCount}
           timelineVideoCount={timelineVideoCount}
           onAutoProStyleImages={() => handleAutoProStyleMedia('image')}

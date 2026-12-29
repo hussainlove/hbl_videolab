@@ -128,6 +128,34 @@ async function startLocalServer() {
   const userDataDir = app.getPath('userData');
   fs.mkdirSync(userDataDir, { recursive: true });
 
+  // Load optional .env from userData, next to the .exe (portable), or project root
+  const envCandidates = [
+    path.join(userDataDir, '.env'),
+    path.join(path.dirname(process.execPath), '.env'),
+    path.join(process.cwd(), '.env'),
+  ];
+  for (const envPath of envCandidates) {
+    try {
+      if (!fs.existsSync(envPath)) continue;
+      const content = fs.readFileSync(envPath, 'utf8');
+      for (const rawLine of content.split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (!line || line.startsWith('#')) continue;
+        const eqIdx = line.indexOf('=');
+        if (eqIdx <= 0) continue;
+        const key = line.slice(0, eqIdx).trim();
+        if (!key || process.env[key] !== undefined) continue;
+        let val = line.slice(eqIdx + 1).trim();
+        if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+          val = val.slice(1, -1);
+        }
+        process.env[key] = val;
+      }
+    } catch {
+      // ignore unreadable .env files
+    }
+  }
+
   // Configure env BEFORE loading server bundle in-process (eliminates child_process ENOENT inside app.asar!)
   process.env.NODE_ENV = 'production';
   process.env.PORT = String(port);
