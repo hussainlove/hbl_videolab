@@ -1,14 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  Check,
   CheckCircle2,
+  Copy,
   Cpu,
   Download,
+  FileText,
   Film,
   FolderOpen,
   FolderOutput,
   Gauge,
   HardDrive,
   Loader2,
+  Music,
   Play,
   RotateCcw,
   Sparkles,
@@ -22,9 +26,17 @@ import {
   MediaAsset,
   RenderProgress,
   TimelineClip,
+  TimelineMarker,
   TrackId,
   TrackSettingsMap,
 } from '../types/editor';
+import {
+  buildSrtFromTimelineClips,
+  formatYouTubeChapters,
+  renderTimelineAudioWavBlob,
+  sliceClipsToWorkArea,
+  triggerBlobDownload,
+} from '../utils/exportExtras';
 import {
   cancelServerDirectExport,
   ExportJobNotFoundError,
@@ -50,6 +62,9 @@ interface ExportModalProps {
   totalDuration: number;
   trackSettings?: TrackSettingsMap;
   trackOrder?: TrackId[];
+  markers?: TimelineMarker[];
+  workAreaIn?: number | null;
+  workAreaOut?: number | null;
   onRenderingChange?: (rendering: boolean) => void;
   prerenderStatus?: DirectPrerenderStatus;
   onManualRender?: () => void;
@@ -147,12 +162,19 @@ export function ExportModal({
   totalDuration,
   trackSettings,
   trackOrder,
+  markers = [],
+  workAreaIn = null,
+  workAreaOut = null,
   onRenderingChange,
   prerenderStatus,
   onManualRender,
   resumeJob,
   onResumeConsumed,
 }: ExportModalProps) {
+  const [isExportingWav, setIsExportingWav] = useState(false);
+  const [chaptersCopied, setChaptersCopied] = useState(false);
+  const [extrasNotice, setExtrasNotice] = useState<string | null>(null);
+  const [exportRangeMode, setExportRangeMode] = useState<'full' | 'work-area'>('full');
   const [settings, setSettings] = useState<ExportSettings>({
     format: 'mp4',
     resolution: '1080p',
@@ -333,15 +355,27 @@ export function ExportModal({
 
   if (!isOpen) return null;
 
+  const hasValidWorkArea =
+    (workAreaIn !== null || workAreaOut !== null) &&
+    Math.min(totalDuration, workAreaOut ?? totalDuration) - Math.max(0, workAreaIn ?? 0) >= 0.1;
+  const activeWorkStart = Math.max(0, workAreaIn ?? 0);
+  const activeWorkEnd = Math.min(totalDuration, workAreaOut ?? totalDuration);
+  const isWorkAreaExport = exportRangeMode === 'work-area' && hasValidWorkArea;
+  const slicedWork = isWorkAreaExport
+    ? sliceClipsToWorkArea(clips, activeWorkStart, activeWorkEnd)
+    : null;
+  const effectiveClips = slicedWork ? slicedWork.clips : clips;
+  const effectiveDuration = slicedWork ? slicedWork.duration : totalDuration;
+
   const dims = computeExportDimensions(aspectRatio, settings.resolution);
   const activeBitrateMbps = settings.bitrateMbps ?? getDefaultBitrateMbps(settings.resolution);
-  const hasExportableClips = clips.length > 0 && totalDuration > 0;
+  const hasExportableClips = effectiveClips.length > 0 && effectiveDuration > 0;
   const totalFramesEstimate = Math.max(
     0,
-    Math.ceil(Math.max(0, totalDuration) * (settings.fps || 30))
+    Math.ceil(Math.max(0, effectiveDuration) * (settings.fps || 30))
   );
   const estimatedOutputBytes = Math.round(
-    Math.max(0, totalDuration) * ((activeBitrateMbps * 1_000_000) / 8 + 24_000)
+    Math.max(0, effectiveDuration) * ((activeBitrateMbps * 1_000_000) / 8 + 24_000)
   );
   const activePresetId = QUICK_PRESETS.find(
     (p) =>
@@ -569,6 +603,11 @@ export function ExportModal({
     activeServerJobIdRef.current = resumeServerJobId ?? null;
     serverStartedRef.current = Boolean(resumeServerJobId);
 
+    const resumeSeed =
+      resumeServerJobId && pausedCheckpointRef.current?.jobId === resumeServerJobId
+        ? pausedCheckpointRef.current
+        : null;
+
     if (pausedCheckpointRef.current && pausedCheckpointRef.current.jobId !== resumeServerJobId) {
       const oldId = pausedCheckpointRef.current.jobId;
       setPausedCheckpoint(null);
@@ -600,9 +639,9 @@ export function ExportModal({
     setResult(null);
     setProgress({
       phase: resumeServerJobId ? 'encoding' : 'preparing',
-      currentFrame: 0,
-      totalFrames: initialTotalFrames,
-      percent: 1,
+      currentFrame: resumeSeed?.currentFrame ?? 0,
+      totalFrames: resumeSeed?.totalFrames ?? initialTotalFrames,
+      percent: resumeSeed ? Math.max(1, Math.min(99, resumeSeed.percent)) : 1,
       elapsedMs: 0,
       fpsSpeed: 0,
       realtimeFactor: 0,
@@ -642,7 +681,7 @@ export function ExportModal({
       await exportProjectDirect({
         projectName,
         aspectRatio,
-        clips,
+        clips: effectiveClips,
         assets,
         settings: activeSettings,
         hiddenTracks,
@@ -678,6 +717,8 @@ export function ExportModal({
             totalDuration,
             settings: activeSettings,
             signal: controller.signal,
+            initialPercent: resumeSeed?.percent,
+            initialFrame: resumeSeed?.currentFrame,
             onProgress: handleProgress,
           });
         } catch (resumeErr) {
@@ -845,7 +886,8 @@ export function ExportModal({
                 Turbo Export &amp; Render
               </h2>
               <p className="text-[11px] text-slate-400 font-mono truncate">
-                {dims.width}×{dims.height} · {settings.fps} FPS · {formatShortTime(totalDuration)} · {aspectRatio}
+                {dims.width}×{dims.height} · {settings.fps} FPS · {formatShortTime(effectiveDuration)} · {aspectRatio}
+                {isWorkAreaExport ? ` · Range ${formatShortTime(activeWorkStart)}–${formatShortTime(activeWorkEnd)}` : ''}
               </p>
             </div>
           </div>
@@ -1396,6 +1438,130 @@ export function ExportModal({
             </div>
           )}
         </div>
+
+        {/* Creator Extras Strip: Range Toggle, WAV Audio Mixdown, SRT Subtitles, YouTube Chapters */}
+        {!isExporting && (
+          <div className="px-4 py-2 bg-[#090D16] border-t border-white/[0.06] flex flex-wrap items-center justify-between gap-2 shrink-0">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {hasValidWorkArea && (
+                <div className="inline-flex rounded-md overflow-hidden border border-amber-400/35 bg-black/40 text-[10px] font-medium shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setExportRangeMode('full')}
+                    className={`px-2 h-6 transition-colors ${
+                      exportRangeMode === 'full'
+                        ? 'bg-amber-500/25 text-amber-200'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    Full
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setExportRangeMode('work-area')}
+                    title={`Export only In → Out range (${formatShortTime(activeWorkStart)} – ${formatShortTime(activeWorkEnd)})`}
+                    className={`px-2 h-6 transition-colors border-l border-amber-400/25 ${
+                      exportRangeMode === 'work-area'
+                        ? 'bg-amber-500/25 text-amber-200'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    In–Out ({formatShortTime(activeWorkEnd - activeWorkStart)})
+                  </button>
+                </div>
+              )}
+              <button
+                type="button"
+                disabled={isExportingWav || effectiveDuration <= 0}
+                onClick={async () => {
+                  setIsExportingWav(true);
+                  setExtrasNotice(null);
+                  try {
+                    const blob = await renderTimelineAudioWavBlob(
+                      effectiveClips,
+                      assets,
+                      effectiveDuration,
+                      trackSettings
+                    );
+                    const safeBase = (projectName || 'audio').replace(/[^\w\- ]+/g, '').trim() || 'audio';
+                    triggerBlobDownload(blob, `${safeBase}${isWorkAreaExport ? '-clip' : ''}.wav`);
+                    setExtrasNotice(`Downloaded ${safeBase}${isWorkAreaExport ? '-clip' : ''}.wav (48kHz Stereo)`);
+                  } catch {
+                    setExtrasNotice('Could not export WAV audio mix.');
+                  } finally {
+                    setIsExportingWav(false);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 h-6 px-2.5 rounded-md border border-emerald-400/35 bg-emerald-500/10 hover:bg-emerald-500/20 text-[10.5px] font-medium text-emerald-200 disabled:opacity-40 transition-colors"
+                title="Export full timeline audio mix with EQ, fades & volume as 48kHz stereo WAV"
+              >
+                {isExportingWav ? (
+                  <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Music className="w-3 h-3" aria-hidden="true" />
+                )}
+                <span>{isExportingWav ? 'Rendering WAV...' : 'Audio Only (.WAV)'}</span>
+              </button>
+
+              {(() => {
+                const { srt, cueCount } = buildSrtFromTimelineClips(effectiveClips);
+                return (
+                  <button
+                    type="button"
+                    disabled={cueCount === 0}
+                    onClick={() => {
+                      const safeBase = (projectName || 'captions').replace(/[^\w\- ]+/g, '').trim() || 'captions';
+                      triggerBlobDownload(
+                        new Blob([srt], { type: 'text/plain;charset=utf-8' }),
+                        `${safeBase}.srt`
+                      );
+                      setExtrasNotice(`Downloaded ${cueCount} caption cues (.SRT)`);
+                    }}
+                    className="inline-flex items-center gap-1.5 h-6 px-2.5 rounded-md border border-sky-400/30 bg-sky-500/10 hover:bg-sky-500/20 text-[10.5px] font-medium text-sky-200 disabled:opacity-35 transition-colors"
+                    title={cueCount > 0 ? `Download ${cueCount} captions as .SRT subtitle file` : 'No caption clips on timeline'}
+                  >
+                    <FileText className="w-3 h-3" aria-hidden="true" />
+                    <span>Subtitles (.SRT){cueCount > 0 ? ` · ${cueCount}` : ''}</span>
+                  </button>
+                );
+              })()}
+
+              <button
+                type="button"
+                onClick={async () => {
+                  const text = formatYouTubeChapters(markers, totalDuration);
+                  try {
+                    await navigator.clipboard.writeText(text);
+                    setChaptersCopied(true);
+                    setExtrasNotice(`Copied ${text.split('\n').length} YouTube chapters to clipboard`);
+                    window.setTimeout(() => setChaptersCopied(false), 1800);
+                  } catch {
+                    const safeBase = (projectName || 'chapters').replace(/[^\w\- ]+/g, '').trim() || 'chapters';
+                    triggerBlobDownload(
+                      new Blob([text + '\n'], { type: 'text/plain;charset=utf-8' }),
+                      `${safeBase}-chapters.txt`
+                    );
+                    setExtrasNotice('Downloaded YouTube chapters (.txt)');
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 h-6 px-2.5 rounded-md border border-amber-400/30 bg-amber-500/10 hover:bg-amber-500/20 text-[10.5px] font-medium text-amber-200 transition-colors"
+                title="Copy YouTube chapter timestamps generated from timeline markers"
+              >
+                {chaptersCopied ? (
+                  <Check className="w-3 h-3" aria-hidden="true" />
+                ) : (
+                  <Copy className="w-3 h-3" aria-hidden="true" />
+                )}
+                <span>{chaptersCopied ? 'Chapters Copied' : `YouTube Chapters${markers.length > 0 ? ` · ${markers.length}` : ''}`}</span>
+              </button>
+            </div>
+            {extrasNotice && (
+              <span className="text-[10px] font-medium text-emerald-300 truncate">
+                {extrasNotice}
+              </span>
+            )}
+          </div>
+        )}
 
         {/* Footer Actions */}
         <div className="px-4 py-2.5 bg-[#070A11] border-t border-white/[0.08] flex flex-nowrap items-center justify-between gap-2 shrink-0 overflow-x-auto no-scrollbar">

@@ -13,9 +13,11 @@ import {
   TimelineClip,
   TrackId,
 } from '../types/editor';
+import { connectAudioEqChain } from './audioEq';
 import { decodeBase64AudioToPcm16k, extractMediaAudioViaFfmpeg } from './audioExtract';
 import { prepareCutoutMatteForExport } from './aiCutoutEngine';
-import { LoadedMediaMap, renderFrameToContext } from './compositor';
+import { clearLastVideoFrameCache, LoadedMediaMap, renderFrameToContext } from './compositor';
+import { expandCompoundClips } from './compoundClips';
 import {
   CachedAudioPacket,
   CachedVideoChunk,
@@ -25,6 +27,7 @@ import {
   PRERENDER_SEGMENT_SEC,
   prerenderCache,
 } from './prerenderCache';
+import { recoverAssetBlobFromStorage } from './projectStorage';
 import { clamp } from './time';
 
 export interface EncoderCapabilities {
@@ -414,8 +417,9 @@ export async function decodeAndMixTimelineAudio(
   onProgressFraction?: (fraction: number) => void
 ): Promise<AudioBuffer | null> {
   if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+  const expandedClips = expandCompoundClips(clips, { hiddenTracks, mutedTracks });
   const assetById = new Map(assets.map((a) => [a.id, a]));
-  const audibleClips = clips.filter((c) => {
+  const audibleClips = expandedClips.filter((c) => {
     if (hiddenTracks?.[c.track] || mutedTracks?.[c.track]) return false;
     if (c.muted || c.volume <= 0 || c.duration <= 0) return false;
     const asset = assetById.get(c.assetId);
@@ -596,14 +600,29 @@ export async function decodeAndMixTimelineAudio(
     }
 
     source.connect(gain);
-    gain.connect(offlineCtx.destination);
+    connectAudioEqChain(offlineCtx, gain, offlineCtx.destination, clip.audioEqPreset);
 
     const safeOffset = clamp(clip.sourceOffset, 0, Math.max(0, decoded.duration - 0.05));
     const sourceDuration = Math.min(
       clip.duration * speed,
       Math.max(0.05, decoded.duration - safeOffset)
     );
-    source.start(startTime, safeOffset, sourceDuration);
+    if (clip.reversed) {
+      const startSample = Math.floor(safeOffset * decoded.sampleRate);
+      const frameLen = Math.max(1, Math.min(decoded.length - startSample, Math.floor(sourceDuration * decoded.sampleRate)));
+      const revBuf = offlineCtx.createBuffer(decoded.numberOfChannels, frameLen, decoded.sampleRate);
+      for (let ch = 0; ch < decoded.numberOfChannels; ch++) {
+        const src = decoded.getChannelData(ch);
+        const dst = revBuf.getChannelData(ch);
+        for (let i = 0; i < frameLen; i++) {
+          dst[i] = src[startSample + frameLen - 1 - i] ?? 0;
+        }
+      }
+      source.buffer = revBuf;
+      source.start(startTime, 0, frameLen / decoded.sampleRate);
+    } else {
+      source.start(startTime, safeOffset, sourceDuration);
+    }
   }
 
   if (scheduledCount === 0) return null;
@@ -767,6 +786,44 @@ function createExportMediaHost(): HTMLDivElement | null {
   return host;
 }
 
+async function resolveExportVideoPlayableUrl(
+  asset: MediaAsset,
+  signal: AbortSignal,
+  createdObjectUrls: string[]
+): Promise<string> {
+  if (!asset.url || asset.url.startsWith('blob:stored-')) {
+    const recovered = await recoverAssetBlobFromStorage(asset.id);
+    if (recovered && recovered.size > 0) {
+      const objUrl = URL.createObjectURL(recovered);
+      createdObjectUrls.push(objUrl);
+      return objUrl;
+    }
+  }
+  if (
+    asset.url.startsWith('/api/stock/proxy') ||
+    asset.url.startsWith('/api/projects/media/') ||
+    /^https?:\/\//i.test(asset.url)
+  ) {
+    try {
+      const res = await fetch(asset.url, { signal });
+      if (res.ok) {
+        const blob = await res.blob();
+        if (blob.size > 256) {
+          const objUrl = URL.createObjectURL(blob);
+          createdObjectUrls.push(objUrl);
+          return objUrl;
+        }
+      }
+    } catch (err) {
+      if (signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
+        throw err;
+      }
+      // Fall back to direct URL if remote fetch fails transiently
+    }
+  }
+  return asset.url;
+}
+
 function loadExportVideo(
   url: string,
   host?: HTMLElement | null,
@@ -847,7 +904,11 @@ function loadExportVideo(
       resolve(video);
     };
 
-    const onCanPlay = () => finalize();
+    const onCanPlay = () => {
+      if (video.videoWidth > 0 && video.readyState >= 2) {
+        finalize();
+      }
+    };
     const onLoadedData = () => {
       if (video.readyState >= 2 && video.videoWidth > 0) {
         if (fallbackTimer) window.clearTimeout(fallbackTimer);
@@ -863,12 +924,12 @@ function loadExportVideo(
 
     const loadTimeout = window.setTimeout(() => {
       if (settled) return;
-      if (video.readyState >= 1) {
+      if (video.readyState >= 2 && video.videoWidth > 0) {
         finalize();
       } else {
         onErr();
       }
-    }, 12000);
+    }, 25000);
 
     signal?.addEventListener('abort', onAbort, { once: true });
     video.addEventListener('canplay', onCanPlay);
@@ -921,7 +982,7 @@ function seekVideoDeterministic(
         video.addEventListener('canplay', onCanPlay);
       }
     };
-    const timer = window.setTimeout(finish, 220);
+    const timer = window.setTimeout(finish, 1500);
     video.addEventListener('seeked', onSeeked);
     video.addEventListener('error', finish, { once: true });
     video.currentTime = safeTarget;
@@ -1010,6 +1071,7 @@ const ANIMATED_FX_SET = new Set([
   'black-noise',
   'white-noise',
   'bw-dust-noise',
+  'black-noise-dust',
   'frame-electro',
   'black-fade',
 ]);
@@ -1100,6 +1162,8 @@ function isStaticFrameAtTime(
     }
     if (c.textConfig) {
       if (
+        (c.textConfig.lowerThirdVariant &&
+          (c.textConfig.socialPlatform || c.textConfig.lowerThirdBadgeIcon)) ||
         c.textConfig.captionWordHighlight ||
         (c.textConfig.captionActiveMode && c.textConfig.captionActiveMode !== 'none') ||
         c.textConfig.captionLineMode === 'word-by-word'
@@ -1114,7 +1178,11 @@ function isStaticFrameAtTime(
     if (c.keyframes && c.keyframes.length >= 2) {
       return { isStatic: false, signature };
     }
-    if (c.stickerConfig?.kind === 'audio-wave') {
+    if (
+      c.stickerConfig?.kind === 'audio-wave' ||
+      c.stickerConfig?.kind === 'social-lower-third' ||
+      c.stickerConfig?.kind === 'subscribe-btn'
+    ) {
       return { isStatic: false, signature };
     }
   }
@@ -1137,7 +1205,7 @@ export async function renderProjectVideo(params: {
   const {
     projectName,
     aspectRatio,
-    clips,
+    clips: rawClips,
     assets,
     settings,
     hiddenTracks,
@@ -1147,10 +1215,11 @@ export async function renderProjectVideo(params: {
     onProgress,
   } = params;
 
-  const totalDuration = clips.reduce((max, c) => Math.max(max, c.startTime + c.duration), 0);
+  const totalDuration = rawClips.reduce((max, c) => Math.max(max, c.startTime + c.duration), 0);
   if (totalDuration <= 0) {
     throw new Error('Timeline is empty. Add at least one clip before exporting.');
   }
+  const clips = expandCompoundClips(rawClips, { hiddenTracks, mutedTracks });
 
   const { width, height } = computeExportDimensions(aspectRatio, settings.resolution);
   const fps = settings.fps;
@@ -1359,6 +1428,7 @@ export async function renderProjectVideo(params: {
   }
 
   const mediaMap: LoadedMediaMap = new Map();
+  const exportBlobUrlsToRevoke: string[] = [];
   const isLargeImageProject = orderedImageAssetIds.length > 160;
   const initialImageBatch = isLargeImageProject
     ? orderedImageAssetIds.slice(0, 64)
@@ -1374,7 +1444,24 @@ export async function renderProjectVideo(params: {
     if (!asset || asset.type !== 'image') return Promise.resolve();
     const p = (async () => {
       try {
-        const img = await loadExportImage(asset.url);
+        let img: HTMLImageElement;
+        if (!asset.url || asset.url.startsWith('blob:stored-')) {
+          const recovered = await recoverAssetBlobFromStorage(asset.id);
+          if (!recovered) return;
+          const objUrl = URL.createObjectURL(recovered);
+          exportBlobUrlsToRevoke.push(objUrl);
+          img = await loadExportImage(objUrl);
+        } else {
+          try {
+            img = await loadExportImage(asset.url);
+          } catch {
+            const recovered = await recoverAssetBlobFromStorage(asset.id);
+            if (!recovered) return;
+            const objUrl = URL.createObjectURL(recovered);
+            exportBlobUrlsToRevoke.push(objUrl);
+            img = await loadExportImage(objUrl);
+          }
+        }
         const scaled = await preScaleBitmapForExport(
           img,
           width,
@@ -1513,7 +1600,22 @@ export async function renderProjectVideo(params: {
       ? Promise.all(
           videoAssetsToLoad.map(async (asset) => {
             try {
-              const vid = await loadExportVideo(asset.url, exportMediaHost, signal);
+              const playableUrl = await resolveExportVideoPlayableUrl(
+                asset,
+                signal,
+                exportBlobUrlsToRevoke
+              );
+              let vid: HTMLVideoElement;
+              try {
+                vid = await loadExportVideo(playableUrl, exportMediaHost, signal);
+              } catch (firstErr) {
+                if (signal.aborted) throw firstErr;
+                const recovered = await recoverAssetBlobFromStorage(asset.id);
+                if (!recovered) throw firstErr;
+                const objUrl = URL.createObjectURL(recovered);
+                exportBlobUrlsToRevoke.push(objUrl);
+                vid = await loadExportVideo(objUrl, exportMediaHost, signal);
+              }
               try {
                 vid.pause();
               } catch {
@@ -2067,7 +2169,8 @@ export async function renderProjectVideo(params: {
                   const videoEl = mediaMap.get(clip.assetId);
                   if (videoEl instanceof HTMLVideoElement) {
                     const clampedLocal = clamp(t - clip.startTime, 0, clip.duration);
-                    const mediaTime = clip.sourceOffset + clampedLocal * clip.speed;
+                    const effectiveLocal = clip.reversed ? Math.max(0, clip.duration - clampedLocal) : clampedLocal;
+                    const mediaTime = clip.sourceOffset + effectiveLocal * clip.speed;
                     seekPromises.push(seekVideoDeterministic(videoEl, mediaTime, seekTolerance));
                   }
                 }
@@ -2119,7 +2222,7 @@ export async function renderProjectVideo(params: {
                     const mediaTime =
                       el instanceof HTMLVideoElement && Number.isFinite(el.currentTime)
                         ? el.currentTime
-                        : clip.sourceOffset + clampedLocal * clip.speed;
+                        : clip.sourceOffset + (clip.reversed ? Math.max(0, clip.duration - clampedLocal) : clampedLocal) * clip.speed;
                     const srcW =
                       el instanceof HTMLVideoElement
                         ? el.videoWidth
@@ -2137,7 +2240,7 @@ export async function renderProjectVideo(params: {
                         prepareCutoutMatteForExport({
                           clipKey: `${clip.id}:${asset.id}`,
                           assetId: asset.id,
-                          assetType: asset.type,
+                          assetType: asset.type === 'compound' ? 'video' : asset.type,
                           source: el,
                           srcW,
                           srcH,
@@ -2154,7 +2257,7 @@ export async function renderProjectVideo(params: {
 
                 renderFrameToContext(ctx, width, height, t, frameWindowClips, assets, mediaMap, {
                   hideSelectionOutline: true,
-                  skipVideoSnapshotCache: true,
+                  skipVideoSnapshotCache: false,
                   fastExport: settings.quality === 'fast',
                   hiddenTracks,
                   trackOrder,
@@ -2387,6 +2490,14 @@ export async function renderProjectVideo(params: {
         el.close();
       }
     }
+    for (const objUrl of exportBlobUrlsToRevoke) {
+      try {
+        URL.revokeObjectURL(objUrl);
+      } catch {
+        // ignore
+      }
+    }
+    clearLastVideoFrameCache();
     exportMediaHost?.remove();
   }
 }
@@ -2416,7 +2527,7 @@ async function renderWithMediaRecorderFallback(params: {
     bitrate,
     totalDuration,
     totalFrames,
-    clips,
+    clips: rawClips,
     assets,
     hiddenTracks,
     mutedTracks,
@@ -2425,6 +2536,7 @@ async function renderWithMediaRecorderFallback(params: {
     onProgress,
     startTimeMs,
   } = params;
+  const clips = expandCompoundClips(rawClips, { hiddenTracks, mutedTracks });
 
   const canvas = document.createElement('canvas');
   canvas.width = width;
@@ -2574,7 +2686,9 @@ async function renderWithMediaRecorderFallback(params: {
           if (elapsedSec >= clip.startTime && elapsedSec < clip.startTime + clip.duration) {
             const videoEl = mediaMap.get(clip.assetId);
             if (videoEl instanceof HTMLVideoElement) {
-              const mediaTime = clip.sourceOffset + (elapsedSec - clip.startTime) * clip.speed;
+              const clampedLocal = clamp(elapsedSec - clip.startTime, 0, clip.duration);
+              const effectiveLocal = clip.reversed ? Math.max(0, clip.duration - clampedLocal) : clampedLocal;
+              const mediaTime = clip.sourceOffset + effectiveLocal * clip.speed;
               seeks.push(seekVideoDeterministic(videoEl, mediaTime, 0.025));
             }
           }
@@ -2594,7 +2708,7 @@ async function renderWithMediaRecorderFallback(params: {
         const mediaTime =
           el instanceof HTMLVideoElement && Number.isFinite(el.currentTime)
             ? el.currentTime
-            : clip.sourceOffset + (elapsedSec - clip.startTime) * clip.speed;
+            : clip.sourceOffset + (clip.reversed ? Math.max(0, clip.duration - clamp(elapsedSec - clip.startTime, 0, clip.duration)) : (elapsedSec - clip.startTime)) * clip.speed;
         const srcW =
           el instanceof HTMLVideoElement
             ? el.videoWidth
@@ -2612,7 +2726,7 @@ async function renderWithMediaRecorderFallback(params: {
             prepareCutoutMatteForExport({
               clipKey: `${clip.id}:${asset.id}`,
               assetId: asset.id,
-              assetType: asset.type,
+              assetType: asset.type === 'compound' ? 'video' : asset.type,
               source: el,
               srcW,
               srcH,
@@ -2707,7 +2821,7 @@ export async function prerenderProjectInBackground(params: {
   const {
     aspectRatio,
     fps,
-    clips,
+    clips: rawClips,
     assets,
     hiddenTracks,
     mutedTracks,
@@ -2715,8 +2829,9 @@ export async function prerenderProjectInBackground(params: {
     signal,
   } = params;
 
-  const totalDuration = clips.reduce((max, c) => Math.max(max, c.startTime + c.duration), 0);
+  const totalDuration = rawClips.reduce((max, c) => Math.max(max, c.startTime + c.duration), 0);
   if (totalDuration <= 0 || signal.aborted || activeForegroundExports > 0) return;
+  const clips = expandCompoundClips(rawClips, { hiddenTracks, mutedTracks });
 
   const profile = prerenderCache.getProfile();
   if (profile.quality === 'master') return;
@@ -3090,7 +3205,8 @@ export async function prerenderProjectInBackground(params: {
               const videoEl = mediaMap.get(clip.assetId);
               if (videoEl instanceof HTMLVideoElement) {
                 const clampedLocal = clamp(t - clip.startTime, 0, clip.duration);
-                const mediaTime = clip.sourceOffset + clampedLocal * clip.speed;
+                const effectiveLocal = clip.reversed ? Math.max(0, clip.duration - clampedLocal) : clampedLocal;
+                const mediaTime = clip.sourceOffset + effectiveLocal * clip.speed;
                 seekPromises.push(seekVideoDeterministic(videoEl, mediaTime, seekTolerance));
               }
             }
@@ -3132,7 +3248,7 @@ export async function prerenderProjectInBackground(params: {
                 const mediaTime =
                   el instanceof HTMLVideoElement && Number.isFinite(el.currentTime)
                     ? el.currentTime
-                    : clip.sourceOffset + clampedLocal * clip.speed;
+                    : clip.sourceOffset + (clip.reversed ? Math.max(0, clip.duration - clampedLocal) : clampedLocal) * clip.speed;
                 const srcW =
                   el instanceof HTMLVideoElement
                     ? el.videoWidth
@@ -3149,7 +3265,7 @@ export async function prerenderProjectInBackground(params: {
                   await prepareCutoutMatteForExport({
                     clipKey: `${clip.id}:${asset.id}`,
                     assetId: asset.id,
-                    assetType: asset.type,
+                    assetType: asset.type === 'compound' ? 'video' : asset.type,
                     source: el,
                     srcW,
                     srcH,

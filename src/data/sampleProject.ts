@@ -8,6 +8,7 @@ import {
   TrackId,
 } from '../types/editor';
 import { createSampleAmbientTrack } from '../utils/audioSynth';
+import { cloneCompoundChildren } from '../utils/compoundClips';
 import { uid } from '../utils/time';
 
 export const SAMPLE_IMAGES = {
@@ -60,6 +61,8 @@ export function createDefaultClipProps(
   const filterKey = asset.defaultFilterPreset ?? 'neutral';
   const filterVals = FILTER_PRESET_VALUES[filterKey];
 
+  const isCompoundAsset = asset.type === 'compound' || Boolean(asset.isCompound);
+
   return {
     id: uid('clip'),
     assetId: asset.id,
@@ -77,8 +80,12 @@ export function createDefaultClipProps(
     x: 0,
     y: 0,
     rotation: asset.defaultRotation ?? 0,
-    fadeIn: asset.defaultFadeIn ?? (asset.type === 'image' || asset.type === 'motion' ? 0.35 : 0.15),
-    fadeOut: asset.defaultFadeOut ?? (asset.type === 'image' || asset.type === 'motion' ? 0.35 : 0.15),
+    fadeIn:
+      asset.defaultFadeIn ??
+      (isCompoundAsset ? 0 : asset.type === 'image' || asset.type === 'motion' ? 0.35 : 0.15),
+    fadeOut:
+      asset.defaultFadeOut ??
+      (isCompoundAsset ? 0 : asset.type === 'image' || asset.type === 'motion' ? 0.35 : 0.15),
     kenBurns: asset.defaultKenBurns ?? (asset.type === 'image' ? 'zoom-in' : 'none'),
     filterPreset: filterKey,
     brightness: filterVals.brightness,
@@ -100,6 +107,12 @@ export function createDefaultClipProps(
     animationOutDuration: 0.5,
     animationCombo: asset.defaultAnimationCombo ?? 'none',
     animationIntensity: 75,
+    ...(isCompoundAsset
+      ? {
+          isCompound: true,
+          compoundChildren: cloneCompoundChildren(asset.compoundChildren ?? [], true),
+        }
+      : {}),
   };
 }
 

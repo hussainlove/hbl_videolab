@@ -361,20 +361,50 @@ export function splitScriptIntoCaptionCues(
   });
 }
 
+function estimateWordSyllables(word: string): number {
+  const clean = word.replace(/[^\p{L}\p{N}]/gu, '');
+  if (!clean) return 0.25;
+  // Numbers are spoken slightly slower per digit cluster
+  if (/^\d+$/.test(clean)) return Math.max(1, Math.min(4, clean.length * 0.75));
+  // Arabic / Urdu / Persian scripts: consonant skeleton length correlates closely with syllables
+  if (/[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/.test(clean)) {
+    const chars = Array.from(clean).length;
+    return Math.max(1, Math.round((chars / 2.2) * 10) / 10);
+  }
+  // Devanagari / Indic scripts
+  if (/[\u0900-\u0D7F]/.test(clean)) {
+    const chars = Array.from(clean).length;
+    return Math.max(1, Math.round((chars / 2.0) * 10) / 10);
+  }
+  // Latin (English / Roman Urdu / Spanish / etc.): vowel group heuristic
+  const lower = clean.toLowerCase();
+  if (lower.length <= 2) return 1;
+  const trimmed = lower.replace(/(?:[^laeiouy]es|ed|[^laeiouy]e)$/i, '').replace(/^y/, '');
+  const groups = trimmed.match(/[aeiouy]{1,2}/g);
+  return Math.max(1, groups ? groups.length : 1);
+}
+
 export function computeCueReadingWeight(text: string): number {
   const cleaned = text.trim();
   if (!cleaned) return 1;
   const isSpaceless = SPACELESS_SCRIPT_RE.test(cleaned) && !/\s/.test(cleaned);
-  const wordCount = isSpaceless
-    ? Math.max(1, Array.from(cleaned).length / 2)
-    : Math.max(1, cleaned.split(/\s+/).filter(Boolean).length);
+  let syllableSum = 0;
+  if (isSpaceless) {
+    syllableSum = Math.max(1, Array.from(cleaned).length / 1.45);
+  } else {
+    const words = cleaned.split(/\s+/).filter(Boolean);
+    for (const w of words) {
+      syllableSum += estimateWordSyllables(w);
+    }
+    syllableSum = Math.max(1, syllableSum);
+  }
   const charCount = Array.from(cleaned.replace(/\s+/g, '')).length;
-  // Blend spoken word count with character length + natural pause weight at punctuation
-  let weight = wordCount * 0.68 + charCount * 0.085;
+  // Blend spoken syllable count with character density + natural breath pause weight at punctuation
+  let weight = syllableSum * 0.56 + charCount * 0.055;
   if (/[.!?۔।؟！。]$/.test(cleaned)) {
-    weight += 0.65;
+    weight += 0.78;
   } else if (/[,;:،；、]$/.test(cleaned)) {
-    weight += 0.3;
+    weight += 0.36;
   }
   return Math.max(0.5, weight);
 }
@@ -845,6 +875,72 @@ export function alignScriptLinesToAudioEnvelope(
     }
   }
 
+  // Exact DP (Viterbi) pause-aware forced alignment when segment count >= line count
+  if (validSegments.length >= cleanedLines.length && validSegments.length <= 180) {
+    const N = cleanedLines.length;
+    const M = validSegments.length;
+    const segDurs = validSegments.map((s) => Math.max(0.15, s.endTime - s.startTime));
+    const totalSegDur = segDurs.reduce((a, b) => a + b, 0);
+    const cumSegDur: number[] = [0];
+    for (let j = 0; j < M; j++) cumSegDur.push(cumSegDur[j] + segDurs[j]);
+
+    const INF = 1e15;
+    // dp[i][j] = min cost aligning first i lines to first j segments
+    const dp: number[][] = Array.from({ length: N + 1 }, () => new Array(M + 1).fill(INF));
+    const prevIdx: number[][] = Array.from({ length: N + 1 }, () => new Array(M + 1).fill(0));
+    dp[0][0] = 0;
+
+    for (let i = 1; i <= N; i++) {
+      const targetFrac = weights[i - 1] / totalTextWeight;
+      const lineEndsSentence = /[.!?۔।؟！。]$/.test(cleanedLines[i - 1]);
+      for (let j = i; j <= M - (N - i); j++) {
+        for (let k = i - 1; k < j; k++) {
+          if (dp[i - 1][k] >= INF) continue;
+          const groupDur = cumSegDur[j] - cumSegDur[k];
+          const groupFrac = groupDur / Math.max(0.01, totalSegDur);
+          const relErr = (groupFrac - targetFrac) / Math.max(targetFrac, 0.04);
+          let cost = dp[i - 1][k] + relErr * relErr;
+          // Reward placing sentence endings right before a real silence pause
+          if (lineEndsSentence && j < M) {
+            const gapAfter = validSegments[j].startTime - validSegments[j - 1].endTime;
+            if (gapAfter >= 0.3) {
+              cost -= Math.min(0.45, gapAfter * 0.35);
+            }
+          }
+          // Slightly penalize splitting across a huge silence pause inside a single caption line
+          for (let g = k + 1; g < j; g++) {
+            const innerGap = validSegments[g].startTime - validSegments[g - 1].endTime;
+            if (innerGap > 0.75) {
+              cost += Math.min(0.8, (innerGap - 0.75) * 0.65);
+            }
+          }
+          if (cost < dp[i][j]) {
+            dp[i][j] = cost;
+            prevIdx[i][j] = k;
+          }
+        }
+      }
+    }
+
+    if (dp[N][M] < INF) {
+      const groups: Array<{ startIdx: number; endIdx: number }> = new Array(N);
+      let curJ = M;
+      for (let i = N; i >= 1; i--) {
+        const k = prevIdx[i][curJ];
+        groups[i - 1] = { startIdx: k, endIdx: curJ - 1 };
+        curJ = k;
+      }
+      const dpCues: CaptionCue[] = groups.map((g, i) => {
+        const startTime = Number(validSegments[g.startIdx].startTime.toFixed(2));
+        const endTime = Number(
+          Math.max(startTime + 0.2, validSegments[g.endIdx].endTime).toFixed(2)
+        );
+        return { startTime, endTime, text: cleanedLines[i] };
+      });
+      return closeShortCaptionGaps(dpCues, 0.45, 0.2);
+    }
+  }
+
   // First determine split boundaries (N - 1 internal boundaries between N lines)
   const usedPauseBoundarySet = new Set<number>();
   const splitStartTimes: number[] = [validSegments[0].startTime];
@@ -861,18 +957,21 @@ export function alignScriptLinesToAudioEnvelope(
       validSegments[validSegments.length - 1].endTime - remainingMin
     );
 
-    // Prefer snapping to a nearby real silence pause (> 0.35s) within the proportional weight window
+    // Prefer snapping to a nearby real silence pause (> 0.26s) within the proportional weight window
     let snappedBoundaryIdx = -1;
     let bestPauseDist = Number.POSITIVE_INFINITY;
+    const lineEndsSentence = /[.!?۔।؟！。]$/.test(cleanedLines[i]);
     const maxPauseSnapWeight = Math.max(
-      totalSpeechWeight * 0.08,
-      ((weights[i] + weights[i + 1]) * 0.5 / totalTextWeight) * totalSpeechWeight * 0.48
+      totalSpeechWeight * 0.09,
+      ((weights[i] + weights[i + 1]) * 0.5 / totalTextWeight) *
+        totalSpeechWeight *
+        (lineEndsSentence ? 0.62 : 0.48)
     );
 
     for (let bIdx = 0; bIdx < segBoundaries.length; bIdx++) {
       if (usedPauseBoundarySet.has(bIdx)) continue;
       const b = segBoundaries[bIdx];
-      if (b.gap <= 0.35) continue;
+      if (b.gap <= 0.26) continue;
       if (b.segEndTime < minPrevEnd || b.nextSegStartTime > maxAllowedEnd + 0.05) continue;
       const dist = Math.abs(b.weightAtEnd - targetSpeechW);
       if (dist <= maxPauseSnapWeight && dist < bestPauseDist) {
@@ -897,10 +996,89 @@ export function alignScriptLinesToAudioEnvelope(
 
   const cues: CaptionCue[] = cleanedLines.map((text, idx) => {
     const startTime = Number(splitStartTimes[idx].toFixed(2));
-    const endTime = Number(Math.max(startTime + 0.25, splitEndTimes[idx]).toFixed(2));
+    const nextRawStart =
+      idx < cleanedLines.length - 1 ? Number(splitStartTimes[idx + 1].toFixed(2)) : Number.POSITIVE_INFINITY;
+    const targetEnd = Number(Math.max(startTime + 0.18, splitEndTimes[idx]).toFixed(2));
+    const endTime = Number(
+      Math.max(startTime + 0.16, Math.min(nextRawStart, targetEnd)).toFixed(2)
+    );
     return { startTime, endTime, text };
   });
 
-  return closeShortCaptionGaps(cues, 0.45, 0.25);
+  return closeShortCaptionGaps(cues, 0.45, 0.18);
 }
+
+/** Shifts all caption cues forward/backward by deltaSeconds (e.g., -0.1s or +0.25s nudge). */
+export function shiftCaptionCues(cues: CaptionCue[], deltaSeconds: number): CaptionCue[] {
+  if (!Number.isFinite(deltaSeconds) || deltaSeconds === 0) return cues;
+  return cues.map((cue) => {
+    const duration = Math.max(0.2, cue.endTime - cue.startTime);
+    const nextStart = Math.max(0, Number((cue.startTime + deltaSeconds).toFixed(2)));
+    const nextEnd = Number((nextStart + duration).toFixed(2));
+    return { ...cue, startTime: nextStart, endTime: nextEnd };
+  });
+}
+
+/** Cleans whitespace, punctuation spacing, and smart-capitalizes Latin sentence starts. */
+export function autoCleanCaptionText(text: string): string {
+  if (!text) return '';
+  let out = text
+    .replace(/\r\n/g, '\n')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/\s+([,.;:!?])/g, '$1')
+    .replace(/([,.;:!?])(?=[^\s\d,.;:!?'")\]])/g, '$1 ')
+    .replace(/\bi\b/g, 'I')
+    .trim();
+
+  // Capitalize first Latin letter of sentence/line while leaving Urdu/Arabic/Hindi untouched
+  out = out.replace(/(^|[.!?]\s+|\n)([a-z])/g, (_, prefix: string, ch: string) => prefix + ch.toUpperCase());
+  return out;
+}
+
+/** Performs case-insensitive or case-sensitive literal Find & Replace inside caption text. */
+export function replaceCaptionText(
+  text: string,
+  find: string,
+  replaceWith: string,
+  matchCase = false
+): { text: string; count: number } {
+  if (!find) return { text, count: 0 };
+  const escaped = find.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(escaped, matchCase ? 'g' : 'gi');
+  let count = 0;
+  const next = text.replace(re, () => {
+    count += 1;
+    return replaceWith;
+  });
+  return { text: next, count };
+}
+
+/** Merges two adjacent caption cues into a single combined cue preserving full time span. */
+export function mergeAdjacentCaptionCues(a: CaptionCue, b: CaptionCue): CaptionCue {
+  const first = a.startTime <= b.startTime ? a : b;
+  const second = a.startTime <= b.startTime ? b : a;
+  return {
+    startTime: Number(Math.max(0, first.startTime).toFixed(2)),
+    endTime: Number(Math.max(first.startTime + 0.25, second.endTime).toFixed(2)),
+    text: `${first.text.trim()} ${second.text.trim()}`.replace(/\s+/g, ' ').trim(),
+  };
+}
+
+/** Splits a caption cue proportionally at the middle word boundary using syllable weights. */
+export function splitCaptionCueInHalf(cue: CaptionCue): [CaptionCue, CaptionCue] | null {
+  const words = cue.text.trim().split(/\s+/).filter(Boolean);
+  if (words.length < 2) return null;
+  const midWordIdx = Math.ceil(words.length / 2);
+  const leftText = words.slice(0, midWordIdx).join(' ');
+  const rightText = words.slice(midWordIdx).join(' ');
+  const wL = computeCueReadingWeight(leftText);
+  const wR = computeCueReadingWeight(rightText);
+  const dur = Math.max(0.4, cue.endTime - cue.startTime);
+  const splitPoint = Number((cue.startTime + dur * (wL / Math.max(0.1, wL + wR))).toFixed(2));
+  return [
+    { startTime: Number(cue.startTime.toFixed(2)), endTime: splitPoint, text: leftText },
+    { startTime: splitPoint, endTime: Number(cue.endTime.toFixed(2)), text: rightText },
+  ];
+}
+
 

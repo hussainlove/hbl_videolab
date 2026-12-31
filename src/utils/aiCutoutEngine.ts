@@ -54,11 +54,50 @@ const temporalVideoAlphaCache = new Map<
 >();
 const pendingVideoRmbgKeys = new Set<string>();
 const pendingVideoRmbgClipKeys = new Set<string>();
+const pendingVideoRmbgPromises = new Map<string, Promise<HTMLCanvasElement | null>>();
+const maskVisibleAlphaCache = new WeakMap<HTMLCanvasElement, boolean>();
 const nonHumanDetectedKeys = new Set<string>();
 const nonHumanVideoMissCount = new Map<string, number>();
 const sourceTransparencyCache = new Map<string, boolean>();
 const instantHeuristicMaskCache = new Map<string, HTMLCanvasElement>();
 let videoMatteSeq = 0;
+
+/**
+ * Verifies a cutout mask canvas actually contains visible foreground alpha (> 12)
+ * using a fast 10x10 sample grid, cached once per mask canvas instance so
+ * failed/empty segmentations never erase stock video clips to black.
+ */
+export function hasVisibleMaskAlpha(maskCanvas: HTMLCanvasElement | null | undefined): boolean {
+  if (!maskCanvas || maskCanvas.width <= 0 || maskCanvas.height <= 0) return false;
+  const cached = maskVisibleAlphaCache.get(maskCanvas);
+  if (cached !== undefined) return cached;
+  try {
+    const ctx = maskCanvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return true;
+    const w = maskCanvas.width;
+    const h = maskCanvas.height;
+    const img = ctx.getImageData(0, 0, w, h);
+    const data = img.data;
+    const stepX = Math.max(1, Math.floor(w / 12));
+    const stepY = Math.max(1, Math.floor(h / 12));
+    let hitCount = 0;
+    for (let y = Math.floor(stepY / 2); y < h; y += stepY) {
+      for (let x = Math.floor(stepX / 2); x < w; x += stepX) {
+        if (data[(y * w + x) * 4 + 3] > 14) {
+          hitCount++;
+          if (hitCount >= 2) {
+            maskVisibleAlphaCache.set(maskCanvas, true);
+            return true;
+          }
+        }
+      }
+    }
+    maskVisibleAlphaCache.set(maskCanvas, false);
+    return false;
+  } catch {
+    return true;
+  }
+}
 
 function buildInstantHeuristicCutoutMask(
   source: CanvasImageSource,
@@ -1023,7 +1062,8 @@ function triggerWorkerVideoFrameCutout(
   srcW: number,
   srcH: number,
   mediaTime: number,
-  cutoutModel: CutoutModelMode = 'auto'
+  cutoutModel: CutoutModelMode = 'auto',
+  waitForClipInflight = false
 ): Promise<HTMLCanvasElement | null> {
   const cached = videoFrameMatteCache.get(frameKey);
   if (cached && cached.modelUsed === 'rmbg') {
@@ -1034,7 +1074,11 @@ function triggerWorkerVideoFrameCutout(
     });
     return Promise.resolve(cached.maskCanvas);
   }
-  if (pendingVideoRmbgKeys.has(frameKey) || pendingVideoRmbgClipKeys.has(clipKey)) {
+  const existingFramePromise = pendingVideoRmbgPromises.get(frameKey);
+  if (existingFramePromise) {
+    return existingFramePromise;
+  }
+  if (!waitForClipInflight && pendingVideoRmbgClipKeys.has(clipKey)) {
     return Promise.resolve(null);
   }
 
@@ -1052,10 +1096,11 @@ function triggerWorkerVideoFrameCutout(
         : 'ORMBG Studio Video Cutout',
   });
 
-  return runWorkerSegment(pixels.rgba, pixels.width, pixels.height, enginePref)
+  const jobPromise = runWorkerSegment(pixels.rgba, pixels.width, pixels.height, enginePref)
     .then((res) => {
       pendingVideoRmbgKeys.delete(frameKey);
       pendingVideoRmbgClipKeys.delete(clipKey);
+      pendingVideoRmbgPromises.delete(frameKey);
       const maskCanvas = buildMaskCanvasFromAlphaBytes(res.alpha, res.width, res.height);
       if (maskCanvas) {
         cacheVideoMatte(frameKey, maskCanvas, mediaTime, 'rmbg');
@@ -1075,6 +1120,7 @@ function triggerWorkerVideoFrameCutout(
     .catch((err) => {
       pendingVideoRmbgKeys.delete(frameKey);
       pendingVideoRmbgClipKeys.delete(clipKey);
+      pendingVideoRmbgPromises.delete(frameKey);
       emitCutoutUpdate({
         state: 'error',
         engineLabel: 'AI Cutout Error',
@@ -1082,6 +1128,9 @@ function triggerWorkerVideoFrameCutout(
       });
       return null;
     });
+
+  pendingVideoRmbgPromises.set(frameKey, jobPromise);
+  return jobPromise;
 }
 
 /**
@@ -1264,7 +1313,8 @@ export function resolveCutoutMaskCanvas(params: {
     }
 
     // Real-time GPU MediaPipe Multiclass Hair+Portrait AI for video playback & scrubbing
-    if (cachedVideo && Math.abs(cachedVideo.mediaTime - mediaTime) < 0.025) {
+    const minCacheInterval = isLivePlayback ? 0.042 : 0.022;
+    if (cachedVideo && Math.abs(cachedVideo.mediaTime - mediaTime) < minCacheInterval) {
       cachedVideo.lastUsedSeq = ++videoMatteSeq;
       return cachedVideo.maskCanvas;
     }
@@ -1385,14 +1435,15 @@ export async function prepareCutoutMatteForExport(params: {
         srcW,
         srcH,
         mediaTime,
-        cutoutModel
+        cutoutModel,
+        true
       );
       return;
     }
 
     await ensureMediaPipeVideoSegmenter();
     const mask = resolveCutoutMaskCanvas({ ...params, isLivePlayback: false });
-    if (!mask && cutoutModel === 'auto') {
+    if ((!mask || !hasVisibleMaskAlpha(mask)) && cutoutModel !== 'portrait') {
       await triggerWorkerVideoFrameCutout(
         clipKey,
         rmbgFrameKey,
@@ -1400,7 +1451,8 @@ export async function prepareCutoutMatteForExport(params: {
         srcW,
         srcH,
         mediaTime,
-        cutoutModel
+        cutoutModel,
+        true
       );
     }
   }

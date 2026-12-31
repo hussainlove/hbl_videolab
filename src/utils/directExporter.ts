@@ -14,6 +14,8 @@ import {
   LoadedMediaMap,
   renderFrameToContext,
 } from './compositor';
+import { expandCompoundClips } from './compoundClips';
+import { prepareCutoutMatteForExport } from './aiCutoutEngine';
 import {
   collectOptimizedOverlayIntervals,
   computeBakedImagePrerenderKey,
@@ -52,6 +54,7 @@ const ANIMATED_VIDEO_SHADER_FX = new Set([
   'black-noise',
   'white-noise',
   'bw-dust-noise',
+  'black-noise-dust',
   'frame-electro',
   'mosaic',
   'mosaic-glass',
@@ -646,7 +649,7 @@ export async function exportProjectDirect(params: {
   const {
     projectName,
     aspectRatio,
-    clips,
+    clips: rawClips,
     assets,
     settings,
     hiddenTracks,
@@ -658,10 +661,11 @@ export async function exportProjectDirect(params: {
     onProgress,
   } = params;
 
-  const totalDuration = clips.reduce((max, c) => Math.max(max, c.startTime + c.duration), 0);
+  const totalDuration = rawClips.reduce((max, c) => Math.max(max, c.startTime + c.duration), 0);
   if (totalDuration <= 0) {
     throw new Error('Timeline is empty. Add at least one clip before exporting.');
   }
+  const clips = expandCompoundClips(rawClips, { hiddenTracks, mutedTracks });
 
   const { width, height } = computeExportDimensions(aspectRatio, settings.resolution);
   const fps = settings.fps;
@@ -817,7 +821,7 @@ export async function exportProjectDirect(params: {
         (clip.scale ?? 100) < 99.9 ||
         Math.abs(clip.x ?? 0) > 0.1 ||
         Math.abs(clip.y ?? 0) > 0.1;
-      const ext = hasAlphaBaked ? fastOverlayFmt.ext : 'jpg';
+      const ext = hasAlphaBaked ? 'png' : 'jpg';
       const bakeKey = `bake_${i}.${ext}`;
       const cacheKey = computeBakedImagePrerenderKey(clip, asset, width, height, ext);
       bakeKeyByClipIdx.set(i, { bakeKey, cacheKey, hasAlphaBaked });
@@ -1047,6 +1051,19 @@ export async function exportProjectDirect(params: {
             duration: 10,
           };
 
+          if (clip.bgRemovalCutout && img.naturalWidth > 0 && img.naturalHeight > 0) {
+            await prepareCutoutMatteForExport({
+              clipKey: `${clip.id}:${asset.id}`,
+              assetId: asset.id,
+              assetType: 'image',
+              source: img,
+              srcW: img.naturalWidth,
+              srcH: img.naturalHeight,
+              mediaTime: 0.5,
+              cutoutModel: clip.cutoutModel ?? 'auto',
+            });
+          }
+
           bakeCtx.clearRect(0, 0, width, height);
           renderFrameToContext(bakeCtx, width, height, 0.5, [neutralClip], [asset], tempMap, {
             hideSelectionOutline: true,
@@ -1055,11 +1072,11 @@ export async function exportProjectDirect(params: {
             skipBackgroundFill: hasAlphaBaked,
           });
 
-          const bakeMime = hasAlphaBaked ? fastOverlayFmt.mime : 'image/jpeg';
+          const bakeMime = hasAlphaBaked ? 'image/png' : 'image/jpeg';
           const bakeBlob = await canvasToBlob(
             bakeCanvas,
             bakeMime,
-            hasAlphaBaked ? fastOverlayFmt.quality : 0.92
+            hasAlphaBaked ? 1 : 0.92
           );
           await uploadBlobToExportJob(jobId, bakeKey, bakeBlob, signal, undefined, {
             key: bakeMeta.cacheKey,
@@ -1548,11 +1565,17 @@ interface PollAndDownloadParams {
   startTimeMs: number;
   signal: AbortSignal;
   notFoundRetries?: number;
+  initialMappedPercent?: number;
+  initialFrame?: number;
   emitProgress: (
     phase: RenderProgress['phase'],
     percent: number,
     extra?: Partial<RenderProgress>
   ) => void;
+}
+
+function mapServerExportPercent(serverPercent: number): number {
+  return clamp(Math.round(42 + (serverPercent / 100) * 56), 42, 98);
 }
 
 async function pollAndDownloadDirectExport(params: PollAndDownloadParams): Promise<ExportResult> {
@@ -1565,6 +1588,8 @@ async function pollAndDownloadDirectExport(params: PollAndDownloadParams): Promi
     startTimeMs,
     signal,
     notFoundRetries = 12,
+    initialMappedPercent = 42,
+    initialFrame = 0,
     emitProgress,
   } = params;
 
@@ -1574,11 +1599,11 @@ async function pollAndDownloadDirectExport(params: PollAndDownloadParams): Promi
 
   // Poll real FFmpeg encoding progress with resilient transient failure tolerance
   let encodePollStartedAt = performance.now();
-  let seenEncodingFrame = false;
+  let seenEncodingFrame = initialFrame > 0;
   let lastFpsSpeed = 0;
   let lastRealtimeFactor = 0;
-  let lastMappedPercent = 42;
-  let lastFrameCount = 0;
+  let lastMappedPercent = clamp(Math.round(initialMappedPercent), 42, 98);
+  let lastFrameCount = Math.max(0, Math.round(initialFrame));
   let lastOutputBytes = 0;
   let lastBitrateKbps = 0;
   let lastElapsedMs = 0;
@@ -1774,10 +1799,10 @@ async function pollAndDownloadDirectExport(params: PollAndDownloadParams): Promi
     const mappedPercent =
       st.status === 'done'
         ? 99
-        : clamp(Math.round(42 + (st.percent / 100) * 56), 42, 98);
+        : Math.max(lastMappedPercent, mapServerExportPercent(st.percent));
 
     lastMappedPercent = mappedPercent;
-    lastFrameCount = st.frame;
+    lastFrameCount = Math.max(lastFrameCount, st.frame);
     if (st.outputBytes && st.outputBytes > 0) lastOutputBytes = st.outputBytes;
     if (st.bitrateKbps && st.bitrateKbps > 0) lastBitrateKbps = st.bitrateKbps;
 
@@ -2046,9 +2071,20 @@ export async function resumeServerDirectExport(params: {
   totalDuration: number;
   settings: ExportSettings;
   signal: AbortSignal;
+  initialPercent?: number;
+  initialFrame?: number;
   onProgress: (progress: RenderProgress) => void;
 }): Promise<ExportResult> {
-  const { jobId, projectName, totalDuration, settings, signal, onProgress } = params;
+  const {
+    jobId,
+    projectName,
+    totalDuration,
+    settings,
+    signal,
+    initialPercent,
+    initialFrame,
+    onProgress,
+  } = params;
   const fps = settings.fps || 30;
   const bitrateMbps = clamp(
     settings.bitrateMbps && settings.bitrateMbps > 0
@@ -2059,6 +2095,15 @@ export async function resumeServerDirectExport(params: {
   );
   const totalFrames = Math.max(1, Math.ceil(Math.max(0.1, totalDuration) * fps));
   const startTimeMs = performance.now();
+
+  let seededPercent =
+    typeof initialPercent === 'number' && Number.isFinite(initialPercent) && initialPercent > 0
+      ? clamp(Math.round(initialPercent), 1, 98)
+      : 42;
+  let seededFrame =
+    typeof initialFrame === 'number' && Number.isFinite(initialFrame) && initialFrame > 0
+      ? Math.round(initialFrame)
+      : 0;
 
   const emitProgress = (
     phase: RenderProgress['phase'],
@@ -2081,9 +2126,12 @@ export async function resumeServerDirectExport(params: {
     });
   };
 
-  emitProgress('encoding', 42, {
-    stageLabel: 'Resuming export from checkpoint...',
-  });
+  if (seededPercent > 0) {
+    emitProgress('encoding', seededPercent, {
+      currentFrame: seededFrame,
+      stageLabel: 'Resuming export from checkpoint...',
+    });
+  }
 
   // Trigger server-side resume for paused/cancelled/interrupted checkpoints before polling status
   try {
@@ -2101,8 +2149,11 @@ export async function resumeServerDirectExport(params: {
         stageLabel?: string;
       }>(resumeRes, 'Export resume');
       if (parsed.ok && typeof parsed.data?.percent === 'number') {
-        emitProgress('encoding', Math.max(1, parsed.data.percent), {
-          currentFrame: parsed.data.frame ?? 0,
+        const mappedResumePct = mapServerExportPercent(parsed.data.percent);
+        seededPercent = Math.max(seededPercent, mappedResumePct);
+        seededFrame = Math.max(seededFrame, parsed.data.frame ?? 0);
+        emitProgress('encoding', seededPercent, {
+          currentFrame: seededFrame,
           stageLabel: parsed.data.stageLabel || 'Resuming export from checkpoint...',
         });
       }
@@ -2123,6 +2174,8 @@ export async function resumeServerDirectExport(params: {
     startTimeMs,
     signal,
     notFoundRetries: 10,
+    initialMappedPercent: seededPercent,
+    initialFrame: seededFrame,
     emitProgress,
   });
 }

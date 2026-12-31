@@ -3777,7 +3777,11 @@ async function startServer() {
         } else {
           chain.push('setpts=PTS-STARTPTS');
         }
-        chain.push(`trim=duration=${relDur.toFixed(4)}`, `fps=${fps}`);
+        chain.push(
+          'tpad=stop_mode=clone:stop_duration=2',
+          `trim=duration=${relDur.toFixed(4)}`,
+          `fps=${fps}`
+        );
       } else {
         inputArgs.push('-i', assetPath);
       }
@@ -4162,15 +4166,25 @@ async function startServer() {
   function buildTimeSlicesForExport(
     totalDuration: number,
     visualClips: DirectExportVisualClipPayload[],
-    overlays: DirectExportOverlayPayload[]
+    overlays: DirectExportOverlayPayload[],
+    fps = 30
   ): Array<{ start: number; end: number; visuals: DirectExportVisualClipPayload[]; overlays: DirectExportOverlayPayload[] }> {
     const MAX_SLICE_VISUALS = 16;
-    const isSimpleLowClipTimeline = visualClips.length <= 6 && overlays.length <= 140;
-    const MAX_SLICE_SEC = isSimpleLowClipTimeline ? 300 : 75;
+    const safeFps = Math.max(1, Number.isFinite(fps) && fps > 0 ? fps : 30);
+    // Keep checkpoints fine-grained so cancelling/resuming never loses minutes of work
+    // or restarts a single-clip video from 0%.
+    const MAX_SLICE_SEC =
+      totalDuration <= 12 ? 12 : totalDuration <= 120 ? 8 : totalDuration <= 600 ? 12 : 18;
 
     if (visualClips.length <= MAX_SLICE_VISUALS && totalDuration <= MAX_SLICE_SEC) {
       return [{ start: 0, end: totalDuration, visuals: visualClips, overlays }];
     }
+
+    const snapToFrame = (t: number): number => {
+      if (t <= 0) return 0;
+      if (t >= totalDuration) return totalDuration;
+      return clampNum(Math.round(t * safeFps) / safeFps, 0, totalDuration);
+    };
 
     const points = new Set<number>([0, totalDuration]);
     for (const c of visualClips) {
@@ -4183,7 +4197,10 @@ async function startServer() {
     let cursor = 0;
 
     while (cursor < totalDuration - 0.005) {
-      let bestEnd = Math.min(totalDuration, cursor + MAX_SLICE_SEC);
+      let bestEnd = snapToFrame(Math.min(totalDuration, cursor + MAX_SLICE_SEC));
+      if (bestEnd <= cursor + 0.5) {
+        bestEnd = Math.min(totalDuration, cursor + MAX_SLICE_SEC);
+      }
       for (let i = sortedPoints.length - 1; i >= 0; i--) {
         const pt = sortedPoints[i];
         if (pt > cursor + 2 && pt <= cursor + MAX_SLICE_SEC) {
@@ -4200,7 +4217,7 @@ async function startServer() {
       );
 
       while (sliceVisuals.length > MAX_SLICE_VISUALS && bestEnd - cursor > 1.0) {
-        const mid = cursor + (bestEnd - cursor) * 0.55;
+        const mid = snapToFrame(cursor + (bestEnd - cursor) * 0.55);
         let snapped = mid;
         for (const pt of sortedPoints) {
           if (pt > cursor + 0.5 && pt <= mid) {
@@ -4795,7 +4812,7 @@ async function startServer() {
                         await handle.close();
                       }
                     }
-                    if (transferred > 0) {
+                    if (transferred > 128) {
                       await fs.promises.rename(tmpPath, assetPath);
                       res.json({
                         ok: true,
@@ -4993,8 +5010,8 @@ async function startServer() {
       job.elapsedMs = Date.now() - job.startedAt;
       job.stage = 'audio';
       job.stageLabel = 'Mixing audio tracks...';
-      job.percent = Math.min(10, 5 + Math.round(frac * 5));
-      if (stats.totalSizeBytes > 0) job.outputBytes = stats.totalSizeBytes;
+      job.percent = Math.max(job.percent, Math.min(10, 5 + Math.round(frac * 5)));
+      if (stats.totalSizeBytes > 0) job.outputBytes = Math.max(job.outputBytes, stats.totalSizeBytes);
       if (stats.bitrateKbps > 0) job.bitrateKbps = stats.bitrateKbps;
     });
     return fs.existsSync(outPath) ? outPath : null;
@@ -5093,7 +5110,7 @@ async function startServer() {
         }
       }
 
-      const slices = buildTimeSlicesForExport(totalDuration, visualClips, overlays);
+      const slices = buildTimeSlicesForExport(totalDuration, visualClips, overlays, fps);
       const singleAc = audioClips.length === 1 ? audioClips[0] : null;
       const canInlineSingleAudio = Boolean(
         slices.length === 1 &&
@@ -5186,64 +5203,104 @@ async function startServer() {
       };
 
       if (slices.length === 1) {
-        job.stageLabel = 'Encoding H.264 video...';
-        await fs.promises.rm(outputTmpPath, { force: true }).catch(() => {});
-        const args = buildDirectSliceFfmpegArgs({
-          jobDir,
-          sliceIndex: 0,
-          sliceStart: 0,
-          sliceEnd: totalDuration,
-          totalDuration,
-          width,
-          height,
-          overlayScaleTarget,
-          fps,
-          bitrateK,
-          visualClips: slices[0].visuals,
-          overlays: slices[0].overlays,
-          emptyOverlayPngPath,
-          emptyOverlayWebpPath,
-          loopingOverlays,
-          audioPath,
-          inlineAudioClip,
-          videoDimensionsByKey,
-          outPath: outputTmpPath,
-        });
-        await runFfmpegSpawnWithProgress(args, totalDuration, fps, job, (frac, fpsVal, stats) => {
-          job.percent = Math.min(99, Math.max(5, Math.round(5 + frac * 94)));
-          applyEncodeMetrics(frac, fpsVal, stats, stats.parsedFrame);
-        });
-        if (job.cancelled) throw new Error('Export cancelled.');
-        await fs.promises.rename(outputTmpPath, outputPath);
+        const existingFullDur = isResume ? await probeValidMediaDurationSec(outputPath) : null;
+        const fullValidTol = Math.min(0.85, Math.max(0.15, totalDuration * 0.15));
+        if (existingFullDur !== null && existingFullDur >= Math.max(0.15, totalDuration - fullValidTol)) {
+          resumedFrameBase = totalFrames;
+          job.frame = totalFrames;
+          job.percent = 99;
+        } else {
+          job.stageLabel = 'Encoding H.264 video...';
+          await fs.promises.rm(outputTmpPath, { force: true }).catch(() => {});
+          const args = buildDirectSliceFfmpegArgs({
+            jobDir,
+            sliceIndex: 0,
+            sliceStart: 0,
+            sliceEnd: totalDuration,
+            totalDuration,
+            width,
+            height,
+            overlayScaleTarget,
+            fps,
+            bitrateK,
+            visualClips: slices[0].visuals,
+            overlays: slices[0].overlays,
+            emptyOverlayPngPath,
+            emptyOverlayWebpPath,
+            loopingOverlays,
+            audioPath,
+            inlineAudioClip,
+            videoDimensionsByKey,
+            outPath: outputTmpPath,
+          });
+          await runFfmpegSpawnWithProgress(args, totalDuration, fps, job, (frac, fpsVal, stats) => {
+            job.percent = Math.min(99, Math.max(5, Math.round(5 + frac * 94)));
+            applyEncodeMetrics(frac, fpsVal, stats, stats.parsedFrame);
+          });
+          if (job.cancelled) throw new Error('Export cancelled.');
+          await fs.promises.rename(outputTmpPath, outputPath);
+        }
       } else {
         const sliceFiles: string[] = [];
+        const validSliceMask: boolean[] = new Array(slices.length).fill(false);
         let completedBytes = 0;
+        let completedDuration = 0;
+        let skippedCount = 0;
+        let firstIncompleteIdx = -1;
+
         for (let i = 0; i < slices.length; i++) {
           if (job.cancelled) throw new Error('Export cancelled.');
           const sl = slices[i];
           const slPath = path.join(jobDir, `slice_${i}.mp4`);
-          const slTmpPath = path.join(jobDir, `slice_${i}.tmp.mp4`);
           sliceFiles.push(slPath);
           const slDur = Math.max(0.04, sl.end - sl.start);
+          const validTol = Math.min(0.85, slDur * 0.15);
 
           if (fs.existsSync(slPath)) {
             const probedDur = await probeValidMediaDurationSec(slPath);
-            if (probedDur !== null && probedDur >= Math.max(0.15, slDur - 0.85)) {
+            if (probedDur !== null && probedDur >= Math.max(0.15, slDur - validTol)) {
+              validSliceMask[i] = true;
               const st = fs.statSync(slPath);
               completedBytes += st.size;
-              const sliceEndFrac = clampNum(sl.end / Math.max(0.1, totalDuration), 0, 1);
-              resumedFrameBase = Math.max(resumedFrameBase, Math.round(sliceEndFrac * totalFrames));
-              job.frame = Math.max(job.frame, resumedFrameBase);
-              job.percent = Math.min(96, Math.max(5, Math.round(5 + sliceEndFrac * 91)));
-              job.outputBytes = Math.max(job.outputBytes, completedBytes);
-              job.stageLabel = `Resuming segment ${Math.min(slices.length, i + 2)}/${slices.length}...`;
-              writeDirectJobCheckpoint(job);
+              completedDuration += slDur;
+              skippedCount++;
               continue;
             }
           }
+          if (firstIncompleteIdx === -1) {
+            firstIncompleteIdx = i;
+          }
+        }
+
+        if (skippedCount > 0) {
+          const verifiedFrac = clampNum(completedDuration / Math.max(0.1, totalDuration), 0, 1);
+          resumedFrameBase = Math.round(verifiedFrac * totalFrames);
+          job.frame = Math.max(job.frame, resumedFrameBase);
+          job.percent = Math.min(
+            96,
+            Math.max(5, Math.round(5 + verifiedFrac * 91))
+          );
+          job.outputBytes = Math.max(job.outputBytes, completedBytes);
+          job.stageLabel =
+            firstIncompleteIdx >= 0
+              ? `Resuming segment ${firstIncompleteIdx + 1}/${slices.length}...`
+              : 'All segments verified — merging MP4...';
+          writeDirectJobCheckpoint(job, true);
+        }
+
+        for (let i = 0; i < slices.length; i++) {
+          if (job.cancelled) throw new Error('Export cancelled.');
+          if (validSliceMask[i]) continue;
+          const sl = slices[i];
+          const slPath = sliceFiles[i];
+          const slTmpPath = path.join(jobDir, `slice_${i}.tmp.mp4`);
+          const slDur = Math.max(0.04, sl.end - sl.start);
 
           await fs.promises.rm(slTmpPath, { force: true }).catch(() => {});
-          job.stageLabel = `Encoding segment ${i + 1}/${slices.length}...`;
+          job.stageLabel =
+            skippedCount > 0
+              ? `Resuming segment ${i + 1}/${slices.length}...`
+              : `Encoding segment ${i + 1}/${slices.length}...`;
           const args = buildDirectSliceFfmpegArgs({
             jobDir,
             sliceIndex: i,
@@ -5270,7 +5327,8 @@ async function startServer() {
               0,
               1
             );
-            job.percent = Math.min(96, Math.max(5, Math.round(5 + overallFrac * 91)));
+            const nextPercent = Math.min(96, Math.max(5, Math.round(5 + overallFrac * 91)));
+            job.percent = Math.max(job.percent, nextPercent);
             applyEncodeMetrics(overallFrac, fpsVal, {
               ...stats,
               totalSizeBytes: completedBytes + stats.totalSizeBytes,
@@ -5280,6 +5338,12 @@ async function startServer() {
           await fs.promises.rename(slTmpPath, slPath);
           if (fs.existsSync(slPath)) {
             completedBytes += fs.statSync(slPath).size;
+            const endFrac = clampNum(sl.end / Math.max(0.1, totalDuration), 0, 1);
+            job.frame = Math.max(job.frame, Math.round(endFrac * totalFrames));
+            job.percent = Math.max(
+              job.percent,
+              Math.min(96, Math.max(5, Math.round(5 + endFrac * 91)))
+            );
             job.outputBytes = completedBytes;
             writeDirectJobCheckpoint(job, true);
           }
@@ -5924,9 +5988,14 @@ async function startServer() {
       process.env.HBL_DIST_DIR?.trim(),
       path.resolve(__dirname, 'dist'),
       path.resolve(__dirname, '..', 'dist'),
+      path.resolve(__dirname, '..', '..', 'app.asar.unpacked', 'dist'),
       path.resolve(__dirname, '..', '..', 'app.asar', 'dist'),
     ].filter((p): p is string => Boolean(p));
-    const distPath = distCandidates.find((p) => fs.existsSync(p)) ?? distCandidates[0];
+    const distPath =
+      distCandidates.find((p) => fs.existsSync(path.join(p, 'index.html'))) ??
+      distCandidates.find((p) => fs.existsSync(p)) ??
+      distCandidates[0];
+    const indexHtmlPath = path.join(distPath, 'index.html');
     if (fs.existsSync(distPath)) {
       const assetsDir = path.join(distPath, 'assets');
       app.use(
@@ -5966,7 +6035,16 @@ async function startServer() {
           return;
         }
         res.setHeader('Cache-Control', 'no-cache');
-        res.sendFile(path.join(distPath, 'index.html'));
+        res.sendFile(indexHtmlPath, (err) => {
+          if (!err || res.headersSent) return;
+          fs.readFile(indexHtmlPath, 'utf8', (readErr, html) => {
+            if (readErr) {
+              res.status(500).type('text/plain').send('Failed to load HBL VidEdit index.html.');
+              return;
+            }
+            res.type('text/html; charset=utf-8').send(html);
+          });
+        });
       });
     }
   }

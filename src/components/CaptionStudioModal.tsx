@@ -31,11 +31,16 @@ import {
 } from '../types/editor';
 import {
   applyCaptionPresetToTextConfig,
+  autoCleanCaptionText,
   CaptionCue,
   getYForCaptionPosition,
+  mergeAdjacentCaptionCues,
   parseSrtOrVtt,
   rechunkCaptionCuesByWords,
+  replaceCaptionText,
   resolveActiveBoxTextColor,
+  shiftCaptionCues,
+  splitCaptionCueInHalf,
   splitScriptIntoCaptionCues,
 } from '../utils/captions';
 import { makeCaptionPresetStorageKey } from '../utils/effectsStorage';
@@ -75,6 +80,11 @@ interface CaptionStudioModalProps {
   onAutoDetectAudioCaptions: (targetLanguage: string, maxWordsPerCue: number) => Promise<void>;
   onOfflineWhisperCaptions: (targetLanguage: string, maxWordsPerCue: number) => Promise<void>;
   onOfflineSyncAudioCaptions: (scriptText?: string, maxWordsPerCue?: number) => Promise<void>;
+  onConvertTextScriptToCaptions?: (
+    scriptText: string,
+    cueSeconds?: number,
+    maxWordsPerCue?: number
+  ) => Promise<boolean>;
   onTranslateCaptions: (
     targetLanguage: string,
     scriptText?: string,
@@ -241,6 +251,7 @@ export function CaptionStudioModal({
   onAutoDetectAudioCaptions,
   onOfflineWhisperCaptions,
   onOfflineSyncAudioCaptions,
+  onConvertTextScriptToCaptions,
   onTranslateCaptions,
   isAutoCaptionLoading,
   autoCaptionStatus,
@@ -334,6 +345,158 @@ export function CaptionStudioModal({
   const [langSearch, setLangSearch] = useState('');
   const [presetSearch, setPresetSearch] = useState('');
   const [fontSearch, setFontSearch] = useState('');
+  const [showFindReplace, setShowFindReplace] = useState(false);
+  const [findQuery, setFindQuery] = useState('');
+  const [replaceQuery, setReplaceQuery] = useState('');
+  const [tapSyncActive, setTapSyncActive] = useState(false);
+  const [tapSyncIdx, setTapSyncIdx] = useState(0);
+  const tapSyncBaseMsRef = useRef<number>(0);
+  const tapSyncMarksRef = useRef<number[]>([]);
+
+  const sortedCaptionCuesForTools = [...captionClips].sort((a, b) => a.startTime - b.startTime);
+
+  const handleNudgeAllCaptions = (deltaSec: number) => {
+    if (sortedCaptionCuesForTools.length === 0) return;
+    const rawCues: CaptionCue[] = sortedCaptionCuesForTools.map((c) => ({
+      startTime: c.startTime,
+      endTime: c.startTime + c.duration,
+      text: (c.textConfig?.text ?? c.name ?? '').trim(),
+    }));
+    const shifted = shiftCaptionCues(rawCues, deltaSec);
+    onGenerateCaptions(shifted, { ...defaultCaptionConfig, isCaption: true }, false, true);
+    const sign = deltaSec > 0 ? '+' : '';
+    setLocalNotice(`Shifted all ${shifted.length} captions by ${sign}${deltaSec.toFixed(2)}s`);
+  };
+
+  const handleAutoCleanAllCaptions = () => {
+    if (sortedCaptionCuesForTools.length > 0) {
+      let cleanedCount = 0;
+      for (const c of sortedCaptionCuesForTools) {
+        const cur = c.textConfig?.text ?? c.name ?? '';
+        const cleaned = autoCleanCaptionText(cur);
+        if (cleaned !== cur) {
+          onUpdateCaptionText?.(c.id, cleaned);
+          cleanedCount += 1;
+        }
+      }
+      setLocalNotice(
+        cleanedCount > 0
+          ? `Cleaned spacing & capitalization on ${cleanedCount} caption${cleanedCount === 1 ? '' : 's'}.`
+          : 'All caption lines are already clean.'
+      );
+    } else if (captionScript.trim()) {
+      setCaptionScript(autoCleanCaptionText(captionScript));
+      setLocalNotice('Cleaned script text spacing & capitalization.');
+    }
+  };
+
+  const handleApplyFindReplace = () => {
+    if (!findQuery) return;
+    let totalReplaced = 0;
+    if (sortedCaptionCuesForTools.length > 0) {
+      for (const c of sortedCaptionCuesForTools) {
+        const cur = c.textConfig?.text ?? c.name ?? '';
+        const res = replaceCaptionText(cur, findQuery, replaceQuery, false);
+        if (res.count > 0) {
+          onUpdateCaptionText?.(c.id, res.text);
+          totalReplaced += res.count;
+        }
+      }
+    }
+    if (captionScript) {
+      const sRes = replaceCaptionText(captionScript, findQuery, replaceQuery, false);
+      if (sRes.count > 0) {
+        setCaptionScript(sRes.text);
+        totalReplaced += sRes.count;
+      }
+    }
+    setLocalNotice(
+      totalReplaced > 0
+        ? `Replaced ${totalReplaced} occurrence${totalReplaced === 1 ? '' : 's'} of "${findQuery}".`
+        : `No matches found for "${findQuery}".`
+    );
+  };
+
+  const handleResyncExistingCaptionsToAudio = () => {
+    if (sortedCaptionCuesForTools.length === 0) return;
+    const combinedText = sortedCaptionCuesForTools
+      .map((c) => (c.textConfig?.text ?? c.name ?? '').trim())
+      .filter(Boolean)
+      .join('\n');
+    if (!combinedText) return;
+    setLocalNotice(`Re-syncing ${sortedCaptionCuesForTools.length} captions precisely to audio pauses...`);
+    void onOfflineSyncAudioCaptions(combinedText, wordsPerCue);
+  };
+
+  const handleSplitCaptionCue = (clipId: string) => {
+    const idx = sortedCaptionCuesForTools.findIndex((c) => c.id === clipId);
+    if (idx < 0) return;
+    const allCues: CaptionCue[] = sortedCaptionCuesForTools.map((c) => ({
+      startTime: c.startTime,
+      endTime: c.startTime + c.duration,
+      text: (c.textConfig?.text ?? c.name ?? '').trim(),
+    }));
+    const parts = splitCaptionCueInHalf(allCues[idx]);
+    if (!parts) {
+      setLocalNotice('Need at least 2 words in a caption cue to split it.');
+      return;
+    }
+    allCues.splice(idx, 1, parts[0], parts[1]);
+    onGenerateCaptions(allCues, { ...defaultCaptionConfig, isCaption: true }, false, true);
+    setLocalNotice('Split caption cue into two synced lines.');
+  };
+
+  const handleMergeCaptionCueNext = (clipId: string) => {
+    const idx = sortedCaptionCuesForTools.findIndex((c) => c.id === clipId);
+    if (idx < 0 || idx >= sortedCaptionCuesForTools.length - 1) return;
+    const allCues: CaptionCue[] = sortedCaptionCuesForTools.map((c) => ({
+      startTime: c.startTime,
+      endTime: c.startTime + c.duration,
+      text: (c.textConfig?.text ?? c.name ?? '').trim(),
+    }));
+    const merged = mergeAdjacentCaptionCues(allCues[idx], allCues[idx + 1]);
+    allCues.splice(idx, 2, merged);
+    onGenerateCaptions(allCues, { ...defaultCaptionConfig, isCaption: true }, false, true);
+    setLocalNotice('Merged two adjacent caption cues.');
+  };
+
+  const handleStartTapSync = () => {
+    if (sortedCaptionCuesForTools.length === 0) return;
+    tapSyncBaseMsRef.current = performance.now();
+    tapSyncMarksRef.current = [];
+    setTapSyncIdx(0);
+    setTapSyncActive(true);
+    setLocalNotice('Tap-Sync active: press the Tap button each time the next caption line starts.');
+  };
+
+  const handleRecordTapSyncBeat = () => {
+    if (!tapSyncActive || sortedCaptionCuesForTools.length === 0) return;
+    const elapsedSec = Math.max(0, (performance.now() - tapSyncBaseMsRef.current) / 1000);
+    const baseStart = Math.max(0, currentTime || 0);
+    const stamp = Number((baseStart + elapsedSec).toFixed(2));
+    tapSyncMarksRef.current.push(stamp);
+    const nextIdx = tapSyncIdx + 1;
+    if (nextIdx >= sortedCaptionCuesForTools.length) {
+      const marks = tapSyncMarksRef.current;
+      const updated: CaptionCue[] = sortedCaptionCuesForTools.map((c, i) => {
+        const s = marks[i] ?? c.startTime;
+        const nextS = marks[i + 1];
+        const dur = Math.max(0.4, c.duration);
+        const e = nextS && nextS > s + 0.25 ? nextS : Number((s + dur).toFixed(2));
+        return {
+          startTime: Number(s.toFixed(2)),
+          endTime: Number(e.toFixed(2)),
+          text: (c.textConfig?.text ?? c.name ?? '').trim(),
+        };
+      });
+      onGenerateCaptions(updated, { ...defaultCaptionConfig, isCaption: true }, false, true);
+      setTapSyncActive(false);
+      setTapSyncIdx(0);
+      setLocalNotice(`Applied manual Tap-Sync timing to ${updated.length} captions.`);
+    } else {
+      setTapSyncIdx(nextIdx);
+    }
+  };
 
   useEffect(() => {
     if (!isOpen) return;
@@ -681,14 +844,42 @@ export function CaptionStudioModal({
           />
 
           {/* Generated Captions Rewrite List directly below the modal preview */}
-          {captionClips.length > 0 && showCapSection('generated captions click rewrite cues edit') && (
+          {captionClips.length > 0 && showCapSection('generated captions click rewrite cues edit sync nudge replace clean') && (
             <div className="p-3 rounded-xl bg-[#090C13] border border-sky-400/25 space-y-2">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-sky-200 flex items-center gap-1.5">
                   <Captions className="w-3.5 h-3.5 text-sky-400" />
-                  <span>Generated Captions ({captionClips.length}) — Click &amp; Rewrite</span>
+                  <span>Generated Captions ({captionClips.length}) — Edit &amp; Sync</span>
                 </span>
-                <div className="flex items-center gap-2 w-full sm:w-auto">
+                <div className="flex flex-wrap items-center gap-1.5 w-full sm:w-auto">
+                  <button
+                    type="button"
+                    disabled={isAutoCaptionLoading}
+                    onClick={handleResyncExistingCaptionsToAudio}
+                    title="Re-align all existing caption text precisely to detected voice pauses & energy valleys"
+                    className="glow-btn px-2 py-1 rounded-md bg-teal-500/20 hover:bg-teal-500/35 border border-teal-400/45 text-[10.5px] font-semibold text-teal-100 whitespace-nowrap disabled:opacity-40"
+                  >
+                    Re-Sync Audio
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleAutoCleanAllCaptions}
+                    title="Fix double spaces, punctuation spacing & capitalize sentence starts"
+                    className="glow-btn px-2 py-1 rounded-md bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.12] text-[10.5px] font-medium text-slate-200 whitespace-nowrap"
+                  >
+                    Clean
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowFindReplace((v) => !v)}
+                    className={`glow-btn px-2 py-1 rounded-md border text-[10.5px] font-medium whitespace-nowrap ${
+                      showFindReplace
+                        ? 'bg-sky-500/25 border-sky-400/50 text-sky-100'
+                        : 'bg-white/[0.05] hover:bg-white/[0.1] border-white/[0.12] text-slate-200'
+                    }`}
+                  >
+                    Replace
+                  </button>
                   {captionClips.length >= 2 && onRemoveCaptionGaps && (
                     <button
                       type="button"
@@ -697,22 +888,95 @@ export function CaptionStudioModal({
                         setLocalNotice('Removed gaps between all captions.');
                       }}
                       title="Remove blank gaps between consecutive caption clips"
-                      className="glow-btn px-2.5 py-1 rounded-md bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/35 text-[11px] font-medium text-sky-200 whitespace-nowrap shrink-0"
+                      className="glow-btn px-2 py-1 rounded-md bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/35 text-[10.5px] font-medium text-sky-200 whitespace-nowrap shrink-0"
                     >
-                      Remove Gaps
+                      Close Gaps
                     </button>
                   )}
-                  <div className="flex-1 sm:w-52">
+                  <div className="flex-1 sm:w-44">
                     <CaptionSearchInput
                       value={cueSearch}
                       onChange={setCueSearch}
-                      placeholder="Search caption cues..."
+                      placeholder="Search cues..."
                     />
                   </div>
                 </div>
               </div>
-              <div className="max-h-40 overflow-y-auto studio-scroll pr-1 space-y-1.5">
-                {captionClips
+
+              {/* Global Timing Nudge + Tap-to-Sync strip */}
+              <div className="flex flex-wrap items-center justify-between gap-2 px-2 py-1.5 rounded-lg bg-[#07090F] border border-white/[0.07]">
+                <div className="flex items-center gap-1 flex-wrap">
+                  <span className="text-[10px] font-medium text-slate-400 mr-1">Sync Nudge:</span>
+                  {[-0.5, -0.1, 0.1, 0.5].map((d) => (
+                    <button
+                      key={d}
+                      type="button"
+                      onClick={() => handleNudgeAllCaptions(d)}
+                      className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-white/[0.04] hover:bg-teal-500/20 border border-white/[0.08] hover:border-teal-400/40 text-slate-200"
+                      title={`Shift all captions ${d > 0 ? 'later' : 'earlier'} by ${Math.abs(d)}s`}
+                    >
+                      {d > 0 ? `+${d}s` : `${d}s`}
+                    </button>
+                  ))}
+                </div>
+                {tapSyncActive ? (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={handleRecordTapSyncBeat}
+                      className="px-2.5 py-0.5 rounded bg-amber-500/30 hover:bg-amber-500/45 border border-amber-400/60 text-[10.5px] font-semibold text-amber-100"
+                    >
+                      Tap Cue #{tapSyncIdx + 1}/{sortedCaptionCuesForTools.length}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTapSyncActive(false)}
+                      className="px-1.5 py-0.5 rounded bg-white/[0.06] text-[10px] text-slate-300 hover:text-white"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleStartTapSync}
+                    className="px-2 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/35 text-[10px] font-medium text-amber-200"
+                    title="Stamp exact timing for each caption line manually in real time"
+                  >
+                    Tap-to-Sync
+                  </button>
+                )}
+              </div>
+
+              {showFindReplace && (
+                <div className="flex flex-wrap items-center gap-1.5 p-2 rounded-lg bg-[#07090F] border border-sky-400/25">
+                  <input
+                    type="text"
+                    value={findQuery}
+                    onChange={(e) => setFindQuery(e.target.value)}
+                    placeholder="Find word..."
+                    className="flex-1 min-w-[110px] px-2 py-1 text-[11px] text-slate-100 bg-[#0D1119] border border-white/[0.12] rounded focus:outline-none focus:border-sky-400"
+                  />
+                  <input
+                    type="text"
+                    value={replaceQuery}
+                    onChange={(e) => setReplaceQuery(e.target.value)}
+                    placeholder="Replace with..."
+                    className="flex-1 min-w-[110px] px-2 py-1 text-[11px] text-slate-100 bg-[#0D1119] border border-white/[0.12] rounded focus:outline-none focus:border-sky-400"
+                  />
+                  <button
+                    type="button"
+                    disabled={!findQuery}
+                    onClick={handleApplyFindReplace}
+                    className="px-2.5 py-1 rounded bg-sky-500/25 hover:bg-sky-500/40 border border-sky-400/45 text-[10.5px] font-semibold text-sky-100 disabled:opacity-40"
+                  >
+                    Replace All
+                  </button>
+                </div>
+              )}
+
+              <div className="max-h-44 overflow-y-auto studio-scroll pr-1 space-y-1.5">
+                {sortedCaptionCuesForTools
                   .filter((clip) => {
                     if (!cueNeedle) return true;
                     const textVal = (clip.textConfig?.text ?? clip.name).toLowerCase();
@@ -722,59 +986,85 @@ export function CaptionStudioModal({
                     );
                   })
                   .map((clip, idx) => {
-                  const isCurrent =
-                    currentTime >= clip.startTime && currentTime < clip.startTime + clip.duration;
-                  const isFocused = focusedCueId === clip.id;
-                  const textVal = clip.textConfig?.text ?? clip.name;
-                  return (
-                    <div
-                      key={clip.id}
-                      className={`flex items-center gap-2 px-2 py-1.5 rounded-lg border transition-colors ${
-                        isFocused || isCurrent
-                          ? 'bg-sky-500/12 border-sky-400/45'
-                          : 'bg-[#121621] border-white/[0.06] hover:border-white/[0.14]'
-                      }`}
-                    >
-                      <span className="text-[10px] font-mono text-slate-500 w-5 text-right shrink-0">
-                        {idx + 1}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setFocusedCueId(clip.id);
-                          onSeek?.(clip.startTime + 0.05);
-                        }}
-                        className={`text-[10px] font-mono px-1.5 py-0.5 rounded border shrink-0 ${
-                          isCurrent
-                            ? 'bg-sky-500/25 border-sky-400/50 text-sky-100'
-                            : 'bg-[#07090F] border-white/[0.08] text-slate-300 hover:text-white'
+                    const isCurrent =
+                      currentTime >= clip.startTime && currentTime < clip.startTime + clip.duration;
+                    const isFocused = focusedCueId === clip.id;
+                    const isTapTarget = tapSyncActive && idx === tapSyncIdx;
+                    const textVal = clip.textConfig?.text ?? clip.name;
+                    const hasMultipleWords = textVal.trim().split(/\s+/).filter(Boolean).length >= 2;
+                    return (
+                      <div
+                        key={clip.id}
+                        className={`flex items-center gap-1.5 px-2 py-1.5 rounded-lg border transition-colors ${
+                          isTapTarget
+                            ? 'bg-amber-500/18 border-amber-400/60'
+                            : isFocused || isCurrent
+                              ? 'bg-sky-500/12 border-sky-400/45'
+                              : 'bg-[#121621] border-white/[0.06] hover:border-white/[0.14]'
                         }`}
-                        title={`Preview & jump to ${formatShortTime(clip.startTime)}`}
                       >
-                        {formatShortTime(clip.startTime)}
-                      </button>
-                      <input
-                        type="text"
-                        dir="auto"
-                        value={textVal}
-                        onFocus={() => setFocusedCueId(clip.id)}
-                        onChange={(e) => onUpdateCaptionText?.(clip.id, e.target.value)}
-                        placeholder="Rewrite caption..."
-                        className="flex-1 min-w-0 px-2 py-1 text-xs text-slate-100 bg-[#07090F] border border-white/[0.1] focus:border-sky-400 rounded focus:outline-none"
-                      />
-                      {onDeleteCaptionCue && (
+                        <span className="text-[10px] font-mono text-slate-500 w-5 text-right shrink-0">
+                          {idx + 1}
+                        </span>
                         <button
                           type="button"
-                          onClick={() => onDeleteCaptionCue(clip.id)}
-                          className="p-1 text-slate-500 hover:text-rose-400 rounded shrink-0"
-                          title="Delete caption cue"
+                          onClick={() => {
+                            setFocusedCueId(clip.id);
+                            onSeek?.(clip.startTime + 0.05);
+                          }}
+                          className={`text-[10px] font-mono px-1.5 py-0.5 rounded border shrink-0 ${
+                            isCurrent
+                              ? 'bg-sky-500/25 border-sky-400/50 text-sky-100'
+                              : 'bg-[#07090F] border-white/[0.08] text-slate-300 hover:text-white'
+                          }`}
+                          title={`Jump to ${formatShortTime(clip.startTime)} – ${formatShortTime(
+                            clip.startTime + clip.duration
+                          )}`}
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
+                          {formatShortTime(clip.startTime)}
                         </button>
-                      )}
-                    </div>
-                  );
-                })}
+                        <input
+                          type="text"
+                          dir="auto"
+                          value={textVal}
+                          onFocus={() => setFocusedCueId(clip.id)}
+                          onChange={(e) => onUpdateCaptionText?.(clip.id, e.target.value)}
+                          placeholder="Rewrite caption..."
+                          className="flex-1 min-w-0 px-2 py-1 text-xs text-slate-100 bg-[#07090F] border border-white/[0.1] focus:border-sky-400 rounded focus:outline-none"
+                        />
+                        {hasMultipleWords && (
+                          <button
+                            type="button"
+                            onClick={() => handleSplitCaptionCue(clip.id)}
+                            className="px-1.5 py-0.5 text-[9.5px] font-medium rounded bg-white/[0.05] hover:bg-sky-500/25 text-slate-300 hover:text-sky-100 border border-white/[0.08] shrink-0"
+                            title="Split cue in half proportionally"
+                          >
+                            Split
+                          </button>
+                        )}
+                        {idx < sortedCaptionCuesForTools.length - 1 && (
+                          <button
+                            type="button"
+                            onClick={() => handleMergeCaptionCueNext(clip.id)}
+                            className="px-1.5 py-0.5 text-[9.5px] font-medium rounded bg-white/[0.05] hover:bg-teal-500/25 text-slate-300 hover:text-teal-100 border border-white/[0.08] shrink-0"
+                            title="Merge with next caption line"
+                          >
+                            Merge
+                          </button>
+                        )}
+                        {onDeleteCaptionCue && (
+                          <button
+                            type="button"
+                            onClick={() => onDeleteCaptionCue(clip.id)}
+                            className="p-1 text-slate-500 hover:text-rose-400 rounded shrink-0"
+                            title="Delete caption cue"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
               </div>
             </div>
           )}
@@ -1120,10 +1410,24 @@ export function CaptionStudioModal({
                   </button>
                   <button
                     type="button"
-                    disabled={!captionScript.trim()}
-                    onClick={() => {
+                    disabled={!captionScript.trim() || isAutoCaptionLoading}
+                    onClick={async () => {
                       const detected = detectTextLanguage(captionScript);
                       ensureScriptFontLoaded(captionScript);
+                      if (onConvertTextScriptToCaptions) {
+                        const ok = await onConvertTextScriptToCaptions(
+                          captionScript,
+                          cueSeconds,
+                          wordsPerCue
+                        );
+                        if (ok) {
+                          setLocalNotice(
+                            `Converted ${detected.languageName} script to captions`
+                          );
+                          setCaptionScript('');
+                        }
+                        return;
+                      }
                       const cues = splitScriptIntoCaptionCues(
                         captionScript,
                         0,
@@ -1251,6 +1555,17 @@ export function CaptionStudioModal({
                       onGenerateCaptions(parsed, langConfig, false);
                       setLocalNotice(
                         `Imported ${parsed.length} ${detected.languageName} cues from ${file.name}`
+                      );
+                    } else if (onConvertTextScriptToCaptions && raw.trim().length > 0) {
+                      const ok = await onConvertTextScriptToCaptions(
+                        raw,
+                        cueSeconds,
+                        wordsPerCue
+                      );
+                      setLocalNotice(
+                        ok
+                          ? `Converted ${file.name} into synced ${detected.languageName} captions`
+                          : 'No valid captions found in file.'
                       );
                     } else {
                       const cues = splitScriptIntoCaptionCues(raw, 0, cueSeconds, wordsPerCue);

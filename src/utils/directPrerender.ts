@@ -12,6 +12,7 @@ import {
   LoadedMediaMap,
   renderFrameToContext,
 } from './compositor';
+import { expandCompoundClips } from './compoundClips';
 import { computeExportDimensions, loadExportImage } from './exporter';
 import { ensureScriptFontLoaded } from './languageSupport';
 import { recoverAssetBlobFromStorage } from './projectStorage';
@@ -217,15 +218,23 @@ export function collectOptimizedOverlayIntervals(
           }
         }
       }
-      const enterDur = Math.min(0.45, clip.duration * 0.3);
-      if (!hasWordActive && !massiveTimeline && cfg.animation && cfg.animation !== 'none' && enterDur > 0.08) {
-        const animSteps = ultraDenseTimeline
-          ? 2
-          : denseTimeline
-          ? 3
-          : Math.max(4, Math.ceil(enterDur * 10));
+      if (cfg.lowerThirdVariant && (cfg.socialPlatform || cfg.lowerThirdBadgeIcon)) {
+        const animRate = massiveTimeline ? 4 : denseTimeline ? 7 : 15;
+        const animSteps = Math.max(6, Math.ceil(clip.duration * animRate));
         for (let k = 1; k < animSteps; k++) {
-          points.add(Number(clamp(start + (k / animSteps) * enterDur, start, end).toFixed(4)));
+          points.add(Number(clamp(start + (k / animSteps) * clip.duration, start, end).toFixed(4)));
+        }
+      } else {
+        const enterDur = Math.min(0.45, clip.duration * 0.3);
+        if (!hasWordActive && !massiveTimeline && cfg.animation && cfg.animation !== 'none' && enterDur > 0.08) {
+          const animSteps = ultraDenseTimeline
+            ? 2
+            : denseTimeline
+            ? 3
+            : Math.max(4, Math.ceil(enterDur * 10));
+          for (let k = 1; k < animSteps; k++) {
+            points.add(Number(clamp(start + (k / animSteps) * enterDur, start, end).toFixed(4)));
+          }
         }
       }
     } else if (clip.stickerConfig?.kind === 'audio-wave') {
@@ -233,6 +242,15 @@ export function collectOptimizedOverlayIntervals(
       const waveSteps = Math.max(4, Math.ceil(clip.duration * waveRate));
       for (let k = 1; k < waveSteps; k++) {
         points.add(Number(clamp(start + (k / waveSteps) * clip.duration, start, end).toFixed(4)));
+      }
+    } else if (
+      clip.stickerConfig?.kind === 'social-lower-third' ||
+      clip.stickerConfig?.kind === 'subscribe-btn'
+    ) {
+      const animRate = massiveTimeline ? 4 : denseTimeline ? 7 : 15;
+      const animSteps = Math.max(6, Math.ceil(clip.duration * animRate));
+      for (let k = 1; k < animSteps; k++) {
+        points.add(Number(clamp(start + (k / animSteps) * clip.duration, start, end).toFixed(4)));
       }
     }
   }
@@ -689,7 +707,7 @@ export async function runDirectBackgroundPrerender(params: {
   const {
     aspectRatio,
     resolution = '1080p',
-    clips,
+    clips: rawClips,
     assets,
     hiddenTracks,
     mutedTracks,
@@ -698,11 +716,12 @@ export async function runDirectBackgroundPrerender(params: {
     onStatus,
   } = params;
 
-  const totalDuration = clips.reduce((max, c) => Math.max(max, c.startTime + c.duration), 0);
+  const totalDuration = rawClips.reduce((max, c) => Math.max(max, c.startTime + c.duration), 0);
   if (totalDuration <= 0 || signal.aborted) {
     onStatus?.({ state: 'idle', percent: 0, readyItems: 0, totalItems: 0, label: '' });
     return;
   }
+  const clips = expandCompoundClips(rawClips, { hiddenTracks, mutedTracks });
 
   try {
     const healthRes = await fetchWithTimeout('/api/health', undefined, signal, 8000);

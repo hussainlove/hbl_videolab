@@ -81371,7 +81371,11 @@ ${cleanText}`;
         } else {
           chain.push("setpts=PTS-STARTPTS");
         }
-        chain.push(`trim=duration=${relDur.toFixed(4)}`, `fps=${fps}`);
+        chain.push(
+          "tpad=stop_mode=clone:stop_duration=2",
+          `trim=duration=${relDur.toFixed(4)}`,
+          `fps=${fps}`
+        );
       } else {
         inputArgs.push("-i", assetPath);
       }
@@ -81705,13 +81709,18 @@ ${cleanText}`;
     );
     return args;
   }
-  function buildTimeSlicesForExport(totalDuration, visualClips, overlays) {
+  function buildTimeSlicesForExport(totalDuration, visualClips, overlays, fps = 30) {
     const MAX_SLICE_VISUALS = 16;
-    const isSimpleLowClipTimeline = visualClips.length <= 6 && overlays.length <= 140;
-    const MAX_SLICE_SEC = isSimpleLowClipTimeline ? 300 : 75;
+    const safeFps = Math.max(1, Number.isFinite(fps) && fps > 0 ? fps : 30);
+    const MAX_SLICE_SEC = totalDuration <= 12 ? 12 : totalDuration <= 120 ? 8 : totalDuration <= 600 ? 12 : 18;
     if (visualClips.length <= MAX_SLICE_VISUALS && totalDuration <= MAX_SLICE_SEC) {
       return [{ start: 0, end: totalDuration, visuals: visualClips, overlays }];
     }
+    const snapToFrame = (t2) => {
+      if (t2 <= 0) return 0;
+      if (t2 >= totalDuration) return totalDuration;
+      return clampNum(Math.round(t2 * safeFps) / safeFps, 0, totalDuration);
+    };
     const points = /* @__PURE__ */ new Set([0, totalDuration]);
     for (const c of visualClips) {
       points.add(clampNum(c.startTime, 0, totalDuration));
@@ -81721,7 +81730,10 @@ ${cleanText}`;
     const slices = [];
     let cursor = 0;
     while (cursor < totalDuration - 5e-3) {
-      let bestEnd = Math.min(totalDuration, cursor + MAX_SLICE_SEC);
+      let bestEnd = snapToFrame(Math.min(totalDuration, cursor + MAX_SLICE_SEC));
+      if (bestEnd <= cursor + 0.5) {
+        bestEnd = Math.min(totalDuration, cursor + MAX_SLICE_SEC);
+      }
       for (let i2 = sortedPoints.length - 1; i2 >= 0; i2--) {
         const pt = sortedPoints[i2];
         if (pt > cursor + 2 && pt <= cursor + MAX_SLICE_SEC) {
@@ -81736,7 +81748,7 @@ ${cleanText}`;
         (c) => c.startTime < bestEnd - 2e-3 && c.startTime + c.duration > cursor + 2e-3
       );
       while (sliceVisuals.length > MAX_SLICE_VISUALS && bestEnd - cursor > 1) {
-        const mid = cursor + (bestEnd - cursor) * 0.55;
+        const mid = snapToFrame(cursor + (bestEnd - cursor) * 0.55);
         let snapped = mid;
         for (const pt of sortedPoints) {
           if (pt > cursor + 0.5 && pt <= mid) {
@@ -82264,7 +82276,7 @@ ${cleanText}`;
                         await handle.close();
                       }
                     }
-                    if (transferred > 0) {
+                    if (transferred > 128) {
                       await import_fs2.default.promises.rename(tmpPath, assetPath);
                       res.json({
                         ok: true,
@@ -82434,8 +82446,8 @@ ${cleanText}`;
       job.elapsedMs = Date.now() - job.startedAt;
       job.stage = "audio";
       job.stageLabel = "Mixing audio tracks...";
-      job.percent = Math.min(10, 5 + Math.round(frac * 5));
-      if (stats.totalSizeBytes > 0) job.outputBytes = stats.totalSizeBytes;
+      job.percent = Math.max(job.percent, Math.min(10, 5 + Math.round(frac * 5)));
+      if (stats.totalSizeBytes > 0) job.outputBytes = Math.max(job.outputBytes, stats.totalSizeBytes);
       if (stats.bitrateKbps > 0) job.bitrateKbps = stats.bitrateKbps;
     });
     return import_fs2.default.existsSync(outPath) ? outPath : null;
@@ -82508,7 +82520,7 @@ ${cleanText}`;
           }
         }
       }
-      const slices = buildTimeSlicesForExport(totalDuration, visualClips, overlays);
+      const slices = buildTimeSlicesForExport(totalDuration, visualClips, overlays, fps);
       const singleAc = audioClips.length === 1 ? audioClips[0] : null;
       const canInlineSingleAudio = Boolean(
         slices.length === 1 && !explicitAudioPath && singleAc && singleAc.startTime <= 0.02 && singleAc.duration >= totalDuration - 0.15 && Math.abs((singleAc.speed ?? 1) - 1) <= 0.01 && (singleAc.fadeIn ?? 0) <= 0.01 && (singleAc.fadeOut ?? 0) <= 0.01 && Math.abs((singleAc.volume ?? 100) - 100) <= 1 && (!singleAc.isBgm || duckIntervals.length === 0)
@@ -82573,64 +82585,95 @@ ${cleanText}`;
         writeDirectJobCheckpoint(job);
       };
       if (slices.length === 1) {
-        job.stageLabel = "Encoding H.264 video...";
-        await import_fs2.default.promises.rm(outputTmpPath, { force: true }).catch(() => {
-        });
-        const args = buildDirectSliceFfmpegArgs({
-          jobDir,
-          sliceIndex: 0,
-          sliceStart: 0,
-          sliceEnd: totalDuration,
-          totalDuration,
-          width,
-          height,
-          overlayScaleTarget,
-          fps,
-          bitrateK,
-          visualClips: slices[0].visuals,
-          overlays: slices[0].overlays,
-          emptyOverlayPngPath,
-          emptyOverlayWebpPath,
-          loopingOverlays,
-          audioPath,
-          inlineAudioClip,
-          videoDimensionsByKey,
-          outPath: outputTmpPath
-        });
-        await runFfmpegSpawnWithProgress(args, totalDuration, fps, job, (frac, fpsVal, stats) => {
-          job.percent = Math.min(99, Math.max(5, Math.round(5 + frac * 94)));
-          applyEncodeMetrics(frac, fpsVal, stats, stats.parsedFrame);
-        });
-        if (job.cancelled) throw new Error("Export cancelled.");
-        await import_fs2.default.promises.rename(outputTmpPath, outputPath);
+        const existingFullDur = isResume ? await probeValidMediaDurationSec(outputPath) : null;
+        const fullValidTol = Math.min(0.85, Math.max(0.15, totalDuration * 0.15));
+        if (existingFullDur !== null && existingFullDur >= Math.max(0.15, totalDuration - fullValidTol)) {
+          resumedFrameBase = totalFrames;
+          job.frame = totalFrames;
+          job.percent = 99;
+        } else {
+          job.stageLabel = "Encoding H.264 video...";
+          await import_fs2.default.promises.rm(outputTmpPath, { force: true }).catch(() => {
+          });
+          const args = buildDirectSliceFfmpegArgs({
+            jobDir,
+            sliceIndex: 0,
+            sliceStart: 0,
+            sliceEnd: totalDuration,
+            totalDuration,
+            width,
+            height,
+            overlayScaleTarget,
+            fps,
+            bitrateK,
+            visualClips: slices[0].visuals,
+            overlays: slices[0].overlays,
+            emptyOverlayPngPath,
+            emptyOverlayWebpPath,
+            loopingOverlays,
+            audioPath,
+            inlineAudioClip,
+            videoDimensionsByKey,
+            outPath: outputTmpPath
+          });
+          await runFfmpegSpawnWithProgress(args, totalDuration, fps, job, (frac, fpsVal, stats) => {
+            job.percent = Math.min(99, Math.max(5, Math.round(5 + frac * 94)));
+            applyEncodeMetrics(frac, fpsVal, stats, stats.parsedFrame);
+          });
+          if (job.cancelled) throw new Error("Export cancelled.");
+          await import_fs2.default.promises.rename(outputTmpPath, outputPath);
+        }
       } else {
         const sliceFiles = [];
+        const validSliceMask = new Array(slices.length).fill(false);
         let completedBytes = 0;
+        let completedDuration = 0;
+        let skippedCount = 0;
+        let firstIncompleteIdx = -1;
         for (let i2 = 0; i2 < slices.length; i2++) {
           if (job.cancelled) throw new Error("Export cancelled.");
           const sl = slices[i2];
           const slPath = import_path.default.join(jobDir, `slice_${i2}.mp4`);
-          const slTmpPath = import_path.default.join(jobDir, `slice_${i2}.tmp.mp4`);
           sliceFiles.push(slPath);
           const slDur = Math.max(0.04, sl.end - sl.start);
+          const validTol = Math.min(0.85, slDur * 0.15);
           if (import_fs2.default.existsSync(slPath)) {
             const probedDur = await probeValidMediaDurationSec(slPath);
-            if (probedDur !== null && probedDur >= Math.max(0.15, slDur - 0.85)) {
+            if (probedDur !== null && probedDur >= Math.max(0.15, slDur - validTol)) {
+              validSliceMask[i2] = true;
               const st = import_fs2.default.statSync(slPath);
               completedBytes += st.size;
-              const sliceEndFrac = clampNum(sl.end / Math.max(0.1, totalDuration), 0, 1);
-              resumedFrameBase = Math.max(resumedFrameBase, Math.round(sliceEndFrac * totalFrames));
-              job.frame = Math.max(job.frame, resumedFrameBase);
-              job.percent = Math.min(96, Math.max(5, Math.round(5 + sliceEndFrac * 91)));
-              job.outputBytes = Math.max(job.outputBytes, completedBytes);
-              job.stageLabel = `Resuming segment ${Math.min(slices.length, i2 + 2)}/${slices.length}...`;
-              writeDirectJobCheckpoint(job);
+              completedDuration += slDur;
+              skippedCount++;
               continue;
             }
           }
+          if (firstIncompleteIdx === -1) {
+            firstIncompleteIdx = i2;
+          }
+        }
+        if (skippedCount > 0) {
+          const verifiedFrac = clampNum(completedDuration / Math.max(0.1, totalDuration), 0, 1);
+          resumedFrameBase = Math.round(verifiedFrac * totalFrames);
+          job.frame = Math.max(job.frame, resumedFrameBase);
+          job.percent = Math.min(
+            96,
+            Math.max(5, Math.round(5 + verifiedFrac * 91))
+          );
+          job.outputBytes = Math.max(job.outputBytes, completedBytes);
+          job.stageLabel = firstIncompleteIdx >= 0 ? `Resuming segment ${firstIncompleteIdx + 1}/${slices.length}...` : "All segments verified \u2014 merging MP4...";
+          writeDirectJobCheckpoint(job, true);
+        }
+        for (let i2 = 0; i2 < slices.length; i2++) {
+          if (job.cancelled) throw new Error("Export cancelled.");
+          if (validSliceMask[i2]) continue;
+          const sl = slices[i2];
+          const slPath = sliceFiles[i2];
+          const slTmpPath = import_path.default.join(jobDir, `slice_${i2}.tmp.mp4`);
+          const slDur = Math.max(0.04, sl.end - sl.start);
           await import_fs2.default.promises.rm(slTmpPath, { force: true }).catch(() => {
           });
-          job.stageLabel = `Encoding segment ${i2 + 1}/${slices.length}...`;
+          job.stageLabel = skippedCount > 0 ? `Resuming segment ${i2 + 1}/${slices.length}...` : `Encoding segment ${i2 + 1}/${slices.length}...`;
           const args = buildDirectSliceFfmpegArgs({
             jobDir,
             sliceIndex: i2,
@@ -82657,7 +82700,8 @@ ${cleanText}`;
               0,
               1
             );
-            job.percent = Math.min(96, Math.max(5, Math.round(5 + overallFrac * 91)));
+            const nextPercent = Math.min(96, Math.max(5, Math.round(5 + overallFrac * 91)));
+            job.percent = Math.max(job.percent, nextPercent);
             applyEncodeMetrics(overallFrac, fpsVal, {
               ...stats,
               totalSizeBytes: completedBytes + stats.totalSizeBytes
@@ -82667,6 +82711,12 @@ ${cleanText}`;
           await import_fs2.default.promises.rename(slTmpPath, slPath);
           if (import_fs2.default.existsSync(slPath)) {
             completedBytes += import_fs2.default.statSync(slPath).size;
+            const endFrac = clampNum(sl.end / Math.max(0.1, totalDuration), 0, 1);
+            job.frame = Math.max(job.frame, Math.round(endFrac * totalFrames));
+            job.percent = Math.max(
+              job.percent,
+              Math.min(96, Math.max(5, Math.round(5 + endFrac * 91)))
+            );
             job.outputBytes = completedBytes;
             writeDirectJobCheckpoint(job, true);
           }
@@ -83227,9 +83277,11 @@ ${cleanText}`;
       process.env.HBL_DIST_DIR?.trim(),
       import_path.default.resolve(__dirname, "dist"),
       import_path.default.resolve(__dirname, "..", "dist"),
+      import_path.default.resolve(__dirname, "..", "..", "app.asar.unpacked", "dist"),
       import_path.default.resolve(__dirname, "..", "..", "app.asar", "dist")
     ].filter((p) => Boolean(p));
-    const distPath = distCandidates.find((p) => import_fs2.default.existsSync(p)) ?? distCandidates[0];
+    const distPath = distCandidates.find((p) => import_fs2.default.existsSync(import_path.default.join(p, "index.html"))) ?? distCandidates.find((p) => import_fs2.default.existsSync(p)) ?? distCandidates[0];
+    const indexHtmlPath = import_path.default.join(distPath, "index.html");
     if (import_fs2.default.existsSync(distPath)) {
       const assetsDir = import_path.default.join(distPath, "assets");
       app.use(
@@ -83258,7 +83310,16 @@ ${cleanText}`;
           return;
         }
         res.setHeader("Cache-Control", "no-cache");
-        res.sendFile(import_path.default.join(distPath, "index.html"));
+        res.sendFile(indexHtmlPath, (err) => {
+          if (!err || res.headersSent) return;
+          import_fs2.default.readFile(indexHtmlPath, "utf8", (readErr, html) => {
+            if (readErr) {
+              res.status(500).type("text/plain").send("Failed to load HBL VidEdit index.html.");
+              return;
+            }
+            res.type("text/html; charset=utf-8").send(html);
+          });
+        });
       });
     }
   }

@@ -17,6 +17,7 @@ import {
   Plus,
   Search,
   ShieldCheck,
+  Sliders,
   Smile,
   Sparkles,
   Square,
@@ -47,6 +48,8 @@ import {
   MediaAsset,
   MusicCategory,
   MusicPresetInfo,
+  SOCIAL_PLATFORM_CATALOG,
+  SocialPlatformId,
   SourcePreviewItem,
   StickerCategory,
   StickerPresetInfo,
@@ -71,6 +74,10 @@ import {
   synthesizeMusicTrack,
 } from '../utils/audioSynth';
 import { CaptionCue } from '../utils/captions';
+import {
+  collectCompoundThumbnailUrls,
+  isCompoundAudioOnly,
+} from '../utils/compoundClips';
 import {
   makeAnimationStorageKey,
   makeFrameStorageKey,
@@ -134,6 +141,7 @@ interface MediaBinProps {
   ) => void;
   onAddAssetToTimeline: (asset: MediaAsset) => void;
   onAddAssetsToTimeline: (assets: MediaAsset[]) => void;
+  onCreateCompoundFromAssets?: (assets: MediaAsset[]) => void;
   onAddTitleTemplate: (name: string, config: TextConfig, x?: number, y?: number, duration?: number) => void;
   onAddSticker: (preset: StickerPresetInfo) => void;
   onAddSfxToTimeline?: (presetId: string) => void;
@@ -482,6 +490,7 @@ export function MediaBin({
   onAddAnimationAsLayer,
   onAddAssetToTimeline,
   onAddAssetsToTimeline,
+  onCreateCompoundFromAssets,
   onAddTitleTemplate,
   onAddSticker,
   onAddSfxToTimeline,
@@ -531,6 +540,7 @@ export function MediaBin({
   const [tab, setTab] = useState<BinTab>('media');
   const [titlesSubTab, setTitlesSubTab] = useState<TitlesSubTab>('titles');
   const [titleCategory, setTitleCategory] = useState<TitleCategoryFilter>('All');
+  const [titlePlatformFilter, setTitlePlatformFilter] = useState<'all' | SocialPlatformId>('all');
   const [sfxCategory, setSfxCategory] = useState<SfxCategoryFilter>('All');
   const [playingSfxId, setPlayingSfxId] = useState<string | null>(null);
   const sfxAudioRef = useRef<HTMLAudioElement | null>(null);
@@ -595,6 +605,7 @@ export function MediaBin({
   const [fxCategory, setFxCategory] = useState<FxCategoryFilter>('All');
   const [animCategory, setAnimCategory] = useState<AnimCategoryFilter>('All');
   const [stickerCategory, setStickerCategory] = useState<StickerCategoryFilter>('All');
+  const [stickerPlatformFilter, setStickerPlatformFilter] = useState<'all' | SocialPlatformId>('all');
 
   // Unified persistent Favorites across every section
   const [favoritesMap, setFavoritesMap] = useState<Record<string, boolean>>(() => {
@@ -695,6 +706,11 @@ export function MediaBin({
 
   const [isDragOver, setIsDragOver] = useState(false);
   const [selectedAssetIds, setSelectedAssetIds] = useState<string[]>([]);
+  const [assetContextMenu, setAssetContextMenu] = useState<{
+    x: number;
+    y: number;
+    asset: MediaAsset;
+  } | null>(null);
   const [visibleMediaLimit, setVisibleMediaLimit] = useState(120);
   const [imageDurDraft, setImageDurDraft] = useState(String(defaultImageDuration));
   const [isEditingImageDur, setIsEditingImageDur] = useState(false);
@@ -1036,6 +1052,22 @@ export function MediaBin({
     [filteredMediaAssets, selectedAssetSet]
   );
 
+  useEffect(() => {
+    if (!assetContextMenu) return;
+    const closeMenu = () => setAssetContextMenu(null);
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') setAssetContextMenu(null);
+    };
+    window.addEventListener('pointerdown', closeMenu);
+    window.addEventListener('scroll', closeMenu, true);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', closeMenu);
+      window.removeEventListener('scroll', closeMenu, true);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [assetContextMenu]);
+
   const handleAssetClick = (e: React.MouseEvent, asset: MediaAsset) => {
     if ((e.target as HTMLElement).closest('button')) return;
     if (e.metaKey || e.ctrlKey) {
@@ -1057,6 +1089,7 @@ export function MediaBin({
     }
     setSelectedAssetIds([asset.id]);
     anchorAssetIdRef.current = asset.id;
+    onPreviewAsset?.(asset);
   };
 
   const handleDeleteAssetClick = (assetId: string) => {
@@ -1331,6 +1364,18 @@ export function MediaBin({
                     </label>
                   )}
 
+                  {onCreateCompoundFromAssets && validSelectedIds.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => onCreateCompoundFromAssets(selectedAssetsOrdered)}
+                      className="h-6 px-2 text-[10px] font-semibold rounded bg-[#B45309] hover:bg-[#D97706] text-white border border-amber-300/40 whitespace-nowrap shrink-0 flex items-center gap-1"
+                      title={`Combine ${selectedAssetsOrdered.length} selected file(s) into ONE reusable Compound File`}
+                    >
+                      <Layers className="w-3 h-3 shrink-0" />
+                      <span>Compound File ({selectedAssetsOrdered.length})</span>
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     onClick={() =>
@@ -1395,7 +1440,17 @@ export function MediaBin({
                       onContextMenu={(e) => {
                         e.preventDefault();
                         e.stopPropagation();
-                        onOpenProperties({ kind: 'asset', assetId: asset.id });
+                        if (!selectedAssetSet.has(asset.id)) {
+                          setSelectedAssetIds([asset.id]);
+                          anchorAssetIdRef.current = asset.id;
+                        }
+                        const maxX = typeof window !== 'undefined' ? window.innerWidth - 230 : e.clientX;
+                        const maxY = typeof window !== 'undefined' ? window.innerHeight - 230 : e.clientY;
+                        setAssetContextMenu({
+                          x: Math.max(8, Math.min(e.clientX, maxX)),
+                          y: Math.max(8, Math.min(e.clientY, maxY)),
+                          asset,
+                        });
                       }}
                       onDragStart={(e) => {
                         const batchAssets =
@@ -1408,8 +1463,16 @@ export function MediaBin({
                           JSON.stringify(batchIds)
                         );
                         e.dataTransfer.setData('application/x-framecut-asset', asset.id);
-                        const allAudio = batchAssets.every((a) => a.type === 'audio');
-                        const hasVisual = batchAssets.some((a) => a.type !== 'audio');
+                        const allAudio = batchAssets.every(
+                          (a) =>
+                            a.type === 'audio' ||
+                            (a.type === 'compound' && isCompoundAudioOnly(a.compoundChildren))
+                        );
+                        const hasVisual = batchAssets.some(
+                          (a) =>
+                            a.type !== 'audio' &&
+                            !(a.type === 'compound' && isCompoundAudioOnly(a.compoundChildren))
+                        );
                         if (allAudio) {
                           e.dataTransfer.setData('application/x-framecut-kind-a', '1');
                         }
@@ -1430,7 +1493,36 @@ export function MediaBin({
                         style={{ width: `${listThumbW}px`, height: `${listThumbH}px` }}
                         className="relative rounded bg-[#07090F] overflow-hidden shrink-0 flex items-center justify-center border border-white/[0.06]"
                       >
-                        {asset.thumbnailUrl ? (
+                        {asset.type === 'compound' ? (() => {
+                          const thumbs = collectCompoundThumbnailUrls(asset.compoundChildren, assets, 4);
+                          if (thumbs.length >= 2) {
+                            return (
+                              <div className="w-full h-full grid grid-cols-2 grid-rows-2 gap-[1px] bg-black">
+                                {thumbs.slice(0, 4).map((u, ti) => (
+                                  <img
+                                    key={ti}
+                                    src={u}
+                                    alt={asset.name}
+                                    loading="lazy"
+                                    className="w-full h-full object-cover"
+                                  />
+                                ))}
+                              </div>
+                            );
+                          }
+                          if (asset.thumbnailUrl || thumbs[0]) {
+                            return (
+                              <img
+                                src={asset.thumbnailUrl || thumbs[0]}
+                                alt={asset.name}
+                                loading="lazy"
+                                decoding="async"
+                                className="w-full h-full object-cover"
+                              />
+                            );
+                          }
+                          return <Layers className="w-4 h-4 text-amber-400" />;
+                        })() : asset.thumbnailUrl ? (
                           <img
                             src={asset.thumbnailUrl}
                             alt={asset.name}
@@ -1456,7 +1548,13 @@ export function MediaBin({
                           {asset.name}
                         </div>
                         <div className="text-[11px] text-slate-500 font-mono tabular-nums flex items-center gap-1.5">
-                          <span className="capitalize">{asset.type}</span>
+                          {asset.type === 'compound' ? (
+                            <span className="px-1 py-[1px] rounded bg-[#B45309] text-white text-[9px] font-semibold leading-tight">
+                              COMPOUND · {asset.compoundFileCount ?? asset.compoundChildren?.length ?? 0}
+                            </span>
+                          ) : (
+                            <span className="capitalize">{asset.type}</span>
+                          )}
                           <span aria-hidden="true">·</span>
                           <span>
                             {formatShortTime(
@@ -1518,7 +1616,17 @@ export function MediaBin({
                       onContextMenu={(e) => {
                         e.preventDefault();
                         e.stopPropagation();
-                        onOpenProperties({ kind: 'asset', assetId: asset.id });
+                        if (!selectedAssetSet.has(asset.id)) {
+                          setSelectedAssetIds([asset.id]);
+                          anchorAssetIdRef.current = asset.id;
+                        }
+                        const maxX = typeof window !== 'undefined' ? window.innerWidth - 230 : e.clientX;
+                        const maxY = typeof window !== 'undefined' ? window.innerHeight - 230 : e.clientY;
+                        setAssetContextMenu({
+                          x: Math.max(8, Math.min(e.clientX, maxX)),
+                          y: Math.max(8, Math.min(e.clientY, maxY)),
+                          asset,
+                        });
                       }}
                       onDragStart={(e) => {
                         const batchAssets =
@@ -1531,8 +1639,16 @@ export function MediaBin({
                           JSON.stringify(batchIds)
                         );
                         e.dataTransfer.setData('application/x-framecut-asset', asset.id);
-                        const allAudio = batchAssets.every((a) => a.type === 'audio');
-                        const hasVisual = batchAssets.some((a) => a.type !== 'audio');
+                        const allAudio = batchAssets.every(
+                          (a) =>
+                            a.type === 'audio' ||
+                            (a.type === 'compound' && isCompoundAudioOnly(a.compoundChildren))
+                        );
+                        const hasVisual = batchAssets.some(
+                          (a) =>
+                            a.type !== 'audio' &&
+                            !(a.type === 'compound' && isCompoundAudioOnly(a.compoundChildren))
+                        );
                         if (allAudio) {
                           e.dataTransfer.setData('application/x-framecut-kind-a', '1');
                         }
@@ -1549,7 +1665,36 @@ export function MediaBin({
                       }`}
                     >
                       <div className="relative aspect-video bg-[#07090F] overflow-hidden flex items-center justify-center">
-                        {asset.thumbnailUrl ? (
+                        {asset.type === 'compound' ? (() => {
+                          const thumbs = collectCompoundThumbnailUrls(asset.compoundChildren, assets, 4);
+                          if (thumbs.length >= 2) {
+                            return (
+                              <div className="w-full h-full grid grid-cols-2 grid-rows-2 gap-[1px] bg-black">
+                                {thumbs.slice(0, 4).map((u, ti) => (
+                                  <img
+                                    key={ti}
+                                    src={u}
+                                    alt={asset.name}
+                                    loading="lazy"
+                                    className="w-full h-full object-cover"
+                                  />
+                                ))}
+                              </div>
+                            );
+                          }
+                          if (asset.thumbnailUrl || thumbs[0]) {
+                            return (
+                              <img
+                                src={asset.thumbnailUrl || thumbs[0]}
+                                alt={asset.name}
+                                loading="lazy"
+                                decoding="async"
+                                className="w-full h-full object-cover"
+                              />
+                            );
+                          }
+                          return <Layers className="w-5 h-5 text-amber-400" />;
+                        })() : asset.thumbnailUrl ? (
                           <img
                             src={asset.thumbnailUrl}
                             alt={asset.name}
@@ -1569,6 +1714,12 @@ export function MediaBin({
                         <span className="pointer-events-none absolute top-1 left-1 px-1 py-0.5 rounded bg-black/75 text-[9px] font-mono text-slate-200 leading-none">
                           #{idx + 1}
                         </span>
+                        {asset.type === 'compound' && (
+                          <span className="pointer-events-none absolute top-1 right-1 px-1.5 py-0.5 rounded bg-[#B45309] text-[8.5px] font-semibold text-white leading-none flex items-center gap-0.5">
+                            <Layers className="w-2.5 h-2.5" />
+                            <span>{asset.compoundFileCount ?? asset.compoundChildren?.length ?? 0}</span>
+                          </span>
+                        )}
                         <span className="pointer-events-none absolute bottom-1 left-1.5 text-[10px] font-mono tabular-nums text-slate-200">
                           {formatShortTime(
                             asset.type === 'image' ? defaultImageDuration : asset.duration
@@ -1615,7 +1766,9 @@ export function MediaBin({
                             {asset.name}
                           </div>
                           <div className="text-[10px] text-slate-500 capitalize truncate mt-0.5">
-                            {asset.type}
+                            {asset.type === 'compound'
+                              ? `Compound File (${asset.compoundFileCount ?? asset.compoundChildren?.length ?? 0})`
+                              : asset.type}
                           </div>
                         </div>
                       )}
@@ -1656,6 +1809,98 @@ export function MediaBin({
               </div>
             )}
           </div>
+
+          {assetContextMenu && (() => {
+            const targetAssets =
+              selectedAssetSet.has(assetContextMenu.asset.id) && selectedAssetsOrdered.length > 0
+                ? selectedAssetsOrdered
+                : [assetContextMenu.asset];
+            const targetCount = targetAssets.length;
+            return (
+              <div
+                onPointerDown={(e) => e.stopPropagation()}
+                style={{ left: assetContextMenu.x, top: assetContextMenu.y }}
+                className="fixed z-50 w-56 rounded-lg bg-[#0D111A] border border-white/[0.14] shadow-2xl p-1 text-xs text-slate-200"
+              >
+                {onCreateCompoundFromAssets && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onCreateCompoundFromAssets(targetAssets);
+                      setAssetContextMenu(null);
+                    }}
+                    className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md bg-[#B45309] hover:bg-[#D97706] text-white font-semibold text-left transition-colors"
+                  >
+                    <Layers className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">
+                      Create Compound File{targetCount > 1 ? ` (${targetCount})` : ''}
+                    </span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (targetCount > 1) {
+                      onAddAssetsToTimeline(targetAssets);
+                    } else {
+                      onAddAssetToTimeline(assetContextMenu.asset);
+                    }
+                    setAssetContextMenu(null);
+                  }}
+                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md hover:bg-white/[0.08] text-slate-200 text-left mt-0.5"
+                >
+                  <Plus className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                  <span className="truncate">
+                    Add to Timeline{targetCount > 1 ? ` (${targetCount})` : ''}
+                  </span>
+                </button>
+                {onPreviewAsset && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onPreviewAsset(assetContextMenu.asset);
+                      setAssetContextMenu(null);
+                    }}
+                    className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md hover:bg-white/[0.08] text-slate-200 text-left"
+                  >
+                    <Play className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    <span>Preview Media</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    onOpenProperties({ kind: 'asset', assetId: assetContextMenu.asset.id });
+                    setAssetContextMenu(null);
+                  }}
+                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md hover:bg-white/[0.08] text-slate-200 text-left"
+                >
+                  <Sliders className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                  <span>Properties &amp; Settings</span>
+                </button>
+                {onDeleteAsset && (
+                  <>
+                    <div className="my-1 border-t border-white/[0.08]" />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (targetCount > 1 && selectedAssetSet.has(assetContextMenu.asset.id)) {
+                          handleBulkDeleteSelected();
+                        } else {
+                          handleDeleteAssetClick(assetContextMenu.asset.id);
+                        }
+                        setAssetContextMenu(null);
+                      }}
+                      className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md hover:bg-rose-500/20 text-rose-300 hover:text-rose-200 text-left"
+                    >
+                      <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                      <span>Delete{targetCount > 1 ? ` (${targetCount})` : ''}</span>
+                    </button>
+                  </>
+                )}
+              </div>
+            );
+          })()}
         </div>
       )}
 
@@ -1830,6 +2075,10 @@ export function MediaBin({
                       return (
                         <div
                           key={item.id}
+                          onClick={(e) => {
+                            if ((e.target as HTMLElement).closest('button')) return;
+                            onPreviewItem?.({ kind: 'stock', item });
+                          }}
                           onDoubleClick={(e) => {
                             if ((e.target as HTMLElement).closest('button')) return;
                             onPreviewItem?.({ kind: 'stock', item });
@@ -1920,6 +2169,10 @@ export function MediaBin({
                       return (
                         <div
                           key={item.id}
+                          onClick={(e) => {
+                            if ((e.target as HTMLElement).closest('button')) return;
+                            onPreviewItem?.({ kind: 'stock', item });
+                          }}
                           onDoubleClick={(e) => {
                             if ((e.target as HTMLElement).closest('button')) return;
                             onPreviewItem?.({ kind: 'stock', item });
@@ -2247,6 +2500,35 @@ export function MediaBin({
                     </button>
                   ))}
                 </div>
+                {titleCategory === 'Lower Thirds' && (
+                  <div className="flex items-center gap-1 overflow-x-auto studio-scroll-thin pb-0.5">
+                    <button
+                      type="button"
+                      onClick={() => setTitlePlatformFilter('all')}
+                      className={`glow-btn px-1.5 py-0.5 text-[9.5px] font-medium rounded border whitespace-nowrap shrink-0 ${
+                        titlePlatformFilter === 'all'
+                          ? 'bg-sky-500/20 border-sky-400/50 text-sky-200'
+                          : 'bg-[#0A0C10] border-white/[0.07] text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      All Social (120)
+                    </button>
+                    {SOCIAL_PLATFORM_CATALOG.map((plat) => (
+                      <button
+                        key={plat.id}
+                        type="button"
+                        onClick={() => setTitlePlatformFilter(plat.id)}
+                        className={`glow-btn px-1.5 py-0.5 text-[9.5px] font-medium rounded border whitespace-nowrap shrink-0 ${
+                          titlePlatformFilter === plat.id
+                            ? 'bg-sky-500/20 border-sky-400/50 text-sky-200'
+                            : 'bg-[#0A0C10] border-white/[0.07] text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        {plat.name}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
             ) : (
               <div className="space-y-2">
@@ -2412,6 +2694,13 @@ export function MediaBin({
               >
                 {TITLE_AND_LOWER_THIRD_TEMPLATES.filter((tpl) => {
                   if (favoritesOnlySections.titles && !isFavoriteItem('titles', tpl.id)) return false;
+                  if (
+                    titleCategory === 'Lower Thirds' &&
+                    titlePlatformFilter !== 'all' &&
+                    tpl.config.socialPlatform !== titlePlatformFilter
+                  ) {
+                    return false;
+                  }
                   const catLower = titleCategory.toLowerCase();
                   const matchesCategory =
                     titleCategory === 'All' ||
@@ -2426,23 +2715,97 @@ export function MediaBin({
                     tpl.subtitle.toLowerCase().includes(q) ||
                     tpl.category.toLowerCase().includes(q) ||
                     tpl.config.text.toLowerCase().includes(q) ||
+                    (tpl.config.socialPlatform?.toLowerCase().includes(q) ?? false) ||
+                    (tpl.config.lowerThirdVariant?.toLowerCase().includes(q) ?? false) ||
                     Boolean(tpl.tags?.some((t) => t.toLowerCase().includes(q)));
                   return matchesCategory && matchesQuery;
                 }).map((tpl) => {
                   const badgeBg = tpl.config.captionBgColor || 'rgba(10, 12, 16, 0.92)';
-                  const accentColor = tpl.config.captionOutlineColor || tpl.config.color || '#38BDF8';
+                  const accentColor =
+                    tpl.config.lowerThirdAccentColor ||
+                    tpl.config.captionOutlineColor ||
+                    tpl.config.color ||
+                    '#38BDF8';
                   const isRtlTpl = tpl.config.textDirection === 'rtl';
+                  const socialPlat = tpl.config.socialPlatform;
+                  const socialVar = tpl.config.lowerThirdVariant;
+                  const tplBadgeIcon = tpl.config.lowerThirdBadgeIcon;
+                  const hasLtBadge = Boolean(socialPlat || (tplBadgeIcon && tplBadgeIcon !== 'none'));
+                  const catPlat = socialPlat
+                    ? SOCIAL_PLATFORM_CATALOG.find((p) => p.id === socialPlat)
+                    : undefined;
+                  const ltPrimary = tpl.config.lowerThirdPrimaryColor || catPlat?.primaryColor || '#DC2626';
+                  const ltAccent = tpl.config.lowerThirdAccentColor || catPlat?.accentColor || '#38BDF8';
+                  const isCircleBadge =
+                    socialVar === 'ring-orbit' ||
+                    socialVar === 'pulse-radar' ||
+                    socialVar === 'neon-glow-bar' ||
+                    socialVar === 'glass-frosted' ||
+                    socialVar === 'minimal-line' ||
+                    socialVar === 'glitch-rgb' ||
+                    socialVar === 'verified-creator' ||
+                    socialVar === 'gradient-wave' ||
+                    socialVar === 'podcast-wave' ||
+                    socialVar === 'outline-stroke';
+                  const socialGlyph = socialPlat
+                    ? socialPlat === 'youtube'
+                      ? '▶'
+                      : socialPlat === 'instagram'
+                      ? '◎'
+                      : socialPlat === 'tiktok'
+                      ? '♪'
+                      : socialPlat === 'facebook'
+                      ? 'f'
+                      : socialPlat === 'x'
+                      ? '𝕏'
+                      : socialPlat === 'whatsapp'
+                      ? '✆'
+                      : socialPlat === 'linkedin'
+                      ? 'in'
+                      : socialPlat === 'snapchat'
+                      ? '👻'
+                      : socialPlat === 'telegram'
+                      ? '✈'
+                      : socialPlat === 'twitch'
+                      ? '👾'
+                      : socialPlat === 'pinterest'
+                      ? 'P'
+                      : '@'
+                    : tplBadgeIcon === 'verified'
+                    ? '✓'
+                    : tplBadgeIcon === 'live'
+                    ? '●'
+                    : tplBadgeIcon === 'news'
+                    ? 'N'
+                    : tplBadgeIcon === 'mic'
+                    ? '🎙'
+                    : tplBadgeIcon === 'cinema'
+                    ? '🎬'
+                    : tplBadgeIcon === 'trophy'
+                    ? '🏆'
+                    : tplBadgeIcon === 'spark'
+                    ? '✦'
+                    : '';
+                  const dragPayload = JSON.stringify({
+                    name: tpl.name,
+                    config: tpl.config,
+                    x: tpl.x,
+                    y: tpl.y,
+                    duration: tpl.duration,
+                  });
+
                   return viewModesByTab.titles === 'grid' ? (
                     <div
                       key={tpl.id}
                       draggable
                       onDragStart={(e) => {
-                        e.dataTransfer.setData(
-                          'application/x-framecut-title',
-                          JSON.stringify({ name: tpl.name, config: tpl.config })
-                        );
+                        e.dataTransfer.setData('application/x-framecut-title', dragPayload);
                         e.dataTransfer.setData('application/x-framecut-kind-t', '1');
                         e.dataTransfer.effectAllowed = 'copy';
+                      }}
+                      onClick={(e) => {
+                        if ((e.target as HTMLElement).closest('button')) return;
+                        onPreviewItem?.({ kind: 'title', name: tpl.name, category: tpl.category, config: tpl.config });
                       }}
                       onDoubleClick={(e) => {
                         if ((e.target as HTMLElement).closest('button')) return;
@@ -2453,30 +2816,190 @@ export function MediaBin({
                       }`}
                       title={`${tpl.name} (${tpl.subtitle}) — Double-click to preview, click + to add, or drag onto timeline`}
                     >
-                      <div
-                        className="w-full rounded bg-[#07090F] border flex items-center justify-center px-1.5 overflow-hidden text-center relative"
-                        style={{
-                          height: `${Math.round(clamp(binTileSize * 0.46, 40, 94))}px`,
-                          borderColor: `${accentColor}45`,
-                          background: `linear-gradient(135deg, ${badgeBg}, rgba(7, 9, 15, 0.96))`,
-                        }}
-                      >
-                        <span
-                          className="absolute left-0 top-0 bottom-0 w-1 opacity-90"
-                          style={{ backgroundColor: accentColor }}
-                        />
-                        <span
-                          dir={isRtlTpl ? 'rtl' : 'ltr'}
-                          className="font-bold truncate leading-tight px-1"
+                      {socialVar && (socialPlat || tplBadgeIcon) ? (
+                        <div
+                          className="w-full rounded bg-[#07090F] border border-white/[0.06] flex items-center justify-center px-1.5 overflow-hidden relative"
+                          style={{ height: `${Math.round(clamp(binTileSize * 0.46, 40, 94))}px` }}
+                        >
+                          <div className="relative flex items-center w-[94%] max-w-[144px] h-7">
+                            {(socialVar === 'ring-orbit' ||
+                              socialVar === 'split-flap' ||
+                              socialVar === 'floating-card-3d' ||
+                              socialVar === 'breaking-ticker' ||
+                              socialVar === 'double-slash') && (
+                              <span
+                                className={`absolute ${hasLtBadge ? 'left-3' : 'left-0'} right-0 h-5 ${
+                                  socialVar === 'floating-card-3d'
+                                    ? 'rounded-full translate-y-0.5 translate-x-0.5'
+                                    : socialVar === 'breaking-ticker'
+                                    ? '-skew-x-6 rounded-xs translate-x-1 translate-y-0.5'
+                                    : socialVar === 'double-slash'
+                                    ? '-skew-x-12 rounded-xs translate-x-1.5'
+                                    : 'rounded-md translate-x-1'
+                                }`}
+                                style={{
+                                  background:
+                                    socialVar === 'floating-card-3d' || socialVar === 'breaking-ticker'
+                                      ? ltPrimary
+                                      : ltAccent,
+                                }}
+                              />
+                            )}
+                            {socialVar === 'minimal-line' ||
+                            socialVar === 'underline-brush' ||
+                            socialVar === 'editorial-brackets' ||
+                            socialVar === 'typewriter-tag' ? (
+                              <div
+                                className={`relative ${hasLtBadge ? 'left-5 pl-2' : 'left-0 px-1.5'} flex-1 flex flex-col justify-center min-w-0`}
+                              >
+                                <span
+                                  dir={isRtlTpl ? 'rtl' : 'ltr'}
+                                  className="text-[8.5px] font-bold truncate leading-tight"
+                                  style={{ color: tpl.config.color || '#FFFFFF' }}
+                                >
+                                  {socialVar === 'editorial-brackets'
+                                    ? `[ ${tpl.config.text} ]`
+                                    : socialVar === 'typewriter-tag'
+                                    ? `${tpl.config.text} |`
+                                    : tpl.config.text}
+                                </span>
+                                <span
+                                  className={`w-full rounded-full mt-0.5 ${
+                                    socialVar === 'underline-brush'
+                                      ? 'h-1.5 -skew-x-12'
+                                      : socialVar === 'typewriter-tag'
+                                      ? 'h-[2px]'
+                                      : 'h-1'
+                                  }`}
+                                  style={{
+                                    background:
+                                      socialVar === 'underline-brush'
+                                        ? `linear-gradient(90deg, ${ltAccent}, ${ltPrimary})`
+                                        : socialVar === 'editorial-brackets'
+                                        ? ltAccent
+                                        : `linear-gradient(90deg, ${ltPrimary}, #FFFFFF, ${ltAccent})`,
+                                  }}
+                                />
+                              </div>
+                            ) : (
+                              <span
+                                className={`relative ${hasLtBadge ? 'left-3 pl-4 pr-1.5' : 'left-0 px-2.5'} flex-1 h-5 shadow-sm flex items-center overflow-hidden ${
+                                  socialVar === 'kinetic-ribbon'
+                                    ? '-skew-x-12 rounded-none bg-white border-r-4'
+                                    : socialVar === 'breaking-ticker'
+                                    ? '-skew-x-6 rounded-xs border-l-4 text-white'
+                                    : socialVar === 'double-slash'
+                                    ? '-skew-x-12 rounded-xs bg-slate-900/90 border-l-4 border-r-2'
+                                    : socialVar === 'ring-orbit' || socialVar === 'split-flap'
+                                    ? 'rounded-md bg-white'
+                                    : socialVar === 'neon-glow-bar' || socialVar === 'outline-stroke'
+                                    ? 'rounded-full bg-slate-900/75 border-2'
+                                    : socialVar === 'cyber-hud'
+                                    ? 'rounded-xs bg-slate-950/90 border'
+                                    : socialVar === 'gradient-wave'
+                                    ? 'rounded-full border border-white/40'
+                                    : socialVar === 'verified-creator' || socialVar === 'podcast-wave'
+                                    ? 'rounded-full bg-slate-900/90 border border-white/25'
+                                    : socialVar === 'glass-frosted'
+                                    ? 'rounded-full bg-white/20 border border-white/65'
+                                    : socialVar === 'glitch-rgb'
+                                    ? 'rounded bg-slate-900/85 border border-white/80'
+                                    : 'rounded-full bg-white'
+                                }`}
+                                style={{
+                                  background:
+                                    socialVar === 'gradient-wave'
+                                      ? `linear-gradient(120deg, ${ltPrimary}, ${ltAccent})`
+                                      : socialVar === 'breaking-ticker'
+                                      ? `linear-gradient(90deg, ${ltPrimary}, #0F172A)`
+                                      : undefined,
+                                  borderColor:
+                                    socialVar === 'neon-glow-bar' ||
+                                    socialVar === 'kinetic-ribbon' ||
+                                    socialVar === 'outline-stroke' ||
+                                    socialVar === 'cyber-hud' ||
+                                    socialVar === 'double-slash' ||
+                                    socialVar === 'breaking-ticker'
+                                      ? ltAccent
+                                      : undefined,
+                                  boxShadow:
+                                    socialVar === 'neon-glow-bar' || socialVar === 'cyber-hud'
+                                      ? `0 0 8px ${ltAccent}`
+                                      : socialVar === 'glitch-rgb'
+                                      ? '-2px 0 #22D3EE, 2px 0 #FE2C55'
+                                      : undefined,
+                                }}
+                              >
+                                <span
+                                  dir={isRtlTpl ? 'rtl' : 'ltr'}
+                                  className={`text-[8.5px] font-bold truncate leading-none ${
+                                    socialVar === 'kinetic-ribbon' || socialVar === 'double-slash'
+                                      ? 'skew-x-12'
+                                      : socialVar === 'breaking-ticker'
+                                      ? 'skew-x-6'
+                                      : ''
+                                  }`}
+                                  style={{ color: tpl.config.color }}
+                                >
+                                  {tpl.config.text}
+                                </span>
+                              </span>
+                            )}
+                            {hasLtBadge && (
+                              <span
+                                className={`absolute left-0 z-10 flex items-center justify-center text-white font-black text-[9.5px] shadow-md ${
+                                  isCircleBadge ? 'w-6.5 h-6.5 rounded-full' : 'w-7 h-5.5 rounded-lg'
+                                } ${
+                                  socialVar === 'ring-orbit' ||
+                                  socialVar === 'pulse-radar' ||
+                                  socialVar === 'verified-creator'
+                                    ? 'ring-2 ring-white/80'
+                                    : ''
+                                }`}
+                                style={{
+                                  background:
+                                    socialPlat === 'instagram'
+                                      ? 'linear-gradient(135deg, #FEDA75, #D62976, #4F5BD5)'
+                                      : socialVar === 'verified-creator'
+                                      ? '#0EA5E9'
+                                      : ltPrimary,
+                                  boxShadow:
+                                    socialVar === 'neon-glow-bar' || socialVar === 'cyber-hud'
+                                      ? `0 0 8px ${ltAccent}`
+                                      : undefined,
+                                }}
+                              >
+                                {socialGlyph}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      ) : (
+                        <div
+                          className="w-full rounded bg-[#07090F] border flex items-center justify-center px-1.5 overflow-hidden text-center relative"
                           style={{
-                            fontSize: `${Math.round(clamp(binTileSize * 0.105, 10, 16))}px`,
-                            color: tpl.config.color || '#FFFFFF',
-                            textShadow: `0 1px 6px ${accentColor}55`,
+                            height: `${Math.round(clamp(binTileSize * 0.46, 40, 94))}px`,
+                            borderColor: `${accentColor}45`,
+                            background: `linear-gradient(135deg, ${badgeBg}, rgba(7, 9, 15, 0.96))`,
                           }}
                         >
-                          {tpl.config.text || tpl.name}
-                        </span>
-                      </div>
+                          <span
+                            className="absolute left-0 top-0 bottom-0 w-1 opacity-90"
+                            style={{ backgroundColor: accentColor }}
+                          />
+                          <span
+                            dir={isRtlTpl ? 'rtl' : 'ltr'}
+                            className="font-bold truncate leading-tight px-1"
+                            style={{
+                              fontSize: `${Math.round(clamp(binTileSize * 0.105, 10, 16))}px`,
+                              color: tpl.config.color || '#FFFFFF',
+                              textShadow: `0 1px 6px ${accentColor}55`,
+                            }}
+                          >
+                            {tpl.config.text || tpl.name}
+                          </span>
+                        </div>
+                      )}
                       <div className="min-w-0 flex items-center justify-between gap-1">
                         <div className="min-w-0 flex-1">
                           <div className={`${isCompactTile ? 'text-[10px]' : 'text-[11px]'} font-semibold text-slate-200 truncate`}>
@@ -2499,7 +3022,7 @@ export function MediaBin({
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
-                              onAddTitleTemplate(tpl.name, tpl.config);
+                              onAddTitleTemplate(tpl.name, tpl.config, tpl.x, tpl.y, tpl.duration);
                             }}
                             className="glow-btn w-6 h-6 rounded bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/40 text-sky-100 flex items-center justify-center shrink-0"
                             title="Add title"
@@ -2514,12 +3037,13 @@ export function MediaBin({
                       key={tpl.id}
                       draggable
                       onDragStart={(e) => {
-                        e.dataTransfer.setData(
-                          'application/x-framecut-title',
-                          JSON.stringify({ name: tpl.name, config: tpl.config })
-                        );
+                        e.dataTransfer.setData('application/x-framecut-title', dragPayload);
                         e.dataTransfer.setData('application/x-framecut-kind-t', '1');
                         e.dataTransfer.effectAllowed = 'copy';
+                      }}
+                      onClick={(e) => {
+                        if ((e.target as HTMLElement).closest('button')) return;
+                        onPreviewItem?.({ kind: 'title', name: tpl.name, category: tpl.category, config: tpl.config });
                       }}
                       onDoubleClick={(e) => {
                         if ((e.target as HTMLElement).closest('button')) return;
@@ -2530,6 +3054,21 @@ export function MediaBin({
                       className="glow-card rounded-lg bg-[#141822] border border-white/[0.06] cursor-grab active:cursor-grabbing"
                     >
                       <div className="flex items-center justify-between gap-2">
+                        {socialPlat && (
+                          <span
+                            className={`flex items-center justify-center text-white font-black text-[10px] shrink-0 shadow-sm ${
+                              isCircleBadge ? 'w-6 h-6 rounded-full' : 'w-6.5 h-5.5 rounded-md'
+                            }`}
+                            style={{
+                              background:
+                                socialPlat === 'instagram'
+                                  ? 'linear-gradient(135deg, #FEDA75, #D62976, #4F5BD5)'
+                                  : ltPrimary,
+                            }}
+                          >
+                            {socialGlyph}
+                          </span>
+                        )}
                         <div className="min-w-0 flex-1">
                           <div className={`${isLargeTile ? 'text-[13px]' : isCompactTile ? 'text-[11px]' : 'text-xs'} font-semibold text-slate-200 truncate`}>
                             {tpl.name}
@@ -2547,7 +3086,7 @@ export function MediaBin({
                           />
                           <button
                             type="button"
-                            onClick={() => onAddTitleTemplate(tpl.name, tpl.config)}
+                            onClick={() => onAddTitleTemplate(tpl.name, tpl.config, tpl.x, tpl.y, tpl.duration)}
                             className="glow-btn px-2.5 py-1 rounded-md bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/45 text-[11px] font-semibold text-sky-100 flex items-center gap-1 shrink-0"
                           >
                             <Plus className="w-3 h-3" />
@@ -2635,6 +3174,7 @@ export function MediaBin({
                 [
                   'All',
                   'Trending',
+                  'Lower Third',
                   'Subscribe',
                   'Social',
                   'Audio Wave',
@@ -2657,6 +3197,35 @@ export function MediaBin({
                 </button>
               ))}
             </div>
+            {stickerCategory === 'Lower Third' && (
+              <div className="flex items-center gap-1 overflow-x-auto studio-scroll-thin pb-0.5">
+                <button
+                  type="button"
+                  onClick={() => setStickerPlatformFilter('all')}
+                  className={`glow-btn px-1.5 py-0.5 text-[9.5px] font-medium rounded border whitespace-nowrap shrink-0 ${
+                    stickerPlatformFilter === 'all'
+                      ? 'bg-sky-500/20 border-sky-400/50 text-sky-200'
+                      : 'bg-[#0A0C10] border-white/[0.07] text-slate-400 hover:text-white'
+                  }`}
+                >
+                  All Platforms (120)
+                </button>
+                {SOCIAL_PLATFORM_CATALOG.map((plat) => (
+                  <button
+                    key={plat.id}
+                    type="button"
+                    onClick={() => setStickerPlatformFilter(plat.id)}
+                    className={`glow-btn px-1.5 py-0.5 text-[9.5px] font-medium rounded border whitespace-nowrap shrink-0 ${
+                      stickerPlatformFilter === plat.id
+                        ? 'bg-sky-500/20 border-sky-400/50 text-sky-200'
+                        : 'bg-[#0A0C10] border-white/[0.07] text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {plat.name}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
           <div className="flex-1 overflow-y-auto studio-scroll p-3">
@@ -2671,12 +3240,21 @@ export function MediaBin({
               {FAMOUS_STICKERS.filter((s) => {
                 if (favoritesOnlySections.stickers && !isFavoriteItem('stickers', s.id)) return false;
                 if (stickerCategory !== 'All' && s.category !== stickerCategory) return false;
+                if (
+                  stickerCategory === 'Lower Third' &&
+                  stickerPlatformFilter !== 'all' &&
+                  s.socialPlatform !== stickerPlatformFilter
+                ) {
+                  return false;
+                }
                 const q = stickersQuery.trim().toLowerCase();
                 if (!q) return true;
                 return (
                   s.label.toLowerCase().includes(q) ||
                   s.category.toLowerCase().includes(q) ||
                   s.description.toLowerCase().includes(q) ||
+                  (s.socialPlatform?.toLowerCase().includes(q) ?? false) ||
+                  (s.lowerThirdVariant?.toLowerCase().includes(q) ?? false) ||
                   (s.subscribeVariant?.toLowerCase().includes(q) ?? false)
                 );
               }).map((stk) => {
@@ -2714,6 +3292,10 @@ export function MediaBin({
                         e.dataTransfer.setData('application/x-framecut-sticker', stk.id);
                         e.dataTransfer.setData('application/x-framecut-kind-t', '1');
                         e.dataTransfer.effectAllowed = 'copy';
+                      }}
+                      onClick={(e) => {
+                        if ((e.target as HTMLElement).closest('button')) return;
+                        onPreviewItem?.({ kind: 'sticker', preset: stk });
                       }}
                       onDoubleClick={(e) => {
                         if ((e.target as HTMLElement).closest('button')) return;
@@ -2784,7 +3366,193 @@ export function MediaBin({
                               />
                             ))}
                           </div>
-                        ) : (
+                        ) : stk.waveStyle === 'white-mic-wave' ? (
+                          <div className="flex items-center justify-center gap-2 h-7">
+                            <svg
+                              width="16"
+                              height="22"
+                              viewBox="0 0 18 24"
+                              fill="none"
+                              aria-hidden="true"
+                              className="shrink-0"
+                            >
+                              <rect x="5" y="1.5" width="8" height="12" rx="4" fill="#FFFFFF" />
+                              <path
+                                d="M2.5 10.5C2.5 14.09 5.41 17 9 17C12.59 17 15.5 14.09 15.5 10.5M9 17V21.5M5.5 21.5H12.5"
+                                stroke="#FFFFFF"
+                                strokeWidth="2"
+                                strokeLinecap="round"
+                              />
+                            </svg>
+                            <div className="flex items-center gap-[2.5px] h-6">
+                              {[0.28, 0.52, 0.82, 1, 0.68, 0.9, 0.58, 0.76, 0.42, 0.25].map((h, idx) => (
+                                <span
+                                  key={idx}
+                                  className="w-[2.5px] rounded-full bg-white"
+                                  style={{
+                                    height: `${Math.round(h * 22)}px`,
+                                  }}
+                                />
+                              ))}
+                            </div>
+                          </div>
+                        ) : stk.kind === 'social-lower-third' ? (() => {
+                          const v = stk.lowerThirdVariant ?? 'ring-orbit';
+                          const isCircle =
+                            v === 'ring-orbit' ||
+                            v === 'pulse-radar' ||
+                            v === 'neon-glow-bar' ||
+                            v === 'glass-frosted' ||
+                            v === 'minimal-line' ||
+                            v === 'glitch-rgb' ||
+                            v === 'verified-creator' ||
+                            v === 'gradient-wave' ||
+                            v === 'podcast-wave' ||
+                            v === 'outline-stroke';
+                          const glyph =
+                            stk.socialPlatform === 'youtube'
+                              ? '▶'
+                              : stk.socialPlatform === 'instagram'
+                              ? '◎'
+                              : stk.socialPlatform === 'tiktok'
+                              ? '♪'
+                              : stk.socialPlatform === 'facebook'
+                              ? 'f'
+                              : stk.socialPlatform === 'x'
+                              ? '𝕏'
+                              : stk.socialPlatform === 'whatsapp'
+                              ? '✆'
+                              : stk.socialPlatform === 'linkedin'
+                              ? 'in'
+                              : stk.socialPlatform === 'snapchat'
+                              ? '👻'
+                              : stk.socialPlatform === 'telegram'
+                              ? '✈'
+                              : stk.socialPlatform === 'twitch'
+                              ? '👾'
+                              : stk.socialPlatform === 'pinterest'
+                              ? 'P'
+                              : '@';
+                          return (
+                            <div className="relative flex items-center justify-center w-full px-1.5">
+                              <div className="relative flex items-center w-[92%] max-w-[138px] h-7">
+                                {(v === 'ring-orbit' ||
+                                  v === 'split-flap' ||
+                                  v === 'floating-card-3d' ||
+                                  v === 'breaking-ticker' ||
+                                  v === 'double-slash') && (
+                                  <span
+                                    className={`absolute left-3 right-0 h-5 ${
+                                      v === 'floating-card-3d'
+                                        ? 'rounded-full translate-y-0.5 translate-x-0.5'
+                                        : v === 'breaking-ticker'
+                                        ? '-skew-x-6 rounded-xs translate-x-1 translate-y-0.5'
+                                        : v === 'double-slash'
+                                        ? '-skew-x-12 rounded-xs translate-x-1.5'
+                                        : 'rounded-md translate-x-1'
+                                    }`}
+                                    style={{
+                                      background:
+                                        v === 'floating-card-3d' || v === 'breaking-ticker'
+                                          ? stk.primaryColor
+                                          : stk.accentColor || stk.primaryColor,
+                                    }}
+                                  />
+                                )}
+                                {v === 'minimal-line' ||
+                                v === 'underline-brush' ||
+                                v === 'editorial-brackets' ||
+                                v === 'typewriter-tag' ? (
+                                  <span
+                                    className={`relative left-4 flex-1 rounded-full translate-y-1.5 ${
+                                      v === 'underline-brush' ? 'h-1.5 -skew-x-12' : 'h-1'
+                                    }`}
+                                    style={{
+                                      background:
+                                        v === 'underline-brush'
+                                          ? `linear-gradient(90deg, ${stk.accentColor}, ${stk.primaryColor})`
+                                          : `linear-gradient(90deg, ${stk.primaryColor}, #FFFFFF, ${stk.accentColor})`,
+                                    }}
+                                  />
+                                ) : (
+                                  <span
+                                    className={`relative left-3 flex-1 h-5 shadow-sm ${
+                                      v === 'kinetic-ribbon'
+                                        ? '-skew-x-12 rounded-none bg-white border-r-4'
+                                        : v === 'breaking-ticker'
+                                        ? '-skew-x-6 rounded-xs border-l-4'
+                                        : v === 'double-slash'
+                                        ? '-skew-x-12 rounded-xs bg-slate-900/90 border-l-4'
+                                        : v === 'ring-orbit' || v === 'split-flap'
+                                        ? 'rounded-md bg-white'
+                                        : v === 'neon-glow-bar' || v === 'outline-stroke'
+                                        ? 'rounded-full bg-slate-900/75 border-2'
+                                        : v === 'cyber-hud'
+                                        ? 'rounded-xs bg-slate-950/90 border'
+                                        : v === 'gradient-wave'
+                                        ? 'rounded-full border border-white/40'
+                                        : v === 'verified-creator' || v === 'podcast-wave'
+                                        ? 'rounded-full bg-slate-900/90 border border-white/25'
+                                        : v === 'glass-frosted'
+                                        ? 'rounded-full bg-white/20 border border-white/65 backdrop-blur-xs'
+                                        : v === 'glitch-rgb'
+                                        ? 'rounded bg-slate-900/85 border border-white/80'
+                                        : 'rounded-full bg-white'
+                                    }`}
+                                    style={{
+                                      background:
+                                        v === 'gradient-wave'
+                                          ? `linear-gradient(120deg, ${stk.primaryColor}, ${stk.accentColor})`
+                                          : v === 'breaking-ticker'
+                                          ? `linear-gradient(90deg, ${stk.primaryColor}, #0F172A)`
+                                          : undefined,
+                                      borderColor:
+                                        v === 'neon-glow-bar' ||
+                                        v === 'kinetic-ribbon' ||
+                                        v === 'outline-stroke' ||
+                                        v === 'cyber-hud' ||
+                                        v === 'double-slash' ||
+                                        v === 'breaking-ticker'
+                                          ? stk.accentColor || stk.primaryColor
+                                          : undefined,
+                                      boxShadow:
+                                        v === 'neon-glow-bar' || v === 'cyber-hud'
+                                          ? `0 0 8px ${stk.accentColor || stk.primaryColor}`
+                                          : v === 'glitch-rgb'
+                                          ? '-2px 0 #22D3EE, 2px 0 #FE2C55'
+                                          : undefined,
+                                    }}
+                                  />
+                                )}
+                                <span
+                                  className={`absolute left-0 z-10 flex items-center justify-center text-white font-black text-[10px] shadow-md ${
+                                    isCircle ? 'w-7 h-7 rounded-full' : 'w-8 h-6 rounded-lg'
+                                  } ${
+                                    v === 'ring-orbit' ||
+                                    v === 'pulse-radar' ||
+                                    v === 'verified-creator'
+                                      ? 'ring-2 ring-white/80'
+                                      : ''
+                                  }`}
+                                  style={{
+                                    background:
+                                      stk.socialPlatform === 'instagram'
+                                        ? 'linear-gradient(135deg, #FEDA75, #D62976, #4F5BD5)'
+                                        : v === 'verified-creator'
+                                        ? '#0EA5E9'
+                                        : stk.primaryColor,
+                                    boxShadow:
+                                      v === 'neon-glow-bar' || v === 'cyber-hud'
+                                        ? `0 0 8px ${stk.accentColor || stk.primaryColor}`
+                                        : undefined,
+                                  }}
+                                >
+                                  {glyph}
+                                </span>
+                              </div>
+                            </div>
+                          );
+                        })() : (
                           <span
                             style={{
                               fontSize: `${Math.round(clamp(binTileSize * 0.28, 18, 48))}px`,
@@ -2836,6 +3604,10 @@ export function MediaBin({
                       e.dataTransfer.setData('application/x-framecut-kind-t', '1');
                       e.dataTransfer.effectAllowed = 'copy';
                     }}
+                    onClick={(e) => {
+                      if ((e.target as HTMLElement).closest('button')) return;
+                      onPreviewItem?.({ kind: 'sticker', preset: stk });
+                    }}
                     onDoubleClick={(e) => {
                       if ((e.target as HTMLElement).closest('button')) return;
                       onPreviewItem?.({ kind: 'sticker', preset: stk });
@@ -2861,6 +3633,51 @@ export function MediaBin({
                         >
                           <span className="truncate">
                             {stk.subscribeVariant === 'urdu-bell' ? 'سبسکرائب' : 'SUB'}
+                          </span>
+                        </div>
+                      ) : stk.kind === 'social-lower-third' ? (
+                        <div className="relative shrink-0 flex items-center w-14 h-7">
+                          <span
+                            className={`ml-3 w-11 h-4 bg-white shadow-xs ${
+                              stk.lowerThirdVariant === 'ring-orbit' ? 'rounded-sm' : 'rounded-full'
+                            }`}
+                          />
+                          <span
+                            className={`absolute left-0 flex items-center justify-center text-white font-black text-[9px] shadow ${
+                              stk.lowerThirdVariant === 'ring-orbit'
+                                ? 'w-6 h-6 rounded-full ring-1 ring-white/80'
+                                : 'w-7 h-5 rounded-md'
+                            }`}
+                            style={{
+                              background:
+                                stk.socialPlatform === 'instagram'
+                                  ? 'linear-gradient(135deg, #FEDA75, #D62976, #4F5BD5)'
+                                  : stk.primaryColor,
+                            }}
+                          >
+                            {stk.socialPlatform === 'youtube'
+                              ? '▶'
+                              : stk.socialPlatform === 'instagram'
+                              ? '◎'
+                              : stk.socialPlatform === 'tiktok'
+                              ? '♪'
+                              : stk.socialPlatform === 'facebook'
+                              ? 'f'
+                              : stk.socialPlatform === 'x'
+                              ? '𝕏'
+                              : stk.socialPlatform === 'whatsapp'
+                              ? '✆'
+                              : stk.socialPlatform === 'linkedin'
+                              ? 'in'
+                              : stk.socialPlatform === 'snapchat'
+                              ? '👻'
+                              : stk.socialPlatform === 'telegram'
+                              ? '✈'
+                              : stk.socialPlatform === 'twitch'
+                              ? '👾'
+                              : stk.socialPlatform === 'pinterest'
+                              ? 'P'
+                              : '@'}
                           </span>
                         </div>
                       ) : (
@@ -2979,6 +3796,17 @@ export function MediaBin({
                         e.dataTransfer.setData('application/x-framecut-kind-a', '1');
                         e.dataTransfer.effectAllowed = 'copy';
                       }}
+                      onClick={(e) => {
+                        if ((e.target as HTMLElement).closest('button')) return;
+                        onPreviewItem?.({
+                          kind: 'sfx',
+                          id: sfx.id,
+                          label: sfx.label,
+                          category: sfx.category,
+                          duration: sfx.duration,
+                          description: sfx.description,
+                        });
+                      }}
                       onDoubleClick={(e) => {
                         if ((e.target as HTMLElement).closest('button')) return;
                         onPreviewItem?.({
@@ -3050,6 +3878,17 @@ export function MediaBin({
                       e.dataTransfer.setData('application/x-framecut-sfx', sfx.id);
                       e.dataTransfer.setData('application/x-framecut-kind-a', '1');
                       e.dataTransfer.effectAllowed = 'copy';
+                    }}
+                    onClick={(e) => {
+                      if ((e.target as HTMLElement).closest('button')) return;
+                      onPreviewItem?.({
+                        kind: 'sfx',
+                        id: sfx.id,
+                        label: sfx.label,
+                        category: sfx.category,
+                        duration: sfx.duration,
+                        description: sfx.description,
+                      });
                     }}
                     onDoubleClick={(e) => {
                       if ((e.target as HTMLElement).closest('button')) return;
@@ -3213,6 +4052,18 @@ export function MediaBin({
                     e.dataTransfer.setData('application/x-framecut-kind-a', '1');
                     e.dataTransfer.effectAllowed = 'copy';
                   }}
+                  onClick={(e) => {
+                    if ((e.target as HTMLElement).closest('button')) return;
+                    onPreviewItem?.({
+                      kind: 'music',
+                      id: track.id,
+                      label: track.label,
+                      category: track.category,
+                      accent: track.accent,
+                      duration: selectedDuration === 0 ? undefined : selectedDuration,
+                      description: track.description,
+                    });
+                  }}
                   onDoubleClick={(e) => {
                     if ((e.target as HTMLElement).closest('button')) return;
                     onPreviewItem?.({
@@ -3299,6 +4150,18 @@ export function MediaBin({
                     );
                     e.dataTransfer.setData('application/x-framecut-kind-a', '1');
                     e.dataTransfer.effectAllowed = 'copy';
+                  }}
+                  onClick={(e) => {
+                    if ((e.target as HTMLElement).closest('button')) return;
+                    onPreviewItem?.({
+                      kind: 'music',
+                      id: track.id,
+                      label: track.label,
+                      category: track.category,
+                      accent: track.accent,
+                      duration: selectedDuration === 0 ? undefined : selectedDuration,
+                      description: track.description,
+                    });
                   }}
                   onDoubleClick={(e) => {
                     if ((e.target as HTMLElement).closest('button')) return;
@@ -3598,6 +4461,10 @@ export function MediaBin({
                             e.dataTransfer.setData('application/x-framecut-fx', fx.id);
                             e.dataTransfer.effectAllowed = 'copy';
                           }}
+                          onClick={(e) => {
+                            if ((e.target as HTMLElement).closest('button')) return;
+                            onPreviewItem?.({ kind: 'fx', fx });
+                          }}
                           onDoubleClick={(e) => {
                             if ((e.target as HTMLElement).closest('button')) return;
                             onPreviewItem?.({ kind: 'fx', fx });
@@ -3760,6 +4627,10 @@ export function MediaBin({
                             e.dataTransfer.setData('application/x-framecut-frame', frame.id);
                             e.dataTransfer.effectAllowed = 'copy';
                           }}
+                          onClick={(e) => {
+                            if ((e.target as HTMLElement).closest('button')) return;
+                            onPreviewItem?.({ kind: 'frame', frame });
+                          }}
                           onDoubleClick={(e) => {
                             if ((e.target as HTMLElement).closest('button')) return;
                             onPreviewItem?.({ kind: 'frame', frame });
@@ -3921,6 +4792,10 @@ export function MediaBin({
                           e.dataTransfer.setData('application/x-framecut-mask', mask.id);
                           e.dataTransfer.effectAllowed = 'copy';
                         }}
+                        onClick={(e) => {
+                          if ((e.target as HTMLElement).closest('button')) return;
+                          onPreviewItem?.({ kind: 'mask', mask });
+                        }}
                         onDoubleClick={(e) => {
                           if ((e.target as HTMLElement).closest('button')) return;
                           onPreviewItem?.({ kind: 'mask', mask });
@@ -4053,6 +4928,10 @@ export function MediaBin({
                         e.dataTransfer.setData('application/x-framecut-animation', anim.id);
                         e.dataTransfer.effectAllowed = 'copy';
                       }}
+                      onClick={(e) => {
+                        if ((e.target as HTMLElement).closest('button')) return;
+                        onPreviewItem?.({ kind: 'animation', animation: anim });
+                      }}
                       onDoubleClick={(e) => {
                         if ((e.target as HTMLElement).closest('button')) return;
                         onPreviewItem?.({ kind: 'animation', animation: anim });
@@ -4164,6 +5043,10 @@ export function MediaBin({
                             if (!isReady) return;
                             e.dataTransfer.setData('application/x-framecut-transition', preset.id);
                             e.dataTransfer.effectAllowed = 'copy';
+                          }}
+                          onClick={(e) => {
+                            if ((e.target as HTMLElement).closest('button')) return;
+                            onPreviewItem?.({ kind: 'transition', transition: preset });
                           }}
                           onDoubleClick={(e) => {
                             if ((e.target as HTMLElement).closest('button')) return;
@@ -4323,6 +5206,10 @@ export function MediaBin({
                         e.dataTransfer.setData('application/x-framecut-kind-v', '1');
                         e.dataTransfer.effectAllowed = 'copy';
                       }}
+                      onClick={(e) => {
+                        if ((e.target as HTMLElement).closest('button')) return;
+                        onPreviewItem?.({ kind: 'asset', asset });
+                      }}
                       onDoubleClick={(e) => {
                         if ((e.target as HTMLElement).closest('button')) return;
                         onPreviewItem?.({ kind: 'asset', asset });
@@ -4387,6 +5274,10 @@ export function MediaBin({
                         e.dataTransfer.setData('application/x-framecut-asset', asset.id);
                         e.dataTransfer.setData('application/x-framecut-kind-v', '1');
                         e.dataTransfer.effectAllowed = 'copy';
+                      }}
+                      onClick={(e) => {
+                        if ((e.target as HTMLElement).closest('button')) return;
+                        onPreviewItem?.({ kind: 'asset', asset });
                       }}
                       onDoubleClick={(e) => {
                         if ((e.target as HTMLElement).closest('button')) return;

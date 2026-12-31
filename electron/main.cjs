@@ -1,12 +1,28 @@
-const { app, BrowserWindow, shell, dialog } = require('electron');
+const { app, BrowserWindow, shell, dialog, session } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const http = require('http');
 const net = require('net');
 const { pathToFileURL } = require('url');
 
+// Never route local studio loopback traffic through Windows system proxy or VPNs
+app.commandLine.appendSwitch('proxy-bypass-list', '<local>;127.0.0.1;localhost');
+
 let mainWindow = null;
 let serverStarted = false;
+
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    }
+  });
+}
 
 function writeStartupLog(message) {
   try {
@@ -167,7 +183,12 @@ async function startLocalServer() {
     'dist'
   );
   const packedDist = path.join(appPath, 'dist');
-  process.env.HBL_DIST_DIR = fs.existsSync(unpackedDist) ? unpackedDist : packedDist;
+  const distCandidates = [unpackedDist, packedDist, path.join(__dirname, '..', 'dist')];
+  const resolvedDist =
+    distCandidates.find((dir) => fs.existsSync(path.join(dir, 'index.html'))) ||
+    distCandidates.find((dir) => fs.existsSync(dir)) ||
+    unpackedDist;
+  process.env.HBL_DIST_DIR = resolvedDist;
 
   // Point server to bundled FFmpeg / FFprobe binaries if installed inside app.asar.unpacked
   const bundledFfmpeg = resolvePackagedBinary('ffmpeg-static');
@@ -181,7 +202,7 @@ async function startLocalServer() {
 
   const serverEntry = resolveServerEntryPath();
   writeStartupLog(
-    `Starting in-process server: ${serverEntry} on 127.0.0.1:${port} (ffmpeg=${process.env.FFMPEG_PATH || 'system'})`
+    `Starting in-process server: ${serverEntry} on 127.0.0.1:${port} (dist=${resolvedDist}, hasIndex=${fs.existsSync(path.join(resolvedDist, 'index.html'))}, ffmpeg=${process.env.FFMPEG_PATH || 'system'})`
   );
 
   if (!serverStarted) {
@@ -195,13 +216,43 @@ async function startLocalServer() {
 
   const serverUrl = `http://127.0.0.1:${port}`;
   await waitForServer(`${serverUrl}/api/health`);
-  writeStartupLog(`Server healthy at ${serverUrl}`);
+  await waitForServer(`${serverUrl}/`);
+  writeStartupLog(`Server healthy and serving UI at ${serverUrl}/`);
   return serverUrl;
+}
+
+async function loadUrlWithRetry(win, url, maxAttempts = 4) {
+  let lastErr = null;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      await win.loadURL(url);
+      return;
+    } catch (err) {
+      lastErr = err;
+      writeStartupLog(
+        `loadURL attempt ${attempt}/${maxAttempts} failed for ${url}: ${err instanceof Error ? err.message : String(err)}`
+      );
+      if (attempt < maxAttempts) {
+        await new Promise((r) => setTimeout(r, 450 * attempt));
+      }
+    }
+  }
+  throw lastErr || new Error(`Failed to load ${url}`);
 }
 
 async function createWindow() {
   const startUrl = await startLocalServer();
+  const normalizedUrl = startUrl.endsWith('/') ? startUrl : `${startUrl}/`;
   const iconPath = getAppIconPath();
+
+  try {
+    await session.defaultSession.setProxy({
+      mode: 'system',
+      proxyBypassRules: '<local>;127.0.0.1;localhost',
+    });
+  } catch (err) {
+    writeStartupLog(`setProxy skipped: ${err instanceof Error ? err.message : String(err)}`);
+  }
 
   mainWindow = new BrowserWindow({
     width: 1440,
@@ -225,6 +276,12 @@ async function createWindow() {
     mainWindow?.show();
   });
 
+  mainWindow.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
+    if (isMainFrame) {
+      writeStartupLog(`did-fail-load (${errorCode}): ${errorDescription} url=${validatedURL}`);
+    }
+  });
+
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (url.startsWith('http://') || url.startsWith('https://')) {
       void shell.openExternal(url);
@@ -236,10 +293,14 @@ async function createWindow() {
     mainWindow = null;
   });
 
-  await mainWindow.loadURL(startUrl);
+  await loadUrlWithRetry(mainWindow, normalizedUrl, 4);
+  if (mainWindow && !mainWindow.isVisible()) {
+    mainWindow.show();
+  }
 }
 
 app.whenReady().then(async () => {
+  if (!gotSingleInstanceLock) return;
   if (process.platform === 'win32') {
     app.setAppUserModelId('com.hbl.videdit');
   }
@@ -250,7 +311,7 @@ app.whenReady().then(async () => {
     writeStartupLog(`Startup error: ${detail}`);
     dialog.showErrorBox(
       'HBL VidEdit Startup Error',
-      err instanceof Error ? err.message : String(err)
+      `${err instanceof Error ? err.message : String(err)}\n\nLog: ${path.join(app.getPath('userData'), 'startup.log')}`
     );
     app.quit();
   }

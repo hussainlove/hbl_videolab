@@ -7,12 +7,16 @@ import {
   Captions,
   ChevronLeft,
   ChevronRight,
+  ClipboardCopy,
+  ClipboardPaste,
   Copy,
   Crop,
   Crosshair,
   Diamond,
   Download,
   Film,
+  FlipHorizontal2,
+  FlipVertical2,
   Image as ImageIcon,
   Layers,
   PenTool,
@@ -20,6 +24,7 @@ import {
   RotateCcw,
   Search,
   Smile,
+  Snowflake,
   Sparkles,
   Trash2,
   Wind,
@@ -30,6 +35,8 @@ import {
   ANIMATION_PRESETS,
   ASPECT_RATIO_DIMENSIONS,
   AspectRatio,
+  AUDIO_EQ_PRESETS,
+  AudioEqPresetId,
   AUDIO_WAVE_STYLE_OPTIONS,
   AudioWaveStyle,
   buildFamousKeyframePresetPatch,
@@ -43,6 +50,7 @@ import {
   CaptionStylePreset,
   ClipAnimationPreset,
   ClipKeyframe,
+  ClipLabelColor,
   CustomFont,
   CustomMaskItem,
   FAMOUS_KEYFRAME_PRESETS,
@@ -56,11 +64,19 @@ import {
   KenBurnsPreset,
   KEYFRAME_EASING_OPTIONS,
   KeyframeEasing,
+  LOWER_THIRD_PRESET_STYLE_SPECS,
+  LOWER_THIRD_STYLE_OPTIONS,
+  LowerThirdBadgeIcon,
+  LowerThirdVariant,
   MASK_PRESETS,
   MaskShape,
   MediaAsset,
   OUTLINE_EFFECT_PRESETS,
   OutlineEffectPreset,
+  SOCIAL_PLATFORM_CATALOG,
+  SocialPlatformId,
+  SPEED_RAMP_PRESETS,
+  SpeedRampPresetId,
   TextAnimation,
   TextConfig,
   TextFontFamily,
@@ -128,6 +144,20 @@ interface InspectorProps {
   onApplyBgFillToAll?: (
     patch: Pick<TimelineClip, 'mediaFitMode' | 'bgFillMode' | 'bgBlurStrength' | 'bgColor'>
   ) => void;
+  onAutoFocusClip?: (clipId: string) => void;
+  onAutoFocusAllClips?: () => void;
+  onApplySpeedRamp?: (clipId: string, presetId: SpeedRampPresetId) => void;
+  onFreezeFrame?: () => void;
+  onCopyClipStyle?: (clipId: string) => void;
+  onPasteClipStyle?: () => void;
+  hasCopiedStyle?: boolean;
+  onAutoEnhanceColor?: (clipId: string) => void;
+  onNormalizeAudio?: (clipIds: string[]) => void;
+  onGroupSelected?: () => void;
+  onUngroupSelected?: () => void;
+  onCreateCompound?: () => void;
+  onDecomposeCompound?: () => void;
+  onSaveCompoundToBin?: () => void;
   onSetBatchDuration?: (durationSeconds: number, rippleSequence?: boolean) => void;
   externalToolFocus?: { query: string; nonce: number } | null;
   canvasEditMode?: 'transform' | 'crop' | 'freehand';
@@ -171,6 +201,64 @@ function InspectorSearchInput({
           <X className="w-3 h-3" />
         </button>
       )}
+    </div>
+  );
+}
+
+function StageAlignStrip({
+  onAlign,
+  onResetScale,
+}: {
+  onAlign: (patch: { x?: number; y?: number }) => void;
+  onResetScale?: () => void;
+}) {
+  return (
+    <div className="p-2 rounded-lg bg-[#090C13] border border-white/[0.08] space-y-1.5">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[10.5px] font-medium text-slate-300">Quick Stage Align</span>
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => onAlign({ x: 0, y: 0 })}
+            className="glow-btn px-1.5 py-0.5 rounded text-[9.5px] font-medium bg-[#141A26] hover:bg-sky-500/20 text-sky-200 border border-sky-400/25"
+            title="Center horizontally and vertically (0, 0)"
+          >
+            Center
+          </button>
+          {onResetScale && (
+            <button
+              type="button"
+              onClick={onResetScale}
+              className="glow-btn px-1.5 py-0.5 rounded text-[9.5px] font-medium bg-[#141A26] hover:bg-white/[0.1] text-slate-300 border border-white/[0.08]"
+              title="Reset scale to 100%"
+            >
+              100%
+            </button>
+          )}
+        </div>
+      </div>
+      <div className="grid grid-cols-6 gap-1">
+        {(
+          [
+            { label: 'L', title: 'Align Left (X: -32%)', patch: { x: -32 } },
+            { label: 'CH', title: 'Center Horizontal (X: 0%)', patch: { x: 0 } },
+            { label: 'R', title: 'Align Right (X: +32%)', patch: { x: 32 } },
+            { label: 'T', title: 'Align Top (Y: -32%)', patch: { y: -32 } },
+            { label: 'MV', title: 'Middle Vertical (Y: 0%)', patch: { y: 0 } },
+            { label: 'B', title: 'Align Bottom (Y: +32%)', patch: { y: 32 } },
+          ] as const
+        ).map((item) => (
+          <button
+            key={item.label}
+            type="button"
+            onClick={() => onAlign(item.patch)}
+            title={item.title}
+            className="glow-btn h-6 rounded text-[10px] font-mono font-semibold bg-[#121620] hover:bg-sky-500/20 text-slate-300 hover:text-white border border-white/[0.08]"
+          >
+            {item.label}
+          </button>
+        ))}
+      </div>
     </div>
   );
 }
@@ -302,6 +390,20 @@ export function Inspector({
   onApplySeamTransition,
   onApplyTransitionToAll,
   onApplyBgFillToAll,
+  onAutoFocusClip,
+  onAutoFocusAllClips,
+  onApplySpeedRamp,
+  onFreezeFrame,
+  onCopyClipStyle,
+  onPasteClipStyle,
+  hasCopiedStyle = false,
+  onAutoEnhanceColor,
+  onNormalizeAudio,
+  onGroupSelected,
+  onUngroupSelected,
+  onCreateCompound,
+  onDecomposeCompound,
+  onSaveCompoundToBin,
   onSetBatchDuration,
   externalToolFocus = null,
   canvasEditMode = 'transform',
@@ -313,6 +415,11 @@ export function Inspector({
   width = 292,
 }: InspectorProps) {
   const fontInputRef = useRef<HTMLInputElement>(null);
+  const beforeColorSnapshotRef = useRef<{
+    clipId: string;
+    patch: Pick<TimelineClip, 'filterPreset' | 'brightness' | 'contrast' | 'saturation' | 'warmth' | 'vignette' | 'blur'>;
+  } | null>(null);
+  const [isComparingBeforeColor, setIsComparingBeforeColor] = useState(false);
 
   // Section-specific search filters inside Inspector boxes
   const [seqSearch, setSeqSearch] = useState('');
@@ -535,6 +642,32 @@ export function Inspector({
               <span>Delete All</span>
             </button>
           </div>
+          {(onCreateCompound || onGroupSelected) && (
+            <div className="grid grid-cols-2 gap-1.5">
+              {onCreateCompound && (
+                <button
+                  type="button"
+                  onClick={onCreateCompound}
+                  className="h-6.5 flex items-center justify-center gap-1 px-2 text-[10.5px] font-semibold text-white bg-[#B45309] hover:bg-[#D97706] border border-amber-300/40 rounded-md whitespace-nowrap"
+                  title="Combine all selected clips into a Compound Clip"
+                >
+                  <Layers className="w-3 h-3 shrink-0" />
+                  <span>Compound Clip</span>
+                </button>
+              )}
+              {onGroupSelected && (
+                <button
+                  type="button"
+                  onClick={onGroupSelected}
+                  className="glow-btn h-6.5 flex items-center justify-center gap-1 px-2 text-[10.5px] font-medium text-sky-200 hover:text-white bg-sky-500/15 border border-sky-400/35 rounded-md whitespace-nowrap"
+                  title="Link / group selected clips together (Ctrl+G)"
+                >
+                  <Layers className="w-3 h-3 shrink-0" />
+                  <span>Group Links</span>
+                </button>
+              )}
+            </div>
+          )}
           {(onAutoProStyleImages || onAutoProStyleVideos) && (
             <div className="grid grid-cols-2 gap-1.5">
               <button
@@ -619,6 +752,40 @@ export function Inspector({
                   Apply All
                 </button>
               </div>
+              {(onGroupSelected || onUngroupSelected || onNormalizeAudio) && (
+                <div className="flex items-center gap-1.5 pt-1">
+                  {onGroupSelected && (
+                    <button
+                      type="button"
+                      onClick={onGroupSelected}
+                      title="Link selected clips together (Ctrl+G)"
+                      className="flex-1 py-1 px-2 rounded border border-amber-400/35 bg-amber-500/10 hover:bg-amber-500/20 text-[10px] font-medium text-amber-200 transition-colors"
+                    >
+                      Group (Ctrl+G)
+                    </button>
+                  )}
+                  {onUngroupSelected && (
+                    <button
+                      type="button"
+                      onClick={onUngroupSelected}
+                      title="Unlink selected group (Ctrl+Shift+G)"
+                      className="flex-1 py-1 px-2 rounded border border-white/15 bg-white/[0.04] hover:bg-white/[0.08] text-[10px] font-medium text-slate-300 transition-colors"
+                    >
+                      Ungroup
+                    </button>
+                  )}
+                  {onNormalizeAudio && selectedClips.some((c) => c.track.startsWith('audio') || c.track.startsWith('video')) && (
+                    <button
+                      type="button"
+                      onClick={() => onNormalizeAudio(selectedClips.map((c) => c.id))}
+                      title="Normalize audio loudness to balanced broadcast level (-16 dBFS / -1 dB peak)"
+                      className="py-1 px-2 rounded border border-emerald-400/35 bg-emerald-500/10 hover:bg-emerald-500/20 text-[10px] font-medium text-emerald-200 transition-colors whitespace-nowrap"
+                    >
+                      Normalize
+                    </button>
+                  )}
+                </div>
+              )}
               <div className="flex flex-nowrap items-center gap-1 overflow-x-auto no-scrollbar">
                 {[0.5, 1, 2, 3, 5].map((presetSec) => (
                   <button
@@ -648,6 +815,12 @@ export function Inspector({
                 <span>Keep sequence gapless (auto-pack clips)</span>
               </label>
             </div>
+            {hasRenderable && (
+              <StageAlignStrip
+                onAlign={(patch) => onBatchUpdateSelected(patch)}
+                onResetScale={() => onBatchUpdateSelected({ scale: 100, scaleX: 100, scaleY: 100 })}
+              />
+            )}
             <SliderRow
               label="Scale"
               value={Math.round(
@@ -999,14 +1172,24 @@ export function Inspector({
             const shortcuts = [
               { label: 'Play / Pause', keys: 'Space / K' },
               { label: 'Copy / Cut / Paste', keys: 'Ctrl+C / X / V' },
+              { label: 'Copy / Paste Style', keys: 'Ctrl+Shift+C / V' },
               { label: 'Duplicate Clip', keys: 'Ctrl+D' },
-              { label: 'Delete Selected', keys: 'Delete / Backspace' },
+              { label: 'Delete / Ripple Delete', keys: 'Del / Shift+Del' },
               { label: 'Split Clip at Playhead', keys: 'S / Ctrl+B' },
+              { label: 'Trim Head / Tail to Playhead', keys: 'Q / W' },
+              { label: 'Add / Jump Markers', keys: 'Shift+M · Alt+M' },
+              { label: 'In / Out / Clear Range', keys: 'I / O / Alt+X' },
+              { label: 'Jump Prev / Next Cut', keys: 'PgUp / PgDn' },
+              { label: 'Select Right / Left of Head', keys: 'A / Shift+A' },
+              { label: 'Command Palette', keys: 'Ctrl+K' },
+              { label: 'Group / Ungroup Clips', keys: 'Ctrl+G / Ctrl+Shift+G' },
+              { label: 'Shuttle Play / Rewind', keys: 'J / K / L (1x–4x)' },
+              { label: 'Nudge Clip / Fit Zoom', keys: '[ / ] · Shift+Z' },
               { label: 'Undo / Redo', keys: 'Ctrl+Z / Ctrl+Y' },
               { label: 'Select All Timeline', keys: 'Ctrl+A' },
               { label: 'Multi-Select Clips', keys: 'Ctrl/Shift+Click' },
               { label: 'Move Selected Object', keys: 'Arrows (Shift=Fast)' },
-              { label: 'Step Frame / Jump 1s', keys: ', / . · Left/Right · J/L' },
+              { label: 'Step Frame / Jump 1s', keys: ', / . · Left/Right' },
               { label: 'Start / End · Mute', keys: 'Home/End · M' },
               { label: 'Timeline Zoom', keys: '+ / -' },
               { label: 'Save / Export', keys: 'Ctrl+S / Ctrl+E' },
@@ -1068,9 +1251,21 @@ export function Inspector({
                   </div>
                 )}
 
-                {showSeq('aspect ratio') && (
+                {showSeq('aspect ratio focus movement reframe') && (
                   <div className="space-y-1.5 text-xs border-b border-white/[0.08] pb-3">
-                    <span className="text-slate-400 text-[11px]">Aspect ratio</span>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-slate-400 text-[11px]">Aspect ratio</span>
+                      {onAutoFocusAllClips && clipCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={onAutoFocusAllClips}
+                          title="Auto-focus & track subject movement across all clips for this canvas size"
+                          className="glow-btn h-5 px-2 rounded bg-teal-500/15 hover:bg-teal-500/25 border border-teal-400/35 text-[10px] font-medium text-teal-200 whitespace-nowrap"
+                        >
+                          Focus Motion (All)
+                        </button>
+                      )}
+                    </div>
                     <div className="flex gap-1">
                       {ASPECT_OPTIONS.map((ratio) => (
                         <button
@@ -1204,64 +1399,156 @@ export function Inspector({
           </div>
         </div>
         {isRenderable && (
-          <button
-            type="button"
-            onClick={() =>
-              onUpdateClip(selectedClip.id, {
-                scale: 100,
-                scaleX: 100,
-                scaleY: 100,
-                x: 0,
-                y: 0,
-                rotation: 0,
-                opacity: 100,
-                cropLeft: 0,
-                cropRight: 0,
-                cropTop: 0,
-                cropBottom: 0,
-                blendMode: 'normal',
-                blendIntensity: 100,
-                brightness: 100,
-                contrast: 100,
-                saturation: 100,
-                warmth: 0,
-                blur: 0,
-                vignette: 0,
-                filterPreset: 'neutral',
-                glowIntensity: 0,
-                motionBlur: 0,
-                stabilization: 0,
-                fxPreset: 'none',
-                fxIntensity: 0,
-                borderEnabled: false,
-                framePreset: 'none',
-                maskShape: 'none',
-                freehandPoints: undefined,
-                animationIn: 'none',
-                animationOut: 'none',
-                animationCombo: 'none',
-                animationIntensity: 75,
-                mediaFitMode: 'cover',
-                bgFillMode: 'none',
-                bgBlurStrength: 45,
-                bgColor: '#0B1120',
-                keyframes: [],
-              })
-            }
-            className="glow-btn p-1.5 text-slate-300 hover:text-white bg-white/[0.04] rounded-md border border-white/[0.08] shrink-0"
-            title="Reset clip adjustments"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-          </button>
+          <div className="flex items-center gap-1 shrink-0">
+            {onCopyClipStyle && (
+              <button
+                type="button"
+                onClick={() => onCopyClipStyle(selectedClip.id)}
+                className="glow-btn p-1.5 text-slate-300 hover:text-cyan-200 bg-white/[0.04] rounded-md border border-white/[0.08]"
+                title="Copy clip style & effects (Ctrl+Shift+C)"
+              >
+                <ClipboardCopy className="w-3.5 h-3.5" />
+              </button>
+            )}
+            {onPasteClipStyle && (
+              <button
+                type="button"
+                onClick={onPasteClipStyle}
+                disabled={!hasCopiedStyle}
+                className={`glow-btn p-1.5 rounded-md border disabled:opacity-35 ${
+                  hasCopiedStyle
+                    ? 'text-teal-200 bg-teal-500/15 border-teal-400/40 hover:bg-teal-500/25'
+                    : 'text-slate-400 bg-white/[0.04] border-white/[0.08]'
+                }`}
+                title="Paste copied style & effects to selected clip(s) (Ctrl+Shift+V)"
+              >
+                <ClipboardPaste className="w-3.5 h-3.5" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() =>
+                onUpdateClip(selectedClip.id, {
+                  scale: 100,
+                  scaleX: 100,
+                  scaleY: 100,
+                  x: 0,
+                  y: 0,
+                  rotation: 0,
+                  flipH: false,
+                  flipV: false,
+                  opacity: 100,
+                  cropLeft: 0,
+                  cropRight: 0,
+                  cropTop: 0,
+                  cropBottom: 0,
+                  blendMode: 'normal',
+                  blendIntensity: 100,
+                  brightness: 100,
+                  contrast: 100,
+                  saturation: 100,
+                  warmth: 0,
+                  blur: 0,
+                  vignette: 0,
+                  filterPreset: 'neutral',
+                  glowIntensity: 0,
+                  motionBlur: 0,
+                  stabilization: 0,
+                  fxPreset: 'none',
+                  fxIntensity: 0,
+                  borderEnabled: false,
+                  framePreset: 'none',
+                  maskShape: 'none',
+                  freehandPoints: undefined,
+                  animationIn: 'none',
+                  animationOut: 'none',
+                  animationCombo: 'none',
+                  animationIntensity: 75,
+                  mediaFitMode: 'cover',
+                  bgFillMode: 'none',
+                  bgBlurStrength: 45,
+                  bgColor: '#0B1120',
+                  keyframes: [],
+                })
+              }
+              className="glow-btn p-1.5 text-slate-300 hover:text-white bg-white/[0.04] rounded-md border border-white/[0.08] shrink-0"
+              title="Reset clip adjustments"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+            </button>
+          </div>
         )}
       </div>
 
-      <div className="px-3 @[260px]:px-3.5 py-2 bg-[#0C101A] border-b border-white/[0.08]">
+      <div className="px-3 @[260px]:px-3.5 py-2 bg-[#0C101A] border-b border-white/[0.08] space-y-2">
+        {(onCreateCompound || onDecomposeCompound) && (
+          selectedClip.isCompound ? (
+            <div className="space-y-1.5">
+              {onDecomposeCompound && (
+                <button
+                  type="button"
+                  onClick={onDecomposeCompound}
+                  className="w-full h-6.5 px-2.5 rounded-md bg-[#B45309] hover:bg-[#D97706] border border-amber-300/40 text-[11px] font-semibold text-white flex items-center justify-center gap-1.5"
+                >
+                  <Layers className="w-3 h-3 shrink-0" />
+                  <span>Decompose Compound Clip</span>
+                </button>
+              )}
+              {onSaveCompoundToBin && (
+                <button
+                  type="button"
+                  onClick={onSaveCompoundToBin}
+                  className="w-full h-6.5 px-2.5 rounded-md bg-[#141A26] hover:bg-[#B45309] border border-amber-400/35 text-[11px] font-semibold text-amber-200 hover:text-white flex items-center justify-center gap-1.5 transition-colors"
+                >
+                  <Layers className="w-3 h-3 shrink-0" />
+                  <span>Save Compound File to Media Bin</span>
+                </button>
+              )}
+            </div>
+          ) : (
+            onCreateCompound && (
+              <button
+                type="button"
+                onClick={onCreateCompound}
+                className="w-full h-6.5 px-2.5 rounded-md bg-[#141A26] hover:bg-[#B45309] border border-amber-400/35 text-[11px] font-semibold text-amber-200 hover:text-white flex items-center justify-center gap-1.5 transition-colors"
+              >
+                <Layers className="w-3 h-3 shrink-0" />
+                <span>Make Compound Clip</span>
+              </button>
+            )
+          )
+        )}
         <InspectorSearchInput
           value={clipSettingSearch}
           onChange={setClipSettingSearch}
           placeholder="Search settings (blend, splice, overlay, dark, light, pan, color, glow)..."
         />
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[10px] font-medium text-slate-500">Clip Tag</span>
+          <div className="flex items-center gap-1.5">
+            {([
+              { id: 'none', cls: 'bg-slate-600/40 border-white/25', label: 'No Tag' },
+              { id: 'cyan', cls: 'bg-cyan-400 border-cyan-200', label: 'Cyan (A-Roll)' },
+              { id: 'amber', cls: 'bg-amber-400 border-amber-200', label: 'Amber (B-Roll)' },
+              { id: 'rose', cls: 'bg-rose-400 border-rose-200', label: 'Rose (Hook/CTA)' },
+              { id: 'emerald', cls: 'bg-emerald-400 border-emerald-200', label: 'Emerald (Voice)' },
+              { id: 'violet', cls: 'bg-violet-400 border-violet-200', label: 'Violet (FX/Title)' },
+            ] as Array<{ id: ClipLabelColor; cls: string; label: string }>).map((tag) => {
+              const active = (selectedClip.labelColor ?? 'none') === tag.id;
+              return (
+                <button
+                  key={tag.id}
+                  type="button"
+                  title={tag.label}
+                  onClick={() => onUpdateClip(selectedClip.id, { labelColor: tag.id })}
+                  className={`w-3.5 h-3.5 rounded-full border transition-transform ${tag.cls} ${
+                    active ? 'ring-2 ring-white/80 scale-110' : 'opacity-65 hover:opacity-100'
+                  }`}
+                />
+              );
+            })}
+          </div>
+        </div>
       </div>
 
       <div className="p-3 @[260px]:p-4 space-y-5">
@@ -1459,6 +1746,11 @@ export function Inspector({
               }
             />
 
+            <StageAlignStrip
+              onAlign={(patch) => onUpdateClip(selectedClip.id, patch)}
+              onResetScale={() => onUpdateClip(selectedClip.id, { scale: 100, scaleX: 100, scaleY: 100 })}
+            />
+
             <SliderRow
               label="Scale"
               value={selectedClip.scale}
@@ -1584,19 +1876,149 @@ export function Inspector({
               />
             </div>
 
-            <label className="flex items-center justify-between text-xs text-slate-300 cursor-pointer pt-1">
-              <span>Backdrop Scrim</span>
-              <input
-                type="checkbox"
-                checked={selectedClip.textConfig.hasScrim}
-                onChange={(e) =>
-                  onUpdateClip(selectedClip.id, {
-                    textConfig: { ...selectedClip.textConfig!, hasScrim: e.target.checked },
-                  })
-                }
-                className="accent-sky-400 w-4 h-4 rounded"
-              />
-            </label>
+            {selectedClip.textConfig.lowerThirdVariant &&
+            (selectedClip.textConfig.socialPlatform || selectedClip.textConfig.lowerThirdBadgeIcon) ? (
+              <div className="p-2.5 rounded-lg bg-[#090C13] border border-white/[0.08] space-y-2.5">
+                <span className="block text-[11px] font-medium text-slate-200">
+                  {selectedClip.textConfig.socialPlatform
+                    ? 'Social Lower Third Style'
+                    : 'Animated Lower Third Style'}
+                </span>
+                <div className="grid grid-cols-2 gap-2">
+                  {selectedClip.textConfig.socialPlatform ? (
+                    <div className="space-y-1">
+                      <span className="block text-[10px] text-slate-400">Platform</span>
+                      <select
+                        value={selectedClip.textConfig.socialPlatform}
+                        onChange={(e) => {
+                          const nextPlatId = e.target.value as SocialPlatformId;
+                          const plat = SOCIAL_PLATFORM_CATALOG.find((p) => p.id === nextPlatId);
+                          onUpdateClip(selectedClip.id, {
+                            textConfig: {
+                              ...selectedClip.textConfig!,
+                              socialPlatform: nextPlatId,
+                              lowerThirdPrimaryColor:
+                                plat?.primaryColor ?? selectedClip.textConfig!.lowerThirdPrimaryColor,
+                              lowerThirdAccentColor:
+                                plat?.accentColor ?? selectedClip.textConfig!.lowerThirdAccentColor,
+                            },
+                          });
+                        }}
+                        className="w-full px-2 py-1.5 text-[11px] text-slate-100 bg-[#07090F] border border-white/[0.1] rounded-md focus:outline-none focus:border-sky-400"
+                      >
+                        {SOCIAL_PLATFORM_CATALOG.map((plat) => (
+                          <option key={plat.id} value={plat.id}>
+                            {plat.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  ) : (
+                    <div className="space-y-1">
+                      <span className="block text-[10px] text-slate-400">Badge Icon</span>
+                      <select
+                        value={selectedClip.textConfig.lowerThirdBadgeIcon ?? 'none'}
+                        onChange={(e) => {
+                          onUpdateClip(selectedClip.id, {
+                            textConfig: {
+                              ...selectedClip.textConfig!,
+                              lowerThirdBadgeIcon: e.target.value as LowerThirdBadgeIcon,
+                            },
+                          });
+                        }}
+                        className="w-full px-2 py-1.5 text-[11px] text-slate-100 bg-[#07090F] border border-white/[0.1] rounded-md focus:outline-none focus:border-sky-400"
+                      >
+                        <option value="none">Text Only (No Badge)</option>
+                        <option value="verified">Verified Check</option>
+                        <option value="live">Live Signal</option>
+                        <option value="news">Breaking News</option>
+                        <option value="mic">Podcast Mic</option>
+                        <option value="cinema">Cinema Reel</option>
+                        <option value="trophy">Sports Trophy</option>
+                        <option value="spark">Creator Spark</option>
+                      </select>
+                    </div>
+                  )}
+                  <div className="space-y-1">
+                    <span className="block text-[10px] text-slate-400">Motion Style</span>
+                    <select
+                      value={selectedClip.textConfig.lowerThirdVariant}
+                      onChange={(e) => {
+                        const nextVar = e.target.value as LowerThirdVariant;
+                        const spec = LOWER_THIRD_PRESET_STYLE_SPECS.find((s) => s.variant === nextVar);
+                        const curColor = selectedClip.textConfig!.color.toUpperCase();
+                        const nextColor =
+                          spec && (curColor === '#0F172A' || curColor === '#FFFFFF')
+                            ? spec.textColor
+                            : selectedClip.textConfig!.color;
+                        onUpdateClip(selectedClip.id, {
+                          textConfig: {
+                            ...selectedClip.textConfig!,
+                            lowerThirdVariant: nextVar,
+                            color: nextColor,
+                          },
+                        });
+                      }}
+                      className="w-full px-2 py-1.5 text-[11px] text-slate-100 bg-[#07090F] border border-white/[0.1] rounded-md focus:outline-none focus:border-sky-400"
+                    >
+                      {LOWER_THIRD_STYLE_OPTIONS.map((opt) => (
+                        <option key={opt.id} value={opt.id}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="flex items-center justify-between px-2 py-1 rounded bg-[#07090F] border border-white/[0.08] text-[10px] text-slate-300 cursor-pointer">
+                    <span>Badge Color</span>
+                    <input
+                      type="color"
+                      value={selectedClip.textConfig.lowerThirdPrimaryColor || '#DC2626'}
+                      onChange={(e) =>
+                        onUpdateClip(selectedClip.id, {
+                          textConfig: {
+                            ...selectedClip.textConfig!,
+                            lowerThirdPrimaryColor: e.target.value,
+                          },
+                        })
+                      }
+                      className="w-5 h-5 bg-transparent border-0 p-0 cursor-pointer"
+                    />
+                  </label>
+                  <label className="flex items-center justify-between px-2 py-1 rounded bg-[#07090F] border border-white/[0.08] text-[10px] text-slate-300 cursor-pointer">
+                    <span>Accent Color</span>
+                    <input
+                      type="color"
+                      value={selectedClip.textConfig.lowerThirdAccentColor || '#38BDF8'}
+                      onChange={(e) =>
+                        onUpdateClip(selectedClip.id, {
+                          textConfig: {
+                            ...selectedClip.textConfig!,
+                            lowerThirdAccentColor: e.target.value,
+                          },
+                        })
+                      }
+                      className="w-5 h-5 bg-transparent border-0 p-0 cursor-pointer"
+                    />
+                  </label>
+                </div>
+              </div>
+            ) : (
+              <label className="flex items-center justify-between text-xs text-slate-300 cursor-pointer pt-1">
+                <span>Backdrop Scrim</span>
+                <input
+                  type="checkbox"
+                  checked={selectedClip.textConfig.hasScrim}
+                  onChange={(e) =>
+                    onUpdateClip(selectedClip.id, {
+                      textConfig: { ...selectedClip.textConfig!, hasScrim: e.target.checked },
+                    })
+                  }
+                  className="accent-sky-400 w-4 h-4 rounded"
+                />
+              </label>
+            )}
 
             {/* Caption & Subtitle Settings */}
             <div className="pt-4 border-t border-white/[0.08] space-y-3">
@@ -2012,7 +2434,7 @@ export function Inspector({
         )}
 
         {/* Sticker Settings */}
-        {isSticker && selectedClip.stickerConfig && showSection('sticker settings label emoji size scale rotation opacity color badge audio wave equalizer mp3 player blend splice mode darken multiply burn lighten screen dodge add overlay soft hard contrast difference exclusion hue saturation luminosity') && (
+        {isSticker && selectedClip.stickerConfig && showSection('sticker settings label emoji size scale rotation opacity color badge audio wave equalizer mp3 player lower third social platform blend splice mode darken multiply burn lighten screen dodge add overlay soft hard contrast difference exclusion hue saturation luminosity') && (
           <div className="space-y-4">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-medium text-fuchsia-200 flex items-center gap-1.5">
@@ -2048,9 +2470,37 @@ export function Inspector({
               </div>
             )}
 
+            {selectedClip.stickerConfig.kind === 'social-lower-third' && (
+              <div className="space-y-1">
+                <label className="block text-[11px] text-slate-400">Lower Third Style</label>
+                <select
+                  value={selectedClip.stickerConfig.lowerThirdVariant ?? 'ring-orbit'}
+                  onChange={(e) =>
+                    onUpdateClip(selectedClip.id, {
+                      stickerConfig: {
+                        ...selectedClip.stickerConfig!,
+                        lowerThirdVariant: e.target.value as LowerThirdVariant,
+                      },
+                    })
+                  }
+                  className="w-full px-2.5 py-1.5 text-xs text-slate-100 bg-[#07090F] border border-white/[0.1] rounded-lg focus:outline-none focus:border-fuchsia-400"
+                >
+                  {LOWER_THIRD_STYLE_OPTIONS.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
             <div className="grid grid-cols-1 @[230px]:grid-cols-[1fr_76px] gap-2">
               <div className="space-y-1">
-                <label className="block text-[11px] text-slate-400">Label</label>
+                <label className="block text-[11px] text-slate-400">
+                  {selectedClip.stickerConfig.kind === 'social-lower-third'
+                    ? 'Handle / Text (Optional)'
+                    : 'Label'}
+                </label>
                 <input
                   type="text"
                   value={selectedClip.stickerConfig.label}
@@ -2064,6 +2514,11 @@ export function Inspector({
                       },
                     });
                   }}
+                  placeholder={
+                    selectedClip.stickerConfig.kind === 'social-lower-third'
+                      ? '@yourhandle (optional)'
+                      : undefined
+                  }
                   className="w-full px-2.5 py-1.5 text-xs text-slate-100 bg-[#07090F] border border-white/[0.1] rounded-lg focus:outline-none focus:border-fuchsia-400"
                 />
               </div>
@@ -2101,6 +2556,11 @@ export function Inspector({
                   },
                 })
               }
+            />
+
+            <StageAlignStrip
+              onAlign={(patch) => onUpdateClip(selectedClip.id, patch)}
+              onResetScale={() => onUpdateClip(selectedClip.id, { scale: 100, scaleX: 100, scaleY: 100 })}
             />
 
             <SliderRow
@@ -2250,7 +2710,7 @@ export function Inspector({
                 )}
               </div>
 
-              <div className="grid grid-cols-2 gap-1">
+              <div className={`grid ${onAutoFocusClip ? 'grid-cols-3' : 'grid-cols-2'} gap-1`}>
                 {([
                   { id: 'cover', label: 'Fill Screen' },
                   { id: 'contain', label: 'Fit Full' },
@@ -2268,7 +2728,32 @@ export function Inspector({
                     {opt.label}
                   </button>
                 ))}
+                {onAutoFocusClip && (
+                  <button
+                    type="button"
+                    onClick={() => onAutoFocusClip(selectedClip.id)}
+                    title="Auto-focus & follow movement on the main scene across this clip"
+                    className={`glow-btn h-6 rounded text-[10px] font-medium border transition-colors whitespace-nowrap ${
+                      selectedClip.smartReframe
+                        ? 'bg-teal-500/20 border-teal-400/45 text-teal-100'
+                        : 'bg-[#111622] border-white/[0.08] text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    Focus Motion
+                  </button>
+                )}
               </div>
+
+              {onAutoFocusAllClips && (
+                <button
+                  type="button"
+                  onClick={onAutoFocusAllClips}
+                  title="Follow main scene movement across ALL visual clips on timeline"
+                  className="glow-btn w-full h-6 rounded text-[10px] font-medium border bg-teal-500/12 hover:bg-teal-500/22 border-teal-400/35 text-teal-200 transition-colors"
+                >
+                  Auto Focus &amp; Follow Movement (All Clips)
+                </button>
+              )}
 
               <div className="grid grid-cols-3 gap-1">
                 {([
@@ -3542,7 +4027,7 @@ export function Inspector({
         })()}
 
         {/* Timing & Fades (All clips) */}
-        {showSection('timing fades duration playback speed fade in fade out') && (
+        {showSection('timing fades duration playback speed ramp montage hero bullet jump cut flash reverse freeze frame fade in fade out') && (
         <div className="pt-4 border-t border-white/[0.08] space-y-3.5">
           <div className="text-xs font-medium text-slate-300">Timing & Fades</div>
           {(() => {
@@ -3575,15 +4060,85 @@ export function Inspector({
             );
           })()}
           {!isTitle && !isSticker && (
-            <SliderRow
-              label="Playback Speed"
-              value={selectedClip.speed}
-              min={0.25}
-              max={4}
-              step={0.05}
-              unit="x"
-              onChange={(val) => onUpdateClip(selectedClip.id, { speed: val })}
-            />
+            <>
+              <SliderRow
+                label="Playback Speed"
+                value={selectedClip.speed}
+                min={0.25}
+                max={4}
+                step={0.05}
+                unit="x"
+                onChange={(val) => onUpdateClip(selectedClip.id, { speed: val, speedRamp: 'none' })}
+              />
+
+              {/* Reverse & Freeze Frame */}
+              {(selectedAsset?.type === 'video' || selectedAsset?.type === 'audio') && (
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateClip(selectedClip.id, { reversed: !selectedClip.reversed })
+                    }
+                    className={`flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg border text-[11px] font-medium transition-all ${
+                      selectedClip.reversed
+                        ? 'bg-cyan-500/20 border-cyan-400/50 text-cyan-200'
+                        : 'bg-[#121620] border-white/[0.1] text-slate-300 hover:text-white hover:border-white/25'
+                    }`}
+                    title="Play clip backward in preview and export"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>{selectedClip.reversed ? 'Reversed On' : 'Reverse'}</span>
+                  </button>
+                  {selectedAsset?.type === 'video' && onFreezeFrame && (
+                    <button
+                      type="button"
+                      onClick={onFreezeFrame}
+                      className="flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg border bg-[#121620] border-white/[0.1] text-slate-300 hover:text-cyan-200 hover:border-cyan-400/40 text-[11px] font-medium transition-all"
+                      title="Capture current frame at playhead as a 2.5s freeze-frame image"
+                    >
+                      <Snowflake className="w-3.5 h-3.5 text-sky-300" />
+                      <span>Freeze Frame</span>
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {/* Speed Ramp Presets */}
+              {selectedAsset?.type === 'video' && onApplySpeedRamp && (
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10.5px] font-medium text-slate-400">
+                      Speed Ramp Curve
+                    </span>
+                    {selectedClip.speedRamp && selectedClip.speedRamp !== 'none' && (
+                      <span className="text-[10px] text-amber-300 font-medium capitalize">
+                        {selectedClip.speedRamp}
+                      </span>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-3 gap-1">
+                    {SPEED_RAMP_PRESETS.map((preset) => {
+                      const active = (selectedClip.speedRamp ?? 'none') === preset.id;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() => onApplySpeedRamp(selectedClip.id, preset.id)}
+                          title={preset.description}
+                          className={`py-1.5 px-1.5 rounded-md border text-[10px] font-medium transition-all truncate ${
+                            active
+                              ? 'bg-amber-500/20 border-amber-400/50 text-amber-200'
+                              : 'bg-[#111520] border-white/[0.08] text-slate-300 hover:text-white hover:border-white/25'
+                          }`}
+                        >
+                          {preset.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </>
           )}
           <div className="grid grid-cols-1 @[240px]:grid-cols-2 gap-3">
             <SliderRow
@@ -4298,6 +4853,11 @@ export function Inspector({
               </div>
             )}
 
+            <StageAlignStrip
+              onAlign={(patch) => onUpdateClip(selectedClip.id, patch)}
+              onResetScale={() => onUpdateClip(selectedClip.id, { scale: 100, scaleX: 100, scaleY: 100 })}
+            />
+
             <SliderRow
               label="Scale"
               value={selectedClip.scale}
@@ -4335,6 +4895,34 @@ export function Inspector({
               unit="°"
               onChange={(val) => onUpdateClip(selectedClip.id, { rotation: val })}
             />
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={() => onUpdateClip(selectedClip.id, { flipH: !selectedClip.flipH })}
+                className={`flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg border text-[11px] font-medium transition-all ${
+                  selectedClip.flipH
+                    ? 'bg-sky-500/20 border-sky-400/50 text-sky-200'
+                    : 'bg-[#121620] border-white/[0.1] text-slate-300 hover:text-white hover:border-white/25'
+                }`}
+                title="Mirror clip horizontally (left ↔ right)"
+              >
+                <FlipHorizontal2 className="w-3.5 h-3.5" />
+                <span>Flip H</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onUpdateClip(selectedClip.id, { flipV: !selectedClip.flipV })}
+                className={`flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg border text-[11px] font-medium transition-all ${
+                  selectedClip.flipV
+                    ? 'bg-sky-500/20 border-sky-400/50 text-sky-200'
+                    : 'bg-[#121620] border-white/[0.1] text-slate-300 hover:text-white hover:border-white/25'
+                }`}
+                title="Flip clip vertically (upside down)"
+              >
+                <FlipVertical2 className="w-3.5 h-3.5" />
+                <span>Flip V</span>
+              </button>
+            </div>
             <SliderRow
               label="Opacity"
               value={selectedClip.opacity}
@@ -4350,7 +4938,77 @@ export function Inspector({
         {/* Color Grade (Visual Clips) */}
         {isVisual && showSection('color grade filter preset 4k 8k hdr dolby imax crystal studio portrait night noir brightness contrast saturation temperature warmth vignette blur') && (
           <div className="pt-4 border-t border-white/[0.08] space-y-3.5">
-            <div className="text-xs font-medium text-slate-300">Color Grade &amp; HD / HDR Filters</div>
+            <div className="flex items-center justify-between gap-1.5">
+              <div className="text-xs font-medium text-slate-300 truncate">Color Grade &amp; Filters</div>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  title="Hold to preview original ungraded clip (Before vs After)"
+                  onPointerDown={() => {
+                    beforeColorSnapshotRef.current = {
+                      clipId: selectedClip.id,
+                      patch: {
+                        filterPreset: selectedClip.filterPreset,
+                        brightness: selectedClip.brightness,
+                        contrast: selectedClip.contrast,
+                        saturation: selectedClip.saturation,
+                        warmth: selectedClip.warmth,
+                        vignette: selectedClip.vignette,
+                        blur: selectedClip.blur,
+                      },
+                    };
+                    setIsComparingBeforeColor(true);
+                    onUpdateClip(
+                      selectedClip.id,
+                      {
+                        filterPreset: 'neutral',
+                        brightness: 100,
+                        contrast: 100,
+                        saturation: 100,
+                        warmth: 0,
+                        vignette: 0,
+                        blur: 0,
+                      },
+                      false
+                    );
+                  }}
+                  onPointerUp={() => {
+                    const snap = beforeColorSnapshotRef.current;
+                    if (snap && snap.clipId === selectedClip.id) {
+                      onUpdateClip(snap.clipId, snap.patch, false);
+                    }
+                    beforeColorSnapshotRef.current = null;
+                    setIsComparingBeforeColor(false);
+                  }}
+                  onPointerLeave={() => {
+                    const snap = beforeColorSnapshotRef.current;
+                    if (snap && snap.clipId === selectedClip.id) {
+                      onUpdateClip(snap.clipId, snap.patch, false);
+                    }
+                    beforeColorSnapshotRef.current = null;
+                    setIsComparingBeforeColor(false);
+                  }}
+                  className={`glow-btn h-5.5 px-1.5 rounded text-[10px] font-medium border whitespace-nowrap ${
+                    isComparingBeforeColor
+                      ? 'bg-amber-500/25 border-amber-400/60 text-amber-200'
+                      : 'bg-[#0D111A] border-white/[0.12] text-slate-300 hover:text-white'
+                  }`}
+                >
+                  {isComparingBeforeColor ? 'Original' : 'Before'}
+                </button>
+                {onAutoEnhanceColor && (
+                  <button
+                    type="button"
+                    onClick={() => onAutoEnhanceColor(selectedClip.id)}
+                    title="Analyze frame pixels and automatically balance brightness, contrast, saturation & warmth"
+                    className="glow-btn h-5.5 px-2 rounded text-[10px] font-medium bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/40 text-cyan-200 whitespace-nowrap shrink-0 flex items-center gap-1"
+                  >
+                    <Sparkles className="w-2.5 h-2.5" />
+                    <span>Auto</span>
+                  </button>
+                )}
+              </div>
+            </div>
             <InspectorSearchInput
               value={colorSearch}
               onChange={setColorSearch}
@@ -4430,17 +5088,29 @@ export function Inspector({
         {/* Audio Volume (Audio clips or Video assets) */}
         {(isAudio || selectedAsset?.type === 'video') && showSection('audio level mute volume sound') && (
           <div className="pt-4 border-t border-white/[0.08] space-y-3.5">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-medium text-slate-300">Audio Level</span>
-              <label className="flex items-center gap-1.5 text-xs text-slate-400 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={selectedClip.muted}
-                  onChange={(e) => onUpdateClip(selectedClip.id, { muted: e.target.checked })}
-                  className="accent-sky-400 rounded"
-                />
-                <span>Mute</span>
-              </label>
+              <div className="flex items-center gap-2">
+                {onNormalizeAudio && (
+                  <button
+                    type="button"
+                    onClick={() => onNormalizeAudio([selectedClip.id])}
+                    title="Auto-balance loudness to broadcast level (-16 dBFS RMS / -1 dB peak safe)"
+                    className="px-1.5 py-0.5 rounded border border-emerald-400/35 bg-emerald-500/10 hover:bg-emerald-500/20 text-[10px] font-medium text-emerald-200 transition-colors"
+                  >
+                    Normalize
+                  </button>
+                )}
+                <label className="flex items-center gap-1.5 text-xs text-slate-400 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={selectedClip.muted}
+                    onChange={(e) => onUpdateClip(selectedClip.id, { muted: e.target.checked })}
+                    className="accent-sky-400 rounded"
+                  />
+                  <span>Mute</span>
+                </label>
+              </div>
             </div>
             <SliderRow
               label="Volume"
@@ -4450,6 +5120,44 @@ export function Inspector({
               unit="%"
               onChange={(val) => onUpdateClip(selectedClip.id, { volume: val })}
             />
+
+            {/* Voice Enhance & Audio EQ Presets */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[10.5px] font-medium text-slate-400">
+                  Voice Enhance &amp; Audio EQ
+                </span>
+                {selectedClip.audioEqPreset && selectedClip.audioEqPreset !== 'normal' && (
+                  <span className="text-[10px] text-emerald-300 font-medium capitalize">
+                    {AUDIO_EQ_PRESETS.find((p) => p.id === selectedClip.audioEqPreset)?.label}
+                  </span>
+                )}
+              </div>
+              <div className="grid grid-cols-3 gap-1">
+                {AUDIO_EQ_PRESETS.map((preset) => {
+                  const active = (selectedClip.audioEqPreset ?? 'normal') === preset.id;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() =>
+                        onUpdateClip(selectedClip.id, {
+                          audioEqPreset: preset.id as AudioEqPresetId,
+                        })
+                      }
+                      title={preset.description}
+                      className={`py-1.5 px-1.5 rounded-md border text-[10px] font-medium transition-all truncate ${
+                        active
+                          ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
+                          : 'bg-[#111520] border-white/[0.08] text-slate-300 hover:text-white hover:border-white/25'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
 
             {/* Background Music & Auto-Ducking settings (available for audio clips) */}
             {isAudio && (

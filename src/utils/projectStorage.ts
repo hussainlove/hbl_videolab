@@ -4,6 +4,7 @@ import {
   DEFAULT_TRACK_SETTINGS,
   MediaAsset,
   TimelineClip,
+  TimelineMarker,
   TrackSettingsMap,
 } from '../types/editor';
 import { createSampleAmbientTrack } from './audioSynth';
@@ -24,6 +25,7 @@ export interface PersistedProjectState {
   trackSettings?: TrackSettingsMap;
   extraTrackIds?: string[];
   trackOrder?: string[];
+  markers?: TimelineMarker[];
 }
 
 export interface StoredProjectRecord extends PersistedProjectState {
@@ -123,6 +125,7 @@ interface LinkedFolderLocalSnapshot {
   trackSettings?: TrackSettingsMap;
   extraTrackIds?: string[];
   trackOrder?: string[];
+  markers?: TimelineMarker[];
   updatedAt: number;
   lastAutoSavedAt?: number | null;
 }
@@ -259,6 +262,7 @@ function normalizeCandidateProjectRecord(raw: unknown): StoredProjectRecord | nu
     trackSettings: r.trackSettings,
     extraTrackIds: Array.isArray(r.extraTrackIds) ? r.extraTrackIds : undefined,
     trackOrder: Array.isArray(r.trackOrder) ? r.trackOrder : undefined,
+    markers: Array.isArray(r.markers) ? (r.markers as TimelineMarker[]) : undefined,
     thumbnailDataUrl: typeof r.thumbnailDataUrl === 'string' ? r.thumbnailDataUrl : undefined,
     createdAt: Number.isFinite(r.createdAt) ? Number(r.createdAt) : now,
     updatedAt: Number.isFinite(r.updatedAt) ? Number(r.updatedAt) : now,
@@ -360,6 +364,7 @@ function writeLinkedFolderSnapshotToLocalStorage(
     trackSettings: record.trackSettings,
     extraTrackIds: record.extraTrackIds,
     trackOrder: record.trackOrder,
+    markers: record.markers,
     updatedAt: record.updatedAt,
     lastAutoSavedAt: record.lastAutoSavedAt ?? null,
   };
@@ -745,6 +750,7 @@ export async function serializeProjectFileJson(
       trackSettings: state.trackSettings ?? DEFAULT_TRACK_SETTINGS,
       extraTrackIds: state.extraTrackIds,
       trackOrder: state.trackOrder,
+      markers: state.markers,
     },
     null,
     2
@@ -861,6 +867,7 @@ async function writeProjectToOpfsBackup(record: StoredProjectRecord): Promise<vo
         trackSettings: clean.trackSettings,
         extraTrackIds: clean.extraTrackIds,
         trackOrder: clean.trackOrder,
+        markers: clean.markers,
         project: clean,
       },
       null,
@@ -2165,6 +2172,7 @@ export async function importProjectFileJsonToDb(
     trackSettings: restoredTrackSettings,
     extraTrackIds: Array.isArray(parsed.extraTrackIds) ? parsed.extraTrackIds : undefined,
     trackOrder: Array.isArray(parsed.trackOrder) ? parsed.trackOrder : undefined,
+    markers: Array.isArray(parsed.markers) ? (parsed.markers as TimelineMarker[]) : undefined,
     thumbnailDataUrl: firstImgThumb,
     createdAt: now,
     updatedAt: now,
@@ -2385,6 +2393,7 @@ export async function saveProjectFolderBundle(
     trackSettings: record.trackSettings ?? DEFAULT_TRACK_SETTINGS,
     extraTrackIds: record.extraTrackIds,
     trackOrder: record.trackOrder,
+    markers: record.markers,
     thumbnailDataUrl: record.thumbnailDataUrl,
   };
 
@@ -2601,6 +2610,7 @@ export async function importProjectFolderFilesToDb(
     trackSettings: restoredTrackSettings,
     extraTrackIds: Array.isArray(parsed.extraTrackIds) ? parsed.extraTrackIds : undefined,
     trackOrder: Array.isArray(parsed.trackOrder) ? parsed.trackOrder : undefined,
+    markers: Array.isArray(parsed.markers) ? (parsed.markers as TimelineMarker[]) : undefined,
     thumbnailDataUrl: root.thumbnailDataUrl,
     createdAt: now,
     updatedAt: now,

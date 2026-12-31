@@ -39,6 +39,7 @@ import {
 import {
   ANIMATION_PRESETS,
   AnimationCategory,
+  ASPECT_RATIO_DIMENSIONS,
   AspectRatio,
   buildPanZoomClipPatch,
   BUILTIN_FONT_FAMILIES,
@@ -72,9 +73,13 @@ import {
   moveTrackInOrder,
   resolveCompatiblePreferredTrack,
   SourcePreviewItem,
+  SPEED_RAMP_PRESETS,
+  SpeedRampPresetId,
   StickerPresetInfo,
   TextConfig,
   TimelineClip,
+  TimelineMarker,
+  TimelineMarkerColor,
   TITLE_AND_LOWER_THIRD_TEMPLATES,
   TitleTemplateItem,
   ToolContextId,
@@ -96,7 +101,33 @@ import {
 import { downloadGoogleFontVariants } from './utils/autoFonts';
 import { downloadStockItemAsFile } from './utils/stockMedia';
 import {
+  computeAutoEnhanceColorFromRgba,
+  computeNormalizedVolumePercent,
+  connectAudioEqChain,
+} from './utils/audioEq';
+import {
+  expandSelectionWithGroups,
+  groupClipsByIds,
+  ungroupClipsByIds,
+} from './utils/clipGroups';
+import { CommandPaletteAction, CommandPaletteModal } from './components/CommandPaletteModal';
+import { KeyboardShortcutsModal } from './components/KeyboardShortcutsModal';
+import {
+  buildSrtFromTimelineClips,
+  formatYouTubeChapters,
+  triggerBlobDownload,
+} from './utils/exportExtras';
+import {
+  computeExtendClipToPlayheadDuration,
+  findAdjacentEditPoint,
+  getClipIdsOnTrack,
+  getClipIdsRelativeToPlayhead,
+  splitClipsAtCutTimes,
+} from './utils/timelineNav';
+import { resolveEffectiveTrackMasks } from './utils/trackSolo';
+import {
   decodeBase64AudioToPcm16k,
+  detectAudioBeatsFromTimeline,
   detectOfflineSpeechSegments,
   extractStandaloneAudioFromVideoAsset,
   extractTimelineAudioForCaptioning,
@@ -134,7 +165,21 @@ import {
 } from './utils/captions';
 import { detectTextLanguage, ensureScriptFontLoaded } from './utils/languageSupport';
 import { subscribeCutoutUpdates } from './utils/aiCutoutEngine';
-import { LoadedMediaMap } from './utils/compositor';
+import {
+  buildMotionTrackingClipPatch,
+  captureSampleFrameRgba,
+  computeReframedClipPatch,
+  detectMediaSceneFocus,
+  reframeTimelineClipsForAspectRatio,
+  SampledSceneFocusFrame,
+} from './utils/autoReframe';
+import { LoadedMediaMap, renderFrameToContext } from './utils/compositor';
+import {
+  cloneCompoundChildren,
+  collectCompoundThumbnailUrls,
+  computeCompoundContentDuration,
+  expandCompoundClips,
+} from './utils/compoundClips';
 import {
   getAllSavedEffectKeys,
   makeAnimationStorageKey,
@@ -273,6 +318,7 @@ function normalizeTrackSettings(
       locked: Boolean(raw?.[id]?.locked),
       hidden: Boolean(raw?.[id]?.hidden),
       muted: Boolean(raw?.[id]?.muted),
+      solo: Boolean(raw?.[id]?.solo),
     };
   }
   return out;
@@ -296,6 +342,9 @@ export default function App() {
 
   const [projectName, setProjectName] = useState('Untitled Sequence');
   const [aspectRatio, setAspectRatio] = useState<AspectRatio>('16:9');
+  const aspectRatioRef = useRef<AspectRatio>(aspectRatio);
+  aspectRatioRef.current = aspectRatio;
+  const motionTrackGenRef = useRef(0);
   const [fps, setFps] = useState<24 | 30 | 60>(30);
   const [assets, setAssets] = useState<MediaAsset[]>([]);
   const assetsRef = useRef<MediaAsset[]>(assets);
@@ -359,6 +408,43 @@ export default function App() {
   const [trackOrder, setTrackOrder] = useState<TrackId[]>([]);
   const trackOrderRef = useRef<TrackId[]>(trackOrder);
   trackOrderRef.current = trackOrder;
+  const orderedTrackIds = useMemo(
+    () =>
+      getOrderedTracks(clips, extraTrackIds, trackSettings, trackOrder).map((t) => t.id),
+    [clips, extraTrackIds, trackSettings, trackOrder]
+  );
+  const effectiveTrackMasks = useMemo(
+    () => resolveEffectiveTrackMasks(trackSettings, orderedTrackIds),
+    [trackSettings, orderedTrackIds]
+  );
+  const effectiveTrackMasksRef = useRef(effectiveTrackMasks);
+  effectiveTrackMasksRef.current = effectiveTrackMasks;
+  const [markers, setMarkers] = useState<TimelineMarker[]>([]);
+  const markersRef = useRef<TimelineMarker[]>(markers);
+  markersRef.current = markers;
+  const [isDetectingSilenceOrBeats, setIsDetectingSilenceOrBeats] = useState(false);
+  const reversedAudioCacheRef = useRef<WeakMap<AudioBuffer, AudioBuffer>>(new WeakMap());
+  const [copiedClipStyle, setCopiedClipStyle] = useState<Partial<TimelineClip> | null>(null);
+  const [loopEnabled, setLoopEnabled] = useState(false);
+  const loopEnabledRef = useRef(loopEnabled);
+  loopEnabledRef.current = loopEnabled;
+  const [workAreaIn, setWorkAreaIn] = useState<number | null>(null);
+  const workAreaInRef = useRef<number | null>(null);
+  workAreaInRef.current = workAreaIn;
+  const [workAreaOut, setWorkAreaOut] = useState<number | null>(null);
+  const workAreaOutRef = useRef<number | null>(null);
+  workAreaOutRef.current = workAreaOut;
+  const [shuttleSpeed, setShuttleSpeed] = useState(1);
+  const shuttleSpeedRef = useRef(1);
+  shuttleSpeedRef.current = shuttleSpeed;
+  const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
+  const [isShortcutsOpen, setIsShortcutsOpen] = useState(false);
+  const [isRecordingVoiceover, setIsRecordingVoiceover] = useState(false);
+  const [voiceoverRecordSeconds, setVoiceoverRecordSeconds] = useState(0);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const voiceRecordChunksRef = useRef<Blob[]>([]);
+  const voiceRecordTimerRef = useRef<number | null>(null);
+  const voiceRecordStartTimeRef = useRef<number>(0);
 
   const [currentTime, setCurrentTime] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -509,6 +595,7 @@ export default function App() {
     trackSettings,
     extraTrackIds,
     trackOrder,
+    markers,
   });
   latestProjectRef.current = {
     projectName,
@@ -524,6 +611,7 @@ export default function App() {
     trackSettings,
     extraTrackIds,
     trackOrder,
+    markers,
   };
 
   const buildCurrentProjectRecord = useCallback(
@@ -741,6 +829,7 @@ export default function App() {
     trackSettings,
     extraTrackIds,
     trackOrder,
+    markers,
     buildCurrentProjectRecord,
     syncLinkedFileNow,
   ]);
@@ -986,6 +1075,24 @@ export default function App() {
 
   // Web Audio playback state for A1 & video audio synchronization
   const audioCtxRef = useRef<AudioContext | null>(null);
+  const audioAnalyserRef = useRef<AnalyserNode | null>(null);
+  const vuTimeDomainRef = useRef<Uint8Array<ArrayBuffer> | null>(null);
+  const getAudioPeakLevel = useCallback(() => {
+    const analyser = audioAnalyserRef.current;
+    if (!analyser || !isPlayingRef.current || isMutedRef.current) return 0;
+    let buf = vuTimeDomainRef.current;
+    if (!buf || buf.length !== analyser.fftSize) {
+      buf = new Uint8Array(new ArrayBuffer(analyser.fftSize));
+      vuTimeDomainRef.current = buf;
+    }
+    analyser.getByteTimeDomainData(buf);
+    let peak = 0;
+    for (let i = 0; i < buf.length; i++) {
+      const mag = Math.abs(buf[i] - 128) / 128;
+      if (mag > peak) peak = mag;
+    }
+    return peak;
+  }, []);
   const decodedAudioRef = useRef<Map<string, AudioBuffer>>(new Map());
   const activeAudioNodesRef = useRef<
     Map<
@@ -1217,6 +1324,10 @@ export default function App() {
     (time: number, playing: boolean) => {
       const nowPerf = performance.now();
 
+      const resolvedClips = expandCompoundClips(clips, {
+        trackSettings: effectiveTrackMasksRef.current.effectiveTrackSettings,
+      });
+
       // Deduplicate active visual video clips per asset.id so overlapping/layer clips using the same
       // underlying <video> element never fight each other over currentTime / muted / playbackRate.
       const primaryClipByAsset = new Map<
@@ -1224,9 +1335,9 @@ export default function App() {
         { clip: TimelineClip; asset: MediaAsset; el: HTMLVideoElement; rank: number }
       >();
 
-      for (const clip of clips) {
+      for (const clip of resolvedClips) {
         if (!isVisualPayloadClip(clip)) continue;
-        if (getTrackControl(trackSettingsRef.current, clip.track).hidden) continue;
+        if (getTrackControl(effectiveTrackMasksRef.current.effectiveTrackSettings, clip.track).hidden) continue;
         if (time < clip.startTime || time >= clip.startTime + clip.duration) continue;
         const asset = allAssetsById.get(clip.assetId);
         if (!asset || asset.type !== 'video') continue;
@@ -1256,15 +1367,27 @@ export default function App() {
         }
         const maxVidDur =
           Number.isFinite(el.duration) && el.duration > 0 ? el.duration : asset.duration;
+        const clampedLocal = clamp(time - clip.startTime, 0, clip.duration);
+        const effectiveLocal = clip.reversed
+          ? Math.max(0, clip.duration - clampedLocal)
+          : clampedLocal;
         const targetVideoTime = clamp(
-          clip.sourceOffset + (time - clip.startTime) * clip.speed,
+          clip.sourceOffset + effectiveLocal * clip.speed,
           0,
           Math.max(0, maxVidDur - 0.02)
         );
         const mutedNow = isMutedRef.current;
         const masterVol = mutedNow ? 0 : clamp(previewVolumeRef.current / 100, 0, 1);
-        const baseRate = clamp(clip.speed, 0.25, 4);
-        const trackCtrl = getTrackControl(trackSettingsRef.current, clip.track);
+        const activeShuttle = shuttleSpeedRef.current;
+        const baseRate = clamp(
+          clip.speed * (playing && activeShuttle > 0 ? activeShuttle : 1),
+          0.25,
+          4
+        );
+        const trackCtrl = getTrackControl(
+          effectiveTrackMasksRef.current.effectiveTrackSettings,
+          clip.track
+        );
         const nextMuted = mutedNow || masterVol <= 0 || clip.muted || Boolean(trackCtrl.muted);
         const nextVol = clamp((clip.volume / 100) * masterVol, 0, 1);
 
@@ -1363,9 +1486,9 @@ export default function App() {
       }
 
       // Pre-warm upcoming video clips within ~1.8s ahead so clip transitions & cuts never flash blank
-      for (const clip of clips) {
+      for (const clip of resolvedClips) {
         if (!isVisualPayloadClip(clip)) continue;
-        if (getTrackControl(trackSettingsRef.current, clip.track).hidden) continue;
+        if (getTrackControl(effectiveTrackMasksRef.current.effectiveTrackSettings, clip.track).hidden) continue;
         if (clip.startTime <= time || clip.startTime > time + 1.8) continue;
         const asset = allAssetsById.get(clip.assetId);
         if (!asset || asset.type !== 'video' || activeVideoAssets.has(asset.id)) continue;
@@ -1432,11 +1555,15 @@ export default function App() {
         return;
       }
 
+      const resolvedClips = expandCompoundClips(clips, {
+        trackSettings: effectiveTrackMasksRef.current.effectiveTrackSettings,
+      });
+
       // Detect speech / dialogue on other tracks (video audio, voiceover clips, or active captions)
-      const hasSpeechAtTime = clips.some((c) => {
+      const hasSpeechAtTime = resolvedClips.some((c) => {
         if (c.muted || c.volume <= 0 || c.isBgm) return false;
         if (time < c.startTime || time >= c.startTime + c.duration) return false;
-        const ctrl = getTrackControl(trackSettingsRef.current, c.track);
+        const ctrl = getTrackControl(effectiveTrackMasksRef.current.effectiveTrackSettings, c.track);
         if (ctrl.hidden || ctrl.muted) return false;
         if (isAudioTrack(c.track)) return true;
         const asset = allAssetsByIdRef.current.get(c.assetId);
@@ -1445,11 +1572,11 @@ export default function App() {
         return false;
       });
 
-      const activeAudio = clips.filter(
+      const activeAudio = resolvedClips.filter(
         (c) =>
           isAudioTrack(c.track) &&
-          !getTrackControl(trackSettingsRef.current, c.track).hidden &&
-          !getTrackControl(trackSettingsRef.current, c.track).muted &&
+          !getTrackControl(effectiveTrackMasksRef.current.effectiveTrackSettings, c.track).hidden &&
+          !getTrackControl(effectiveTrackMasksRef.current.effectiveTrackSettings, c.track).muted &&
           !c.muted &&
           c.volume > 0 &&
           time >= c.startTime &&
@@ -1500,7 +1627,11 @@ export default function App() {
               fadeMult *= clamp(rem / clip.fadeOut, 0, 1);
             }
             existing.source.playbackRate.setTargetAtTime(
-              clamp(clip.speed, 0.25, 4),
+              clamp(
+                clip.speed * (shuttleSpeedRef.current > 0 ? shuttleSpeedRef.current : 1),
+                0.25,
+                4
+              ),
               ctx.currentTime,
               0.02
             );
@@ -1517,16 +1648,62 @@ export default function App() {
         if (!decoded) continue;
 
         const source = ctx.createBufferSource();
-        source.buffer = decoded;
-        const safeSpeed = clamp(clip.speed, 0.25, 4);
+        const safeSpeed = clamp(
+          clip.speed * (shuttleSpeedRef.current > 0 ? shuttleSpeedRef.current : 1),
+          0.25,
+          4
+        );
         source.playbackRate.value = safeSpeed;
 
         const gain = ctx.createGain();
         gain.gain.value = clamp((clip.volume / 100) * masterVol * duckRatio, 0, 2);
 
         source.connect(gain);
-        gain.connect(ctx.destination);
+        if (!audioAnalyserRef.current && typeof ctx.createAnalyser === 'function') {
+          const analyser = ctx.createAnalyser();
+          analyser.fftSize = 512;
+          analyser.connect(ctx.destination);
+          audioAnalyserRef.current = analyser;
+        }
+        const audioDest: AudioNode = audioAnalyserRef.current ?? ctx.destination;
+        connectAudioEqChain(ctx, gain, audioDest, clip.audioEqPreset);
 
+        if (clip.reversed) {
+          let revBuf = reversedAudioCacheRef.current.get(decoded);
+          if (!revBuf) {
+            revBuf = ctx.createBuffer(decoded.numberOfChannels, decoded.length, decoded.sampleRate);
+            for (let ch = 0; ch < decoded.numberOfChannels; ch++) {
+              const src = decoded.getChannelData(ch);
+              const dst = revBuf.getChannelData(ch);
+              for (let i = 0; i < decoded.length; i++) {
+                dst[i] = src[decoded.length - 1 - i] ?? 0;
+              }
+            }
+            reversedAudioCacheRef.current.set(decoded, revBuf);
+          }
+          source.buffer = revBuf;
+          const clampedLocal = clamp(time - clip.startTime, 0, clip.duration);
+          const mediaSpan = Math.min(clip.duration * safeSpeed, decoded.duration - clamp(clip.sourceOffset, 0, decoded.duration));
+          const revStart = clamp(
+            decoded.duration - (clip.sourceOffset + mediaSpan) + clampedLocal * safeSpeed,
+            0,
+            Math.max(0, decoded.duration - 0.05)
+          );
+          const remainingDur = Math.max(0.05, (clip.duration - clampedLocal) * safeSpeed);
+          const startedCtxTime = ctx.currentTime;
+          source.start(0, revStart, Math.min(remainingDur, decoded.duration - revStart));
+          activeAudioNodesRef.current.set(clip.id, {
+            source,
+            gain,
+            startedAtCtxTime: startedCtxTime,
+            startedAtTimelineTime: time,
+            clipStartTime: clip.startTime,
+            clipDuration: clip.duration,
+          });
+          continue;
+        }
+
+        source.buffer = decoded;
         const offset = clamp(
           clip.sourceOffset + (time - clip.startTime) * safeSpeed,
           0,
@@ -1678,9 +1855,12 @@ export default function App() {
         | null = null;
       let bestTrackRank = -1;
 
-      for (const c of clipsRef.current) {
+      const resolvedActiveClips = expandCompoundClips(clipsRef.current, {
+        trackSettings: effectiveTrackMasksRef.current.effectiveTrackSettings,
+      });
+      for (const c of resolvedActiveClips) {
         if (!isVisualPayloadClip(c)) continue;
-        if (getTrackControl(trackSettingsRef.current, c.track).hidden) continue;
+        if (getTrackControl(effectiveTrackMasksRef.current.effectiveTrackSettings, c.track).hidden) continue;
         if (playhead < c.startTime || playhead >= c.startTime + c.duration) continue;
         const a = allAssetsByIdRef.current.get(c.assetId);
         if (a?.type !== 'video') continue;
@@ -1740,25 +1920,57 @@ export default function App() {
         }
       }
 
-      const step = computeClockStep({
-        playhead,
-        dt,
-        nowPerf: now,
-        bufferWaitSince,
-        isAnyActiveVideoStalled: isBuffering,
-        primaryVideoSample,
-        primaryAudioSample,
-        maxHoldMs: 380,
-      });
-      playhead = step.nextPlayhead;
-      bufferWaitSince = step.nextBufferWaitSince;
+      const activeShuttle = shuttleSpeedRef.current;
+      if (activeShuttle !== 1) {
+        playhead = clamp(playhead + dt * activeShuttle, 0, totalDuration);
+        if (activeShuttle < 0 && playhead <= 0) {
+          emitPlayhead(0);
+          setCurrentTime(0);
+          setShuttleSpeed(1);
+          shuttleSpeedRef.current = 1;
+          setIsPlaying(false);
+          stopAllAudioNodes();
+          syncMediaToTimeRef.current(0, false);
+          return;
+        }
+      } else {
+        const step = computeClockStep({
+          playhead,
+          dt,
+          nowPerf: now,
+          bufferWaitSince,
+          isAnyActiveVideoStalled: isBuffering,
+          primaryVideoSample,
+          primaryAudioSample,
+          maxHoldMs: 380,
+        });
+        playhead = step.nextPlayhead;
+        bufferWaitSince = step.nextBufferWaitSince;
+      }
 
-      if (playhead >= totalDuration) {
-        emitPlayhead(totalDuration);
-        setCurrentTime(totalDuration);
+      const activeIn = workAreaInRef.current;
+      const activeOut =
+        workAreaOutRef.current !== null && workAreaOutRef.current > (activeIn ?? 0) + 0.1
+          ? Math.min(totalDuration, workAreaOutRef.current)
+          : totalDuration;
+
+      if (playhead >= activeOut) {
+        if (loopEnabledRef.current && activeOut > (activeIn ?? 0) + 0.05) {
+          const loopStart = clamp(activeIn ?? 0, 0, Math.max(0, totalDuration - 0.05));
+          playhead = loopStart;
+          emitPlayhead(loopStart);
+          setCurrentTime(loopStart);
+          stopAllAudioNodes();
+          syncMediaToTimeRef.current(loopStart, true);
+          syncAudioTracksRef.current(loopStart, true);
+          rafId = requestAnimationFrame(tick);
+          return;
+        }
+        emitPlayhead(activeOut);
+        setCurrentTime(activeOut);
         setIsPlaying(false);
         stopAllAudioNodes();
-        syncMediaToTimeRef.current(totalDuration, false);
+        syncMediaToTimeRef.current(activeOut, false);
         return;
       }
 
@@ -1767,8 +1979,13 @@ export default function App() {
         lastReactSyncTime = now;
         setCurrentTime(playhead);
       }
-      syncMediaToTimeRef.current(playhead, true);
-      syncAudioTracksRef.current(playhead, true);
+      const playForward = shuttleSpeedRef.current > 0;
+      syncMediaToTimeRef.current(playhead, playForward);
+      if (playForward) {
+        syncAudioTracksRef.current(playhead, true);
+      } else {
+        stopAllAudioNodes();
+      }
       rafId = requestAnimationFrame(tick);
     };
 
@@ -1861,6 +2078,10 @@ export default function App() {
     if (totalDuration <= 0) return;
     const nextPlaying = !isPlayingRef.current;
     isPlayingRef.current = nextPlaying;
+    if (!nextPlaying) {
+      setShuttleSpeed(1);
+      shuttleSpeedRef.current = 1;
+    }
     if (nextPlaying) {
       setSourcePreviewItem(null);
       const startTime = currentTimeRef.current >= totalDuration ? 0 : currentTimeRef.current;
@@ -2321,6 +2542,1323 @@ export default function App() {
           } (${patch.mediaFitMode === 'contain' ? 'Fit Full' : 'Fill Screen'}) to ${count} visual clip${count === 1 ? '' : 's'}.`,
         });
       }
+    },
+    [commitClips]
+  );
+
+  const refineVideoClipReframesAsync = useCallback(
+    (
+      targetRatio: AspectRatio,
+      prevRatio: AspectRatio,
+      onlyClipIds?: string[],
+      trackAllVideoMotion = true
+    ) => {
+      if (typeof document === 'undefined') return;
+      const gen = ++motionTrackGenRef.current;
+      const filterSet = onlyClipIds ? new Set(onlyClipIds) : null;
+
+      const candidates = clipsRef.current.filter((c) => {
+        if (filterSet && !filterSet.has(c.id)) return false;
+        if (!isVisualPayloadClip(c) || getTrackControl(trackSettingsRef.current, c.track).locked) {
+          return false;
+        }
+        const asset = allAssetsByIdRef.current.get(c.assetId);
+        if (!asset || asset.type === 'motion' || !asset.url) return false;
+        if (asset.type === 'image') {
+          const el = mediaMapRef.current.get(asset.id);
+          const isImgReady =
+            typeof HTMLImageElement !== 'undefined' &&
+            el instanceof HTMLImageElement &&
+            el.complete &&
+            el.naturalWidth > 0;
+          return !isImgReady;
+        }
+        return asset.type === 'video' && trackAllVideoMotion;
+      });
+
+      if (candidates.length === 0) return;
+
+      const imageCandidates = candidates.filter(
+        (c) => allAssetsByIdRef.current.get(c.assetId)?.type === 'image'
+      );
+      for (const clip of imageCandidates.slice(0, 16)) {
+        const asset = allAssetsByIdRef.current.get(clip.assetId);
+        if (!asset?.url) continue;
+        const img = new Image();
+        if (
+          !asset.url.startsWith('blob:') &&
+          !asset.url.startsWith('data:') &&
+          !asset.url.startsWith('/')
+        ) {
+          img.crossOrigin = 'anonymous';
+        }
+        img.onload = () => {
+          if (motionTrackGenRef.current !== gen || aspectRatioRef.current !== targetRatio) return;
+          const liveClip = clipsRef.current.find((c) => c.id === clip.id);
+          if (!liveClip) return;
+          const patch = computeReframedClipPatch({
+            clip: liveClip,
+            asset,
+            targetRatio,
+            mediaEl: img,
+            prevRatio,
+          });
+          if (!patch) return;
+          setClips((prev) =>
+            prev.map((c) => (c.id === clip.id ? { ...c, ...patch } : c))
+          );
+        };
+        img.src = asset.url;
+      }
+
+      const videoCandidates = candidates.filter(
+        (c) => allAssetsByIdRef.current.get(c.assetId)?.type === 'video'
+      );
+      if (videoCandidates.length === 0) return;
+
+      const trackSingleVideoClip = (clip: TimelineClip) =>
+        new Promise<boolean>((resolve) => {
+          if (motionTrackGenRef.current !== gen || aspectRatioRef.current !== targetRatio) {
+            resolve(false);
+            return;
+          }
+          const asset = allAssetsByIdRef.current.get(clip.assetId);
+          if (!asset?.url) {
+            resolve(false);
+            return;
+          }
+
+          const probe = document.createElement('video');
+          probe.muted = true;
+          probe.playsInline = true;
+          probe.preload = 'auto';
+          if (
+            !asset.url.startsWith('blob:') &&
+            !asset.url.startsWith('data:') &&
+            !asset.url.startsWith('/')
+          ) {
+            probe.crossOrigin = 'anonymous';
+          }
+
+          let finished = false;
+          const finish = (didTrack: boolean) => {
+            if (finished) return;
+            finished = true;
+            window.clearTimeout(overallTimer);
+            probe.onloadeddata = null;
+            probe.onseeked = null;
+            probe.onerror = null;
+            try {
+              probe.pause();
+              probe.removeAttribute('src');
+              probe.load();
+            } catch {
+              // ignore cleanup errors
+            }
+            resolve(didTrack);
+          };
+
+          const overallTimer = window.setTimeout(() => finish(false), 12000);
+
+          const seekProbeTo = (targetSec: number) =>
+            new Promise<void>((resSeek) => {
+              if (Math.abs(probe.currentTime - targetSec) < 0.06 && probe.readyState >= 2) {
+                resSeek();
+                return;
+              }
+              let settled = false;
+              const done = () => {
+                if (settled) return;
+                settled = true;
+                window.clearTimeout(tId);
+                probe.removeEventListener('seeked', done);
+                probe.removeEventListener('error', done);
+                resSeek();
+              };
+              const tId = window.setTimeout(done, 1100);
+              probe.addEventListener('seeked', done, { once: true });
+              probe.addEventListener('error', done, { once: true });
+              try {
+                probe.currentTime = targetSec;
+              } catch {
+                done();
+              }
+            });
+
+          probe.onerror = () => finish(false);
+          probe.onloadeddata = async () => {
+            try {
+              if (
+                motionTrackGenRef.current !== gen ||
+                aspectRatioRef.current !== targetRatio ||
+                probe.videoWidth <= 0 ||
+                probe.videoHeight <= 0
+              ) {
+                finish(false);
+                return;
+              }
+
+              const liveClip = clipsRef.current.find((c) => c.id === clip.id);
+              if (!liveClip) {
+                finish(false);
+                return;
+              }
+
+              // Skip full scan if source ratio already matches or is narrower than target canvas
+              const targetAspect =
+                ASPECT_RATIO_DIMENSIONS[targetRatio].width /
+                ASPECT_RATIO_DIMENSIONS[targetRatio].height;
+              const srcAspect = probe.videoWidth / probe.videoHeight;
+              if (
+                Math.abs(srcAspect - targetAspect) < 0.04 &&
+                !liveClip.keyframes?.some((k) => k.id.startsWith('kf_track_'))
+              ) {
+                const patch = computeReframedClipPatch({
+                  clip: liveClip,
+                  asset,
+                  targetRatio,
+                  mediaEl: probe,
+                  prevRatio,
+                });
+                if (patch) {
+                  setClips((prev) =>
+                    prev.map((c) => (c.id === clip.id ? { ...c, ...patch } : c))
+                  );
+                }
+                finish(true);
+                return;
+              }
+
+              const dur = Math.max(0.2, liveClip.duration);
+              const sampleCount = clamp(Math.round(dur / 0.85) + 1, 3, 12);
+              const maxMediaSec =
+                Number.isFinite(probe.duration) && probe.duration > 0.2
+                  ? Math.max(0, probe.duration - 0.08)
+                  : (liveClip.sourceOffset ?? 0) + dur * (liveClip.speed ?? 1);
+
+              const samples: SampledSceneFocusFrame[] = [];
+              let prevRgba: Uint8ClampedArray | null = null;
+
+              for (let i = 0; i < sampleCount; i++) {
+                if (motionTrackGenRef.current !== gen || aspectRatioRef.current !== targetRatio) {
+                  finish(false);
+                  return;
+                }
+                const localTime = sampleCount === 1 ? 0 : (dur * i) / (sampleCount - 1);
+                const rawMediaSec =
+                  (liveClip.sourceOffset ?? 0) + localTime * (liveClip.speed ?? 1);
+                const seekSec = clamp(rawMediaSec, 0, maxMediaSec);
+                await seekProbeTo(seekSec);
+                const currRgba = captureSampleFrameRgba(probe);
+                const focus = detectMediaSceneFocus(probe, liveClip, seekSec, prevRgba);
+                samples.push({ localTime, focus });
+                if (currRgba) prevRgba = currRgba;
+              }
+
+              if (motionTrackGenRef.current !== gen || aspectRatioRef.current !== targetRatio) {
+                finish(false);
+                return;
+              }
+
+              const latestClip = clipsRef.current.find((c) => c.id === clip.id);
+              if (!latestClip) {
+                finish(false);
+                return;
+              }
+
+              const trackPatch = buildMotionTrackingClipPatch({
+                clip: latestClip,
+                asset,
+                targetRatio,
+                samples,
+                srcW: probe.videoWidth,
+                srcH: probe.videoHeight,
+              });
+              if (trackPatch) {
+                setClips((prev) =>
+                  prev.map((c) => (c.id === clip.id ? { ...c, ...trackPatch } : c))
+                );
+              }
+              finish(Boolean(trackPatch));
+            } catch {
+              finish(false);
+            }
+          };
+
+          probe.src = asset.url;
+        });
+
+      void (async () => {
+        let trackedVideos = 0;
+        for (const vClip of videoCandidates.slice(0, 24)) {
+          if (motionTrackGenRef.current !== gen || aspectRatioRef.current !== targetRatio) break;
+          const ok = await trackSingleVideoClip(vClip);
+          if (ok) trackedVideos += 1;
+        }
+        if (
+          trackedVideos > 0 &&
+          motionTrackGenRef.current === gen &&
+          aspectRatioRef.current === targetRatio
+        ) {
+          setExtractAudioBanner({
+            kind: 'success',
+            title: `Motion Focus (${targetRatio})`,
+            message: `Focused & tracked movement across ${trackedVideos} video clip${
+              trackedVideos === 1 ? '' : 's'
+            } automatically.`,
+          });
+        }
+      })();
+    },
+    []
+  );
+
+  const handleChangeAspectRatio = useCallback(
+    (nextRatio: AspectRatio) => {
+      const prevRatio = aspectRatioRef.current;
+      aspectRatioRef.current = nextRatio;
+      setAspectRatio(nextRatio);
+
+      const currentClips = clipsRef.current;
+      if (currentClips.length === 0) return;
+
+      const { clips: reframedClips, reframedCount } = reframeTimelineClipsForAspectRatio({
+        clips: currentClips,
+        assetById: allAssetsByIdRef.current,
+        targetRatio: nextRatio,
+        prevRatio,
+        mediaMap: mediaMapRef.current,
+        currentTime: currentTimeRef.current,
+        trackSettings: trackSettingsRef.current,
+      });
+
+      const changed = reframedClips.some((c, i) => c !== currentClips[i]);
+      if (changed) {
+        commitClips(() => reframedClips, true);
+      }
+
+      refineVideoClipReframesAsync(nextRatio, prevRatio, undefined, true);
+
+      if (reframedCount > 0) {
+        setExtractAudioBanner({
+          kind: 'success',
+          title: `Smart Scene Focus (${nextRatio})`,
+          message: `Focused ${reframedCount} clip${
+            reframedCount === 1 ? '' : 's'
+          } on main scene & tracking movement across videos...`,
+        });
+      }
+    },
+    [commitClips, refineVideoClipReframesAsync]
+  );
+
+  const handleAutoFocusClip = useCallback(
+    (clipId: string) => {
+      const target = clipsRef.current.find((c) => c.id === clipId);
+      if (!target || getTrackControl(trackSettingsRef.current, target.track).locked) return;
+      const asset = allAssetsByIdRef.current.get(target.assetId);
+      if (!asset || asset.type === 'motion') return;
+
+      const el = mediaMapRef.current.get(asset.id);
+      const localT = clamp(currentTimeRef.current - target.startTime, 0, target.duration);
+      const mediaTime = Math.max(0, (target.sourceOffset ?? 0) + localT * (target.speed ?? 1));
+      const patch = computeReframedClipPatch({
+        clip: target,
+        asset,
+        targetRatio: aspectRatioRef.current,
+        mediaEl: el,
+        mediaTime,
+        prevRatio: aspectRatioRef.current,
+        forceFocus: true,
+      });
+      if (!patch) return;
+      commitClips(
+        (prev) => prev.map((c) => (c.id === clipId ? { ...c, ...patch } : c)),
+        true
+      );
+      refineVideoClipReframesAsync(aspectRatioRef.current, aspectRatioRef.current, [clipId], true);
+    },
+    [commitClips, refineVideoClipReframesAsync]
+  );
+
+  const handleAutoFocusAllClips = useCallback(() => {
+    const activeRatio = aspectRatioRef.current;
+    const currentClips = clipsRef.current;
+    if (currentClips.length === 0) return;
+
+    const { clips: reframedClips, reframedCount } = reframeTimelineClipsForAspectRatio({
+      clips: currentClips,
+      assetById: allAssetsByIdRef.current,
+      targetRatio: activeRatio,
+      prevRatio: activeRatio,
+      mediaMap: mediaMapRef.current,
+      currentTime: currentTimeRef.current,
+      trackSettings: trackSettingsRef.current,
+    });
+
+    if (reframedClips.some((c, i) => c !== currentClips[i])) {
+      commitClips(() => reframedClips, true);
+    }
+
+    refineVideoClipReframesAsync(activeRatio, activeRatio, undefined, true);
+
+    if (reframedCount > 0) {
+      setExtractAudioBanner({
+        kind: 'success',
+        title: `Focus Movement (${activeRatio})`,
+        message: `Tracking main scene movement across all ${reframedCount} visual clip${
+          reframedCount === 1 ? '' : 's'
+        }...`,
+      });
+    }
+  }, [commitClips, refineVideoClipReframesAsync]);
+
+  const handleAddMarker = useCallback(
+    (timeArg?: number, labelArg?: string, colorArg?: TimelineMarkerColor) => {
+      const t = Number(Math.max(0, timeArg ?? currentTimeRef.current).toFixed(3));
+      const existingCount = markersRef.current.filter((m) => m.kind !== 'beat').length;
+      const newMarker: TimelineMarker = {
+        id: uid('mkr'),
+        time: t,
+        label: labelArg?.trim() || `M${existingCount + 1}`,
+        color: colorArg ?? 'cyan',
+        kind: 'marker',
+      };
+      setMarkers((prev) => [...prev, newMarker].sort((a, b) => a.time - b.time));
+    },
+    []
+  );
+
+  const handleDeleteMarker = useCallback((markerId: string) => {
+    setMarkers((prev) => prev.filter((m) => m.id !== markerId));
+  }, []);
+
+  const handleJumpMarker = useCallback(
+    (dir: 'prev' | 'next') => {
+      const sorted = [...markersRef.current].sort((a, b) => a.time - b.time);
+      if (sorted.length === 0) return;
+      const cur = currentTimeRef.current;
+      if (dir === 'next') {
+        const found = sorted.find((m) => m.time > cur + 0.05);
+        handleSeek(found ? found.time : sorted[0].time);
+      } else {
+        const rev = [...sorted].reverse();
+        const found = rev.find((m) => m.time < cur - 0.05);
+        handleSeek(found ? found.time : sorted[sorted.length - 1].time);
+      }
+    },
+    [handleSeek]
+  );
+
+  const handleJumpEditPoint = useCallback(
+    (direction: 'prev' | 'next') => {
+      const target = findAdjacentEditPoint(
+        clipsRef.current,
+        currentTimeRef.current,
+        direction,
+        totalDuration
+      );
+      if (target !== null) handleSeek(target);
+    },
+    [totalDuration, handleSeek]
+  );
+
+  const handleSelectRelativeToPlayhead = useCallback((direction: 'forward' | 'backward') => {
+    const ids = getClipIdsRelativeToPlayhead(
+      clipsRef.current,
+      currentTimeRef.current,
+      direction,
+      (track) => Boolean(getTrackControl(trackSettingsRef.current, track).locked)
+    );
+    const expanded = expandSelectionWithGroups(ids, clipsRef.current);
+    setSelectedClipIds(expanded);
+    setExtractAudioBanner({
+      kind: 'success',
+      title: direction === 'forward' ? 'Selected Right of Playhead' : 'Selected Left of Playhead',
+      message: `Selected ${expanded.length} clip${expanded.length === 1 ? '' : 's'} on unlocked tracks.`,
+    });
+  }, []);
+
+  const handleSplitAtAllMarkers = useCallback(() => {
+    const markerTimes = markersRef.current.map((m) => m.time);
+    if (markerTimes.length === 0) {
+      setExtractAudioBanner({
+        kind: 'error',
+        title: 'No Markers Found',
+        message: 'Add timeline markers (Shift+M) or beat markers first, then split at markers.',
+      });
+      return;
+    }
+    let counter = 0;
+    let totalSplits = 0;
+    commitClips((prev) => {
+      const res = splitClipsAtCutTimes(
+        prev,
+        markerTimes,
+        () => `mcut_${Date.now().toString(36)}_${++counter}`,
+        (track) => Boolean(getTrackControl(trackSettingsRef.current, track).locked)
+      );
+      totalSplits = res.splitCount;
+      return res.clips;
+    }, true);
+    setExtractAudioBanner({
+      kind: totalSplits > 0 ? 'success' : 'error',
+      title: totalSplits > 0 ? 'Split at All Markers' : 'No Clips Crossed Markers',
+      message:
+        totalSplits > 0
+          ? `Created ${totalSplits} cut${totalSplits === 1 ? '' : 's'} across unlocked tracks.`
+          : 'No unlocked clips overlapped your marker timestamps.',
+    });
+  }, [commitClips]);
+
+  const handleFreezeFrameAtPlayhead = useCallback(() => {
+    const t = Math.max(0, currentTimeRef.current);
+    const activeClips = clipsRef.current;
+    if (activeClips.length === 0) return;
+
+    const dims = ASPECT_RATIO_DIMENSIONS[aspectRatioRef.current];
+    const width = Math.max(320, Math.round(dims.width));
+    const height = Math.max(180, Math.round(dims.height));
+    const offscreen = document.createElement('canvas');
+    offscreen.width = width;
+    offscreen.height = height;
+    const ctx = offscreen.getContext('2d');
+    if (!ctx) return;
+
+    const hiddenTracks = Object.fromEntries(
+      Object.entries(trackSettingsRef.current).map(([k, v]) => [k, Boolean(v.hidden)])
+    );
+    renderFrameToContext(ctx, width, height, t, activeClips, allAssets, mediaMapRef.current, {
+      hideSelectionOutline: true,
+      hiddenTracks,
+      trackOrder: trackOrderRef.current,
+    });
+
+    offscreen.toBlob((blob) => {
+      if (!blob) return;
+      const url = URL.createObjectURL(blob);
+      const freezeId = uid('asset_freeze');
+      const freezeDur = 2.5;
+      const fileName = `Freeze Frame ${t.toFixed(1)}s.png`;
+      const newAsset: MediaAsset = {
+        id: freezeId,
+        name: fileName,
+        type: 'image',
+        url,
+        thumbnailUrl: url,
+        duration: freezeDur,
+        width,
+        height,
+      };
+      void saveMediaBlobToDb(freezeId, blob, fileName).catch(() => {});
+      setAssets((prev) => [newAsset, ...prev]);
+
+      const targetTrackId = findOrExpandTrackForSpan(
+        activeClips,
+        'V',
+        t,
+        freezeDur,
+        trackSettingsRef.current,
+        'V1',
+        extraTrackIdsRef.current
+      );
+      if (!extraTrackIdsRef.current.includes(targetTrackId) && targetTrackId !== 'V1') {
+        setExtraTrackIds((prev) =>
+          prev.includes(targetTrackId) ? prev : [...prev, targetTrackId]
+        );
+      }
+      const freezeClip: TimelineClip = {
+        ...createDefaultClipProps(newAsset, targetTrackId, t, freezeDur),
+        sourceOffset: 0,
+      };
+      commitClips((prev) => [...prev, freezeClip], true);
+      setSelectedClipIds([freezeClip.id]);
+      setExtractAudioBanner({
+        kind: 'success',
+        title: 'Freeze Frame Added',
+        message: `Captured ${fileName} (${freezeDur.toFixed(1)}s) at playhead.`,
+      });
+    }, 'image/png');
+  }, [allAssets, commitClips, setSelectedClipIds]);
+
+  const handleAutoCutSilence = useCallback(async () => {
+    const currentClips = clipsRef.current;
+    if (currentClips.length === 0 || isDetectingSilenceOrBeats) return;
+    setIsDetectingSilenceOrBeats(true);
+    try {
+      const { segments } = await detectOfflineSpeechSegments(
+        currentClips,
+        allAssets,
+        new Map()
+      );
+      if (!segments || segments.length === 0) {
+        setExtractAudioBanner({
+          kind: 'error',
+          title: 'No Speech Detected',
+          message: 'Add a voiceover or video with audio to automatically cut silent pauses.',
+        });
+        return;
+      }
+
+      const maxEnd = currentClips.reduce((acc, c) => Math.max(acc, c.startTime + c.duration), 0);
+      const minGapSec = 0.65;
+      const padSec = 0.12;
+      const sorted = [...segments].sort((a, b) => a.startTime - b.startTime);
+      const cutRanges: Array<{ start: number; end: number }> = [];
+
+      for (let i = 0; i < sorted.length - 1; i++) {
+        const gapStart = sorted[i].endTime + padSec;
+        const gapEnd = sorted[i + 1].startTime - padSec;
+        if (gapEnd - gapStart >= minGapSec) {
+          cutRanges.push({ start: gapStart, end: gapEnd });
+        }
+      }
+      if (maxEnd - (sorted[sorted.length - 1].endTime + padSec) >= Math.max(minGapSec, 1.0)) {
+        cutRanges.push({ start: sorted[sorted.length - 1].endTime + padSec, end: maxEnd });
+      }
+
+      if (cutRanges.length === 0) {
+        setExtractAudioBanner({
+          kind: 'success',
+          title: 'Timeline Already Tight',
+          message: 'No long silent pauses (> 0.65s) were found.',
+        });
+        return;
+      }
+
+      const totalRemoved = cutRanges.reduce((sum, r) => sum + (r.end - r.start), 0);
+      const mapTimeAfterCuts = (origT: number) => {
+        let shift = 0;
+        for (const r of cutRanges) {
+          if (origT >= r.end) shift += r.end - r.start;
+          else if (origT > r.start) shift += origT - r.start;
+        }
+        return Math.max(0, origT - shift);
+      };
+
+      const nextClips: TimelineClip[] = [];
+      for (const clip of currentClips) {
+        if (getTrackControl(trackSettingsRef.current, clip.track).locked) {
+          nextClips.push(clip);
+          continue;
+        }
+        const clipStart = clip.startTime;
+        const clipEnd = clip.startTime + clip.duration;
+        const keepSpans: Array<{ start: number; end: number }> = [];
+        let cursor = clipStart;
+
+        for (const r of cutRanges) {
+          if (r.end <= cursor) continue;
+          if (r.start >= clipEnd) break;
+          if (r.start > cursor) {
+            keepSpans.push({ start: cursor, end: Math.min(r.start, clipEnd) });
+          }
+          cursor = Math.max(cursor, r.end);
+        }
+        if (cursor < clipEnd) {
+          keepSpans.push({ start: cursor, end: clipEnd });
+        }
+
+        const speed = Math.max(0.1, clip.speed ?? 1);
+        keepSpans.forEach((span, idx) => {
+          const segDur = span.end - span.start;
+          if (segDur < 0.08) return;
+          const offsetDelta = (span.start - clipStart) * speed;
+          nextClips.push({
+            ...clip,
+            id: idx === 0 ? clip.id : uid('clip'),
+            startTime: Number(mapTimeAfterCuts(span.start).toFixed(3)),
+            duration: Number(segDur.toFixed(3)),
+            sourceOffset: Number(((clip.sourceOffset ?? 0) + offsetDelta).toFixed(3)),
+          });
+        });
+      }
+
+      commitClips(() => nextClips, true);
+      setExtractAudioBanner({
+        kind: 'success',
+        title: `Removed ${cutRanges.length} Silent Pause${cutRanges.length === 1 ? '' : 's'}`,
+        message: `Jump-cut ${totalRemoved.toFixed(1)}s of dead air across unlocked tracks.`,
+      });
+    } finally {
+      setIsDetectingSilenceOrBeats(false);
+    }
+  }, [allAssets, commitClips, isDetectingSilenceOrBeats]);
+
+  const handleDetectBeatMarkers = useCallback(async () => {
+    const currentClips = clipsRef.current;
+    if (currentClips.length === 0 || isDetectingSilenceOrBeats) return;
+    setIsDetectingSilenceOrBeats(true);
+    try {
+      const result = await detectAudioBeatsFromTimeline(currentClips, allAssets);
+      if (result.beats.length === 0) {
+        setExtractAudioBanner({
+          kind: 'error',
+          title: 'No Beats Found',
+          message: 'Add music or rhythmic audio to generate timeline beat markers.',
+        });
+        return;
+      }
+      const beatMarkers: TimelineMarker[] = result.beats.map((t, i) => ({
+        id: uid('beat'),
+        time: t,
+        label: `B${i + 1}`,
+        color: 'amber',
+        kind: 'beat',
+      }));
+      setMarkers((prev) => [
+        ...prev.filter((m) => m.kind !== 'beat'),
+        ...beatMarkers,
+      ].sort((a, b) => a.time - b.time));
+      setExtractAudioBanner({
+        kind: 'success',
+        title: `Beat Sync Ready${result.bpmEstimate ? ` (~${Math.round(result.bpmEstimate)} BPM)` : ''}`,
+        message: `Placed ${beatMarkers.length} golden beat markers along the timeline ruler.`,
+      });
+    } finally {
+      setIsDetectingSilenceOrBeats(false);
+    }
+  }, [allAssets, isDetectingSilenceOrBeats]);
+
+  const handleApplySpeedRamp = useCallback(
+    (clipId: string, presetId: SpeedRampPresetId) => {
+      const target = clipsRef.current.find((c) => c.id === clipId);
+      if (!target || getTrackControl(trackSettingsRef.current, target.track).locked) return;
+      const preset = SPEED_RAMP_PRESETS.find((p) => p.id === presetId);
+      if (!preset) return;
+
+      if (presetId === 'none' || preset.segments.length === 0) {
+        commitClips(
+          (prev) =>
+            prev.map((c) =>
+              c.id === clipId ? { ...c, speed: 1, speedRamp: 'none' } : c
+            ),
+          true
+        );
+        return;
+      }
+
+      const totalMediaSpan = Math.max(0.2, target.duration * Math.max(0.1, target.speed ?? 1));
+      const baseOffset = target.sourceOffset ?? 0;
+      const newSegments: TimelineClip[] = [];
+      let cursorTimeline = target.startTime;
+      let cursorSource = baseOffset;
+
+      preset.segments.forEach((seg, idx) => {
+        const frac = Math.max(0.01, seg.fracEnd - seg.fracStart);
+        const segMedia = totalMediaSpan * frac;
+        const segSpeed = clamp(seg.speed, 0.25, 4);
+        const segTimelineDur = Math.max(0.1, segMedia / segSpeed);
+        newSegments.push({
+          ...target,
+          id: idx === 0 ? target.id : uid('clip'),
+          startTime: Number(cursorTimeline.toFixed(3)),
+          duration: Number(segTimelineDur.toFixed(3)),
+          sourceOffset: Number(cursorSource.toFixed(3)),
+          speed: segSpeed,
+          speedRamp: presetId,
+        });
+        cursorTimeline += segTimelineDur;
+        cursorSource += segMedia;
+      });
+
+      const oldEnd = target.startTime + target.duration;
+      const deltaEnd = cursorTimeline - oldEnd;
+
+      commitClips((prev) => {
+        const out: TimelineClip[] = [];
+        for (const c of prev) {
+          if (c.id === clipId) {
+            out.push(...newSegments);
+          } else if (c.track === target.track && c.startTime >= oldEnd - 0.01 && Math.abs(deltaEnd) > 0.02) {
+            out.push({
+              ...c,
+              startTime: Math.max(0, Number((c.startTime + deltaEnd).toFixed(3))),
+            });
+          } else {
+            out.push(c);
+          }
+        }
+        return out;
+      }, true);
+      setSelectedClipIds(newSegments.map((s) => s.id));
+      setExtractAudioBanner({
+        kind: 'success',
+        title: `Speed Ramp: ${preset.label}`,
+        message: `Split clip into ${newSegments.length} timed segments (${preset.description}).`,
+      });
+    },
+    [commitClips, setSelectedClipIds]
+  );
+
+  const handleCopyClipStyle = useCallback((clipIdArg?: string) => {
+    const id = clipIdArg ?? selectedClipIdsRef.current[0];
+    if (!id) return;
+    const src = clipsRef.current.find((c) => c.id === id);
+    if (!src) return;
+    const stylePatch: Partial<TimelineClip> = {
+      scale: src.scale,
+      scaleX: src.scaleX,
+      scaleY: src.scaleY,
+      rotation: src.rotation,
+      flipH: src.flipH,
+      flipV: src.flipV,
+      opacity: src.opacity,
+      blendMode: src.blendMode,
+      blendIntensity: src.blendIntensity,
+      brightness: src.brightness,
+      contrast: src.contrast,
+      saturation: src.saturation,
+      warmth: src.warmth,
+      blur: src.blur,
+      vignette: src.vignette,
+      filterPreset: src.filterPreset,
+      glowColor: src.glowColor,
+      glowIntensity: src.glowIntensity,
+      fxPreset: src.fxPreset,
+      fxIntensity: src.fxIntensity,
+      borderEnabled: src.borderEnabled,
+      borderStyle: src.borderStyle,
+      borderColor: src.borderColor,
+      borderWidth: src.borderWidth,
+      framePreset: src.framePreset,
+      frameColor: src.frameColor,
+      frameThickness: src.frameThickness,
+      maskShape: src.maskShape,
+      maskWidth: src.maskWidth,
+      maskHeight: src.maskHeight,
+      maskFeather: src.maskFeather,
+      animationIn: src.animationIn,
+      animationInDuration: src.animationInDuration,
+      animationOut: src.animationOut,
+      animationOutDuration: src.animationOutDuration,
+      animationCombo: src.animationCombo,
+      animationIntensity: src.animationIntensity,
+      mediaFitMode: src.mediaFitMode,
+      bgFillMode: src.bgFillMode,
+      bgBlurStrength: src.bgBlurStrength,
+      bgColor: src.bgColor,
+    };
+    setCopiedClipStyle(stylePatch);
+    setExtractAudioBanner({
+      kind: 'success',
+      title: 'Style Copied',
+      message: `Copied color, effects, transform & animations from "${src.name}".`,
+    });
+  }, []);
+
+  const handlePasteClipStyle = useCallback(() => {
+    if (!copiedClipStyle) return;
+    const targets = selectedClipIdsRef.current;
+    if (targets.length === 0) return;
+    const targetSet = new Set(targets);
+    commitClips(
+      (prev) =>
+        prev.map((c) =>
+          targetSet.has(c.id) && !getTrackControl(trackSettingsRef.current, c.track).locked
+            ? { ...c, ...copiedClipStyle }
+            : c
+        ),
+      true
+    );
+    setExtractAudioBanner({
+      kind: 'success',
+      title: 'Style Pasted',
+      message: `Applied copied style to ${targets.length} selected clip${targets.length === 1 ? '' : 's'}.`,
+    });
+  }, [commitClips, copiedClipStyle]);
+
+  const handleRippleDeleteSelected = useCallback(() => {
+    const sel = selectedClipIdsRef.current;
+    if (sel.length === 0) return;
+    const selSet = new Set(sel);
+    const removed = clipsRef.current.filter(
+      (c) => selSet.has(c.id) && !getTrackControl(trackSettingsRef.current, c.track).locked
+    );
+    if (removed.length === 0) return;
+
+    const shiftByTrack = new Map<string, Array<{ end: number; dur: number }>>();
+    for (const c of removed) {
+      const list = shiftByTrack.get(c.track) ?? [];
+      list.push({ end: c.startTime + c.duration, dur: c.duration });
+      shiftByTrack.set(c.track, list);
+    }
+
+    commitClips((prev) => {
+      return prev
+        .filter((c) => !(selSet.has(c.id) && !getTrackControl(trackSettingsRef.current, c.track).locked))
+        .map((c) => {
+          const shifts = shiftByTrack.get(c.track);
+          if (!shifts) return c;
+          const totalShift = shifts
+            .filter((s) => c.startTime >= s.end - 0.02)
+            .reduce((acc, s) => acc + s.dur, 0);
+          if (totalShift <= 0) return c;
+          return {
+            ...c,
+            startTime: Math.max(0, Number((c.startTime - totalShift).toFixed(3))),
+          };
+        });
+    }, true);
+    setSelectedClipIds([]);
+  }, [commitClips, setSelectedClipIds]);
+
+  const handleTrimClipToPlayhead = useCallback(
+    (side: 'left' | 'right') => {
+      const t = currentTimeRef.current;
+      const selSet = new Set(selectedClipIdsRef.current);
+      const candidates = clipsRef.current.filter((c) => {
+        if (getTrackControl(trackSettingsRef.current, c.track).locked) return false;
+        if (selSet.size > 0 && !selSet.has(c.id)) return false;
+        return t > c.startTime + 0.05 && t < c.startTime + c.duration - 0.05;
+      });
+      if (candidates.length === 0) return;
+
+      commitClips((prev) => {
+        const targetMap = new Map(candidates.map((c) => [c.id, c]));
+        const shiftsByTrack = new Map<string, { afterTime: number; delta: number }>();
+        const updated = prev.map((c) => {
+          if (!targetMap.has(c.id)) return c;
+          const speed = Math.max(0.1, c.speed ?? 1);
+          if (side === 'left') {
+            const cutAmt = t - c.startTime;
+            shiftsByTrack.set(c.track, { afterTime: c.startTime + c.duration - 0.01, delta: cutAmt });
+            return {
+              ...c,
+              startTime: Number(c.startTime.toFixed(3)),
+              duration: Number((c.duration - cutAmt).toFixed(3)),
+              sourceOffset: Number(((c.sourceOffset ?? 0) + cutAmt * speed).toFixed(3)),
+            };
+          } else {
+            const cutAmt = c.startTime + c.duration - t;
+            shiftsByTrack.set(c.track, { afterTime: c.startTime + c.duration - 0.01, delta: cutAmt });
+            return {
+              ...c,
+              duration: Number((c.duration - cutAmt).toFixed(3)),
+            };
+          }
+        });
+        return updated.map((c) => {
+          const shift = shiftsByTrack.get(c.track);
+          if (shift && !targetMap.has(c.id) && c.startTime >= shift.afterTime) {
+            return {
+              ...c,
+              startTime: Math.max(0, Number((c.startTime - shift.delta).toFixed(3))),
+            };
+          }
+          return c;
+        });
+      }, true);
+    },
+    [commitClips]
+  );
+
+  const handleCaptureSnapshotPng = useCallback(() => {
+    const t = Math.max(0, currentTimeRef.current);
+    if (clipsRef.current.length === 0) return;
+    const dims = ASPECT_RATIO_DIMENSIONS[aspectRatioRef.current];
+    const width = Math.max(320, Math.round(dims.width));
+    const height = Math.max(180, Math.round(dims.height));
+    const offscreen = document.createElement('canvas');
+    offscreen.width = width;
+    offscreen.height = height;
+    const ctx = offscreen.getContext('2d');
+    if (!ctx) return;
+
+    const hiddenTracks = Object.fromEntries(
+      Object.entries(trackSettingsRef.current).map(([k, v]) => [k, Boolean(v.hidden)])
+    );
+    renderFrameToContext(ctx, width, height, t, clipsRef.current, allAssets, mediaMapRef.current, {
+      hideSelectionOutline: true,
+      hiddenTracks,
+      trackOrder: trackOrderRef.current,
+    });
+    offscreen.toBlob((blob) => {
+      if (!blob) return;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      const safeName = (projectName || 'frame').replace(/[^a-z0-9_-]+/gi, '-').toLowerCase();
+      a.download = `${safeName}-${t.toFixed(1)}s.png`;
+      a.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+      setExtractAudioBanner({
+        kind: 'success',
+        title: 'Snapshot Saved',
+        message: `Downloaded HD PNG frame (${width}×${height}) at ${t.toFixed(1)}s.`,
+      });
+    }, 'image/png');
+  }, [allAssets, projectName]);
+
+  const handleToggleVoiceoverRecord = useCallback(async () => {
+    if (isRecordingVoiceover && mediaRecorderRef.current) {
+      mediaRecorderRef.current.stop();
+      return;
+    }
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+      setExtractAudioBanner({
+        kind: 'error',
+        title: 'Microphone Unavailable',
+        message: 'This browser does not support live microphone recording.',
+      });
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const mimeType =
+        typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+          ? 'audio/webm;codecs=opus'
+          : typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported('audio/webm')
+          ? 'audio/webm'
+          : '';
+      const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+      voiceRecordChunksRef.current = [];
+      voiceRecordStartTimeRef.current = currentTimeRef.current;
+      setVoiceoverRecordSeconds(0);
+      setIsRecordingVoiceover(true);
+
+      const startedPerf = Date.now();
+      voiceRecordTimerRef.current = window.setInterval(() => {
+        setVoiceoverRecordSeconds(Math.floor((Date.now() - startedPerf) / 1000));
+      }, 250);
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) {
+          voiceRecordChunksRef.current.push(ev.data);
+        }
+      };
+      recorder.onstop = () => {
+        stream.getTracks().forEach((tr) => tr.stop());
+        if (voiceRecordTimerRef.current !== null) {
+          window.clearInterval(voiceRecordTimerRef.current);
+          voiceRecordTimerRef.current = null;
+        }
+        setIsRecordingVoiceover(false);
+        const recDur = Math.max(0.5, Number(((Date.now() - startedPerf) / 1000).toFixed(2)));
+        const blob = new Blob(voiceRecordChunksRef.current, { type: recorder.mimeType || 'audio/webm' });
+        if (blob.size < 200) return;
+
+        const url = URL.createObjectURL(blob);
+        const assetId = uid('asset_vo');
+        const label = `Voiceover ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.webm`;
+        const voAsset: MediaAsset = {
+          id: assetId,
+          name: label,
+          type: 'audio',
+          url,
+          duration: recDur,
+        };
+        void saveMediaBlobToDb(assetId, blob, label).catch(() => {});
+        setAssets((prev) => [voAsset, ...prev]);
+
+        const insertAt = Math.max(0, voiceRecordStartTimeRef.current);
+        const targetTrackId = findOrExpandTrackForSpan(
+          clipsRef.current,
+          'A',
+          insertAt,
+          recDur,
+          trackSettingsRef.current,
+          'A1',
+          extraTrackIdsRef.current
+        );
+        if (!extraTrackIdsRef.current.includes(targetTrackId) && targetTrackId !== 'A1') {
+          setExtraTrackIds((prev) =>
+            prev.includes(targetTrackId) ? prev : [...prev, targetTrackId]
+          );
+        }
+        const voClip: TimelineClip = {
+          ...createDefaultClipProps(voAsset, targetTrackId, insertAt, recDur),
+          audioRole: 'voice',
+        };
+        commitClips((prev) => [...prev, voClip], true);
+        setSelectedClipIds([voClip.id]);
+        setExtractAudioBanner({
+          kind: 'success',
+          title: 'Voiceover Recorded',
+          message: `Added ${recDur.toFixed(1)}s voiceover clip onto ${targetTrackId}.`,
+        });
+      };
+      mediaRecorderRef.current = recorder;
+      recorder.start(250);
+    } catch {
+      setExtractAudioBanner({
+        kind: 'error',
+        title: 'Microphone Permission Denied',
+        message: 'Allow microphone access in your browser to record voiceover directly.',
+      });
+    }
+  }, [commitClips, isRecordingVoiceover, setSelectedClipIds]);
+
+  const handleAutoEnhanceColor = useCallback(
+    (clipId: string) => {
+      const target = clipsRef.current.find((c) => c.id === clipId);
+      if (!target || getTrackControl(trackSettingsRef.current, target.track).locked) return;
+      const asset = allAssetsByIdRef.current.get(target.assetId);
+      if (!asset || asset.type === 'motion') return;
+      const el = mediaMapRef.current.get(asset.id);
+      if (!el) return;
+
+      const sample = captureSampleFrameRgba(el);
+      if (!sample) {
+        setExtractAudioBanner({
+          kind: 'error',
+          title: 'Frame Not Ready',
+          message: 'Move playhead over the clip so its image can be analyzed.',
+        });
+        return;
+      }
+      const patch = computeAutoEnhanceColorFromRgba(sample);
+      commitClips(
+        (prev) => prev.map((c) => (c.id === clipId ? { ...c, ...patch } : c)),
+        true
+      );
+      setExtractAudioBanner({
+        kind: 'success',
+        title: 'Auto Color Enhanced',
+        message: `Balanced exposure (${patch.brightness}%), contrast (${patch.contrast}%), saturation (${patch.saturation}%).`,
+      });
+    },
+    [commitClips]
+  );
+
+  const handleCloseAllGaps = useCallback(() => {
+    const currentClips = clipsRef.current;
+    if (currentClips.length < 2) return;
+    const byTrack = new Map<string, TimelineClip[]>();
+    for (const c of currentClips) {
+      if (getTrackControl(trackSettingsRef.current, c.track).locked) continue;
+      const arr = byTrack.get(c.track) ?? [];
+      arr.push(c);
+      byTrack.set(c.track, arr);
+    }
+
+    const updatedStarts = new Map<string, number>();
+    let totalClosedSec = 0;
+    for (const [, trackClips] of byTrack) {
+      trackClips.sort((a, b) => a.startTime - b.startTime);
+      let cursor = 0;
+      for (const c of trackClips) {
+        if (c.startTime > cursor + 0.02) {
+          totalClosedSec += c.startTime - cursor;
+          updatedStarts.set(c.id, Number(cursor.toFixed(3)));
+        }
+        cursor = Math.max(cursor, (updatedStarts.get(c.id) ?? c.startTime) + c.duration);
+      }
+    }
+
+    if (updatedStarts.size === 0) {
+      setExtractAudioBanner({
+        kind: 'success',
+        title: 'No Gaps Found',
+        message: 'All clips on unlocked tracks are already tightly packed.',
+      });
+      return;
+    }
+
+    commitClips(
+      (prev) =>
+        prev.map((c) =>
+          updatedStarts.has(c.id) ? { ...c, startTime: updatedStarts.get(c.id)! } : c
+        ),
+      true
+    );
+    setExtractAudioBanner({
+      kind: 'success',
+      title: 'Closed All Gaps',
+      message: `Tightened ${updatedStarts.size} clip${updatedStarts.size === 1 ? '' : 's'} (removed ${totalClosedSec.toFixed(1)}s of empty space).`,
+    });
+  }, [commitClips]);
+
+  const handleShuttleForward = useCallback(() => {
+    if (totalDuration <= 0) return;
+    const prev = shuttleSpeedRef.current;
+    const playingNow = isPlayingRef.current;
+    const nextSpeed = !playingNow || prev < 0 ? 1 : prev === 1 ? 1.5 : prev === 1.5 ? 2 : prev === 2 ? 3 : 4;
+    shuttleSpeedRef.current = nextSpeed;
+    setShuttleSpeed(nextSpeed);
+    if (!playingNow) {
+      setSourcePreviewItem(null);
+      isPlayingRef.current = true;
+      setIsPlaying(true);
+    }
+  }, [totalDuration]);
+
+  const handleShuttleReverse = useCallback(() => {
+    if (totalDuration <= 0) return;
+    const prev = shuttleSpeedRef.current;
+    const playingNow = isPlayingRef.current;
+    const nextSpeed = !playingNow || prev > 0 ? -1 : prev === -1 ? -2 : -4;
+    shuttleSpeedRef.current = nextSpeed;
+    setShuttleSpeed(nextSpeed);
+    stopAllAudioNodes();
+    if (!playingNow) {
+      setSourcePreviewItem(null);
+      isPlayingRef.current = true;
+      setIsPlaying(true);
+    }
+  }, [totalDuration, stopAllAudioNodes]);
+
+  const handleShuttleStop = useCallback(() => {
+    shuttleSpeedRef.current = 1;
+    setShuttleSpeed(1);
+    if (isPlayingRef.current) {
+      isPlayingRef.current = false;
+      setIsPlaying(false);
+    }
+  }, []);
+
+  const handleGroupSelected = useCallback(() => {
+    const sel = selectedClipIdsRef.current;
+    if (sel.length < 2) {
+      setExtractAudioBanner({
+        kind: 'error',
+        title: 'Select 2+ Clips to Group',
+        message: 'Shift/Ctrl-click multiple clips first, then press Ctrl+G to link them together.',
+      });
+      return;
+    }
+    const newGroupId = `grp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    commitClips((prev) => groupClipsByIds(prev, sel, newGroupId), true);
+    setExtractAudioBanner({
+      kind: 'success',
+      title: 'Clips Linked',
+      message: `Grouped ${sel.length} clips so they select and move together.`,
+    });
+  }, [commitClips]);
+
+  const handleUngroupSelected = useCallback(() => {
+    const sel = selectedClipIdsRef.current;
+    if (sel.length === 0) return;
+    const hasGrouped = clipsRef.current.some((c) => sel.includes(c.id) && Boolean(c.groupId));
+    if (!hasGrouped) return;
+    commitClips((prev) => ungroupClipsByIds(prev, sel), true);
+    setExtractAudioBanner({
+      kind: 'success',
+      title: 'Group Unlinked',
+      message: 'Selected clips can now be moved and edited independently.',
+    });
+  }, [commitClips]);
+
+  const handleAutoFadeAllAudio = useCallback(() => {
+    let changed = 0;
+    commitClips(
+      (prev) =>
+        prev.map((c) => {
+          if (getTrackControl(trackSettingsRef.current, c.track).locked) return c;
+          const isAud =
+            isAudioTrack(c.track) || allAssetsByIdRef.current.get(c.assetId)?.type === 'video';
+          if (!isAud || c.muted || c.duration < 0.35) return c;
+          const fade = Number(Math.min(0.25, c.duration * 0.2).toFixed(2));
+          if (c.fadeIn >= fade && c.fadeOut >= fade) return c;
+          changed++;
+          return { ...c, fadeIn: Math.max(c.fadeIn, fade), fadeOut: Math.max(c.fadeOut, fade) };
+        }),
+      true
+    );
+    setExtractAudioBanner({
+      kind: 'success',
+      title: changed > 0 ? 'Smooth Audio Fades Applied' : 'Fades Already Smooth',
+      message:
+        changed > 0
+          ? `Added click-free 0.25s fade-in/out to ${changed} audio/video clip${changed === 1 ? '' : 's'}.`
+          : 'All unlocked audio clips already have smooth fade transitions.',
+    });
+  }, [commitClips]);
+
+  const handleAutoDuckAllBgm = useCallback(() => {
+    let changed = 0;
+    commitClips(
+      (prev) =>
+        prev.map((c) => {
+          if (getTrackControl(trackSettingsRef.current, c.track).locked) return c;
+          const isBgmCandidate = isAudioTrack(c.track) && (c.isBgm || c.audioRole === 'bgm' || c.track !== 'audio1');
+          if (!isBgmCandidate) return c;
+          if (c.isBgm && c.duckingEnabled !== false) return c;
+          changed++;
+          return {
+            ...c,
+            isBgm: true,
+            audioRole: 'bgm',
+            duckingEnabled: true,
+            duckingAmount: c.duckingAmount ?? 72,
+          };
+        }),
+      true
+    );
+    setExtractAudioBanner({
+      kind: changed > 0 ? 'success' : 'error',
+      title: changed > 0 ? 'Auto-Ducking Enabled on BGM' : 'No Music Tracks Found',
+      message:
+        changed > 0
+          ? `Music will now dip automatically under voice on ${changed} background clip${changed === 1 ? '' : 's'}.`
+          : 'Put background music on audio2+ or mark a clip as BGM in Inspector first.',
+    });
+  }, [commitClips]);
+
+  const handleNormalizeAudio = useCallback(
+    async (clipIds: string[]) => {
+      const targetClips = clipsRef.current.filter(
+        (c) =>
+          clipIds.includes(c.id) &&
+          !getTrackControl(trackSettingsRef.current, c.track).locked &&
+          (isAudioTrack(c.track) || allAssetsByIdRef.current.get(c.assetId)?.type === 'video')
+      );
+      if (targetClips.length === 0) return;
+
+      const patchMap = new Map<string, number>();
+      let lastInfo = '';
+
+      for (const clip of targetClips) {
+        let buf = decodedAudioRef.current.get(clip.assetId);
+        if (!buf) {
+          const asset = allAssetsByIdRef.current.get(clip.assetId);
+          if (!asset?.url) continue;
+          try {
+            const resp = await fetch(asset.url);
+            const arr = await resp.arrayBuffer();
+            const tmpCtx =
+              audioCtxRef.current ||
+              new (window.AudioContext ||
+                (window as unknown as { webkitAudioContext: typeof AudioContext })
+                  .webkitAudioContext)();
+            buf = await tmpCtx.decodeAudioData(arr);
+            decodedAudioRef.current.set(asset.id, buf);
+          } catch {
+            continue;
+          }
+        }
+        const channels: Float32Array[] = [];
+        for (let ch = 0; ch < Math.min(2, buf.numberOfChannels); ch++) {
+          channels.push(buf.getChannelData(ch));
+        }
+        const res = computeNormalizedVolumePercent(channels);
+        if (res) {
+          patchMap.set(clip.id, res.volumePercent);
+          lastInfo = `RMS ${res.rmsDb} dB / Peak ${res.peakDb} dB → ${res.volumePercent}%`;
+        }
+      }
+
+      if (patchMap.size === 0) {
+        setExtractAudioBanner({
+          kind: 'error',
+          title: 'Could Not Normalize Audio',
+          message: 'No audible audio signal was found in the selected clip.',
+        });
+        return;
+      }
+
+      commitClips(
+        (prev) =>
+          prev.map((c) =>
+            patchMap.has(c.id) ? { ...c, volume: patchMap.get(c.id)! } : c
+          ),
+        true
+      );
+      setExtractAudioBanner({
+        kind: 'success',
+        title: `Audio Normalized (${patchMap.size} clip${patchMap.size === 1 ? '' : 's'})`,
+        message: lastInfo || 'Balanced loudness safely without clipping.',
+      });
     },
     [commitClips]
   );
@@ -3284,11 +4822,7 @@ export default function App() {
   );
 
   const getHiddenTracksMap = useCallback((): Record<string, boolean> => {
-    const map: Record<string, boolean> = {};
-    for (const [id, st] of Object.entries(trackSettingsRef.current)) {
-      if (st?.hidden) map[id] = true;
-    }
-    return map;
+    return { ...effectiveTrackMasksRef.current.hiddenTracks };
   }, []);
 
   const handleToggleTrackLock = useCallback((trackId: TrackId) => {
@@ -3310,6 +4844,94 @@ export default function App() {
       };
     });
   }, []);
+
+  const handleToggleTrackSolo = useCallback((trackId: TrackId) => {
+    setTrackSettings((prev) => {
+      const current = getTrackControl(prev, trackId);
+      return {
+        ...prev,
+        [trackId]: { ...current, solo: !current.solo },
+      };
+    });
+  }, []);
+
+  const handleClearAllTrackSolos = useCallback(() => {
+    setTrackSettings((prev) => {
+      const next: TrackSettingsMap = {};
+      for (const [id, st] of Object.entries(prev)) {
+        next[id] = { ...st, solo: false };
+      }
+      return next;
+    });
+  }, []);
+
+  const handleExtendClipToPlayhead = useCallback(() => {
+    const sel = selectedClipIdsRef.current;
+    if (sel.length === 0) return;
+    const t = currentTimeRef.current;
+    const selSet = new Set(sel);
+    commitClips((prev) =>
+      prev.map((c) => {
+        if (!selSet.has(c.id)) return c;
+        if (getTrackControl(trackSettingsRef.current, c.track).locked) return c;
+        const asset = allAssetsById.get(c.assetId);
+        const isBounded = asset?.type === 'video' || asset?.type === 'audio' || Boolean(c.isCompound);
+        const maxDurationRaw = c.isCompound
+          ? computeCompoundContentDuration(c.compoundChildren)
+          : asset?.duration ?? 0;
+        const maxBoundedSourceSec =
+          isBounded && maxDurationRaw > 0
+            ? Math.max(0.25, (maxDurationRaw - (c.sourceOffset ?? 0)) / Math.max(0.1, c.speed ?? 1))
+            : undefined;
+        const sameTrack = prev.filter((other) => other.track === c.track);
+        const nextDur = computeExtendClipToPlayheadDuration(c, sameTrack, t, maxBoundedSourceSec);
+        if (nextDur === null) return c;
+        return { ...c, duration: nextDur };
+      })
+    );
+  }, [allAssetsById, commitClips]);
+
+  const handleSelectTrackClips = useCallback(
+    (explicitTrackId?: TrackId | null) => {
+      const fallbackTrack =
+        explicitTrackId ??
+        selectedTrackIdRef.current ??
+        clipsRef.current.find((c) => c.id === selectedClipIdsRef.current[0])?.track ??
+        null;
+      if (!fallbackTrack) return;
+      const ids = getClipIdsOnTrack(
+        clipsRef.current,
+        fallbackTrack,
+        (tid) => Boolean(getTrackControl(trackSettingsRef.current, tid).locked)
+      );
+      if (ids.length > 0) {
+        setSelectedTrackId(fallbackTrack);
+        selectedTrackIdRef.current = fallbackTrack;
+        setSelectedClipIds(expandSelectionWithGroups(ids, clipsRef.current));
+      }
+    },
+    []
+  );
+
+  const handleFitClipToWorkArea = useCallback(() => {
+    const wIn = workAreaInRef.current;
+    const wOut = workAreaOutRef.current;
+    if (wIn === null || wOut === null || wOut <= wIn + 0.1) return;
+    const selSet = new Set(selectedClipIdsRef.current);
+    if (selSet.size === 0) return;
+    const targetDur = Number((wOut - wIn).toFixed(3));
+    commitClips((prev) =>
+      prev.map((c) => {
+        if (!selSet.has(c.id)) return c;
+        if (getTrackControl(trackSettingsRef.current, c.track).locked) return c;
+        return {
+          ...c,
+          startTime: Number(wIn.toFixed(3)),
+          duration: targetDur,
+        };
+      })
+    );
+  }, [commitClips]);
 
   const handleToggleTrackMute = useCallback(
     (trackId: TrackId) => {
@@ -3334,7 +4956,7 @@ export default function App() {
 
   const handleAddAssetToTimeline = useCallback(
     (asset: MediaAsset, explicitTime?: number, preferredTrackId?: TrackId) => {
-      const kind = getExpectedTrackKindForAsset(asset.type);
+      const kind = getExpectedTrackKindForAsset(asset.type, asset);
       const compatiblePreferredTrack = resolveCompatiblePreferredTrack(kind, preferredTrackId);
       let targetTrack: TrackId;
       let startAt: number;
@@ -3378,11 +5000,27 @@ export default function App() {
       }
 
       ensureTrackRegistered(targetTrack);
-      const newClip = createDefaultClipProps(asset, targetTrack, startAt);
+      const baseClip = createDefaultClipProps(asset, targetTrack, startAt);
+      const activeRatio = aspectRatioRef.current;
+      const autoPatch =
+        activeRatio !== '16:9'
+          ? computeReframedClipPatch({
+              clip: baseClip,
+              asset,
+              targetRatio: activeRatio,
+              mediaEl: mediaMapRef.current.get(asset.id),
+              mediaTime: baseClip.sourceOffset,
+              prevRatio: '16:9',
+            })
+          : null;
+      const newClip = autoPatch ? { ...baseClip, ...autoPatch } : baseClip;
       commitClips((prev) => [...prev, newClip]);
       setSelectedClipIds([newClip.id]);
+      if (activeRatio !== '16:9' && isVisualPayloadClip(newClip)) {
+        refineVideoClipReframesAsync(activeRatio, '16:9', [newClip.id]);
+      }
     },
-    [clips, commitClips, ensureTrackRegistered]
+    [clips, commitClips, ensureTrackRegistered, refineVideoClipReframesAsync]
   );
 
   const handleImportStockFile = useCallback(
@@ -3608,17 +5246,17 @@ export default function App() {
         explicitClipIds && explicitClipIds.length > 0
           ? explicitClipIds
           : selectedClipIdsRef.current;
-      if (targetIds.length < 2) {
+      if (targetIds.length === 0) {
         setExtractAudioBanner({
           kind: 'error',
-          message: 'Please select at least 2 clips on timeline to create a Compound Clip.',
+          message: 'Please select at least 1 clip on timeline to create a Compound Clip.',
         });
         return;
       }
 
       const idSet = new Set(targetIds);
       const targets = clipsRef.current.filter((c) => idSet.has(c.id));
-      if (targets.length < 2) return;
+      if (targets.length === 0) return;
 
       const startTime = Math.min(...targets.map((c) => c.startTime));
       const endTime = Math.max(...targets.map((c) => c.startTime + c.duration));
@@ -3637,7 +5275,10 @@ export default function App() {
         id: compoundId,
         assetId: '__compound__',
         track: targetTrack,
-        name: `Compound Clip (${targets.length})`,
+        name:
+          targets.length === 1
+            ? `${targets[0].name} (Compound)`
+            : `Compound Clip (${targets.length})`,
         startTime,
         duration,
         sourceOffset: 0,
@@ -3667,7 +5308,151 @@ export default function App() {
 
       setExtractAudioBanner({
         kind: 'success',
-        message: `Created Compound Clip "${compoundClip.name}" with ${targets.length} nested clips!`,
+        message: `Created Compound Clip "${compoundClip.name}" with ${targets.length} clip(s)!`,
+      });
+    },
+    [commitClips]
+  );
+
+  const handleCreateCompoundFromAssets = useCallback(
+    (assetList: MediaAsset[]) => {
+      if (!assetList || assetList.length === 0) return;
+      const insertAt =
+        clipsRef.current.length === 0
+          ? 0
+          : Math.max(0, Number(currentTimeRef.current.toFixed(2)));
+      const visualAssets = assetList.filter((a) => getExpectedTrackKindForAsset(a.type, a) !== 'A');
+      const audioAssets = assetList.filter((a) => getExpectedTrackKindForAsset(a.type, a) === 'A');
+
+      const children: TimelineClip[] = [];
+      let visualCursor = 0;
+      for (const a of visualAssets) {
+        const dur = a.type === 'image' ? defaultImageDurationRef.current : a.duration;
+        children.push(createDefaultClipProps(a, 'V1', Number(visualCursor.toFixed(3)), dur));
+        visualCursor += dur;
+      }
+      let audioCursor = 0;
+      for (const a of audioAssets) {
+        children.push(createDefaultClipProps(a, 'A1', Number(audioCursor.toFixed(3)), a.duration));
+        audioCursor += a.duration;
+      }
+      if (children.length === 0) return;
+
+      const totalCompDur = Number(
+        Math.max(0.2, ...children.map((c) => c.startTime + c.duration)).toFixed(3)
+      );
+      const isAllAudio = visualAssets.length === 0;
+      const targetKind: TrackKind = isAllAudio ? 'A' : 'V';
+      const targetTrack = findOrExpandTrackForSpan(
+        clipsRef.current,
+        targetKind,
+        insertAt,
+        totalCompDur,
+        trackSettingsRef.current,
+        undefined,
+        extraTrackIdsRef.current
+      );
+      ensureTrackRegistered(targetTrack);
+
+      const fileCount = assetList.reduce(
+        (sum, a) => sum + (a.compoundFileCount || (a.compoundChildren?.length ? a.compoundChildren.length : 1)),
+        0
+      );
+      const compoundName =
+        assetList.length === 1
+          ? `${assetList[0].name} (Compound)`
+          : `Compound File (${fileCount} files)`;
+
+      const thumbUrls = collectCompoundThumbnailUrls(children, assetsRef.current, 1);
+      const compoundAssetId = uid('cmp_file');
+      const compoundAsset: MediaAsset = {
+        id: compoundAssetId,
+        name: compoundName,
+        type: 'compound',
+        url: '',
+        thumbnailUrl: thumbUrls[0],
+        duration: totalCompDur,
+        isCompound: true,
+        compoundChildren: cloneCompoundChildren(children, true),
+        compoundFileCount: fileCount,
+      };
+      setAssets((prev) => [compoundAsset, ...prev]);
+
+      const compoundId = uid('compound');
+      const compoundClip: TimelineClip = {
+        id: compoundId,
+        assetId: compoundAssetId,
+        track: targetTrack,
+        name: compoundName,
+        startTime: insertAt,
+        duration: totalCompDur,
+        sourceOffset: 0,
+        speed: 1,
+        volume: 100,
+        muted: false,
+        opacity: 100,
+        scale: 100,
+        x: 0,
+        y: 0,
+        fadeIn: 0,
+        fadeOut: 0,
+        kenBurns: 'none',
+        filterPreset: 'neutral',
+        brightness: 100,
+        contrast: 100,
+        saturation: 100,
+        warmth: 0,
+        blur: 0,
+        vignette: 0,
+        isCompound: true,
+        compoundChildren: cloneCompoundChildren(children, true),
+      };
+
+      commitClips((prev) => [...prev, compoundClip]);
+      setSelectedClipIds([compoundId]);
+      setExtractAudioBanner({
+        kind: 'success',
+        message: `Saved "${compoundName}" to Media Bin & placed it on track ${targetTrack}!`,
+      });
+    },
+    [commitClips, ensureTrackRegistered]
+  );
+
+  const handleSaveCompoundClipToBin = useCallback(
+    (explicitClipId?: string) => {
+      const targetId =
+        explicitClipId ||
+        (selectedClipIdsRef.current.length === 1 ? selectedClipIdsRef.current[0] : null);
+      if (!targetId) return;
+      const targetClip = clipsRef.current.find(
+        (c) => c.id === targetId && Boolean(c.isCompound) && Boolean(c.compoundChildren?.length)
+      );
+      if (!targetClip || !targetClip.compoundChildren) return;
+
+      const thumbUrls = collectCompoundThumbnailUrls(
+        targetClip.compoundChildren,
+        assetsRef.current,
+        1
+      );
+      const compoundAssetId = uid('cmp_file');
+      const compoundAsset: MediaAsset = {
+        id: compoundAssetId,
+        name: targetClip.name,
+        type: 'compound',
+        url: '',
+        thumbnailUrl: thumbUrls[0],
+        duration: Number(Math.max(0.2, targetClip.duration).toFixed(3)),
+        isCompound: true,
+        compoundChildren: cloneCompoundChildren(targetClip.compoundChildren, true),
+        compoundFileCount: targetClip.compoundChildren.length,
+      };
+      setAssets((prev) => [compoundAsset, ...prev]);
+      commitClips((prev) =>
+        prev.map((c) => (c.id === targetClip.id ? { ...c, assetId: compoundAssetId } : c))
+      );
+      setExtractAudioBanner({
+        kind: 'success',
+        message: `Saved "${targetClip.name}" as one reusable Compound File in Media Bin!`,
       });
     },
     [commitClips]
@@ -3760,12 +5545,13 @@ export default function App() {
       const created: TimelineClip[] = [];
 
       for (const asset of sorted) {
-        const group: 'nonAudio' | 'audio' = asset.type === 'audio' ? 'audio' : 'nonAudio';
+        const assetKind = getExpectedTrackKindForAsset(asset.type, asset);
+        const group: 'nonAudio' | 'audio' = assetKind === 'A' ? 'audio' : 'nonAudio';
         const effectiveDuration =
           asset.type === 'image' ? defaultImageDurationRef.current : asset.duration;
         const startAt = Number(kindCursors[group].toFixed(2));
         const pref = group === 'audio' ? preferredAudioTrack : preferredVisualTrack;
-        const expandKind: TrackKind = group === 'audio' ? 'A' : 'V';
+        const expandKind: TrackKind = assetKind;
 
         let targetTrack = chosenTrackByKind[group];
         if (!targetTrack) {
@@ -3810,7 +5596,20 @@ export default function App() {
         }
 
         const clipStart = Number(kindCursors[group].toFixed(2));
-        const clip = createDefaultClipProps(asset, targetTrack, clipStart, effectiveDuration);
+        const baseClip = createDefaultClipProps(asset, targetTrack, clipStart, effectiveDuration);
+        const activeRatio = aspectRatioRef.current;
+        const autoPatch =
+          activeRatio !== '16:9'
+            ? computeReframedClipPatch({
+                clip: baseClip,
+                asset,
+                targetRatio: activeRatio,
+                mediaEl: mediaMapRef.current.get(asset.id),
+                mediaTime: baseClip.sourceOffset,
+                prevRatio: '16:9',
+              })
+            : null;
+        const clip = autoPatch ? { ...baseClip, ...autoPatch } : baseClip;
         created.push(clip);
         kindCursors[group] = clipStart + clip.duration;
       }
@@ -3818,9 +5617,16 @@ export default function App() {
       if (created.length > 0) {
         commitClips((prev) => [...prev, ...created]);
         setSelectedClipIds(created.map((c) => c.id));
+        if (aspectRatioRef.current !== '16:9') {
+          refineVideoClipReframesAsync(
+            aspectRatioRef.current,
+            '16:9',
+            created.filter((c) => isVisualPayloadClip(c)).map((c) => c.id)
+          );
+        }
       }
     },
-    [commitClips, ensureTrackRegistered]
+    [commitClips, ensureTrackRegistered, refineVideoClipReframesAsync]
   );
 
   const handleAddTitleTemplate = useCallback(
@@ -3938,7 +5744,12 @@ export default function App() {
     (preset: StickerPresetInfo, explicitTime?: number, preferredTrackId?: TrackId) => {
       const startAt = explicitTime !== undefined ? explicitTime : Number(currentTime.toFixed(2));
       const pref = resolveCompatiblePreferredTrack('T', preferredTrackId);
-      const clipDur = preset.kind === 'subscribe-btn' ? 4.0 : 3.0;
+      const clipDur =
+        preset.kind === 'subscribe-btn'
+          ? 4.0
+          : preset.kind === 'social-lower-third'
+          ? 4.5
+          : 3.0;
       const targetTrack = findOrExpandTrackForSpan(
         clips,
         'T',
@@ -3949,17 +5760,28 @@ export default function App() {
         extraTrackIdsRef.current
       );
       ensureTrackRegistered(targetTrack);
+      const isBlankDefaultSticker =
+        preset.id === 'wave-mp3-2' ||
+        preset.id === 'wave-pure-clean' ||
+        preset.id === 'wave-white-mic' ||
+        preset.kind === 'social-lower-third';
+      const isNoEmojiDefaultSticker =
+        preset.id === 'wave-pure-clean' ||
+        preset.id === 'wave-white-mic' ||
+        preset.kind === 'social-lower-third';
       const clip = createStickerClip(
         preset.label,
         startAt,
         clipDur,
         {
           stickerId: preset.id,
-          label: preset.id === 'wave-mp3-2' || preset.id === 'wave-pure-clean' ? '' : preset.label,
-          emoji: preset.id === 'wave-pure-clean' ? '' : preset.emoji,
+          label: isBlankDefaultSticker ? '' : preset.label,
+          emoji: isNoEmojiDefaultSticker ? '' : preset.emoji,
           kind: preset.kind,
           waveStyle: preset.waveStyle,
           subscribeVariant: preset.subscribeVariant,
+          socialPlatform: preset.socialPlatform,
+          lowerThirdVariant: preset.lowerThirdVariant,
           category: preset.category,
           primaryColor: preset.primaryColor,
           accentColor: preset.accentColor,
@@ -3968,7 +5790,7 @@ export default function App() {
           size: preset.defaultSize ?? 120,
         },
         0,
-        preset.kind === 'subscribe-btn' ? 28 : 0,
+        preset.kind === 'subscribe-btn' || preset.kind === 'social-lower-third' ? 28 : 0,
         preset.defaultCombo,
         targetTrack
       );
@@ -4567,7 +6389,13 @@ export default function App() {
         let end: number;
         if (preservePauses) {
           start = idx === 0 ? rawStart : Math.max(cursor, rawStart);
-          end = Number(Math.max(start + 0.25, rawEnd).toFixed(2));
+          const nextRawStart =
+            idx < gaplessCues.length - 1
+              ? Number((offset + gaplessCues[idx + 1].startTime).toFixed(2))
+              : Number.POSITIVE_INFINITY;
+          end = Number(
+            Math.max(start + 0.16, Math.min(nextRawStart, rawEnd)).toFixed(2)
+          );
         } else {
           start = idx === 0 ? rawStart : cursor;
           const nextRawStart =
@@ -5376,6 +7204,63 @@ export default function App() {
     [isAutoCaptionLoading, clips, allAssets, defaultCaptionConfig, handleGenerateCaptions, getHiddenTracksMap]
   );
 
+  const handleConvertTextScriptToCaptions = useCallback(
+    async (scriptText: string, cueSeconds = 2.2, maxWordsPerCue = 6): Promise<boolean> => {
+      const trimmed = scriptText.trim();
+      if (!trimmed) return false;
+      const detected = detectTextLanguage(trimmed);
+      ensureScriptFontLoaded(trimmed);
+      const nextConfig: TextConfig = {
+        ...defaultCaptionConfig,
+        isCaption: true,
+        textDirection: detected.direction,
+        detectedLanguage: detected.languageName,
+      };
+      setDefaultCaptionConfig(nextConfig);
+
+      try {
+        const { segments, energyCurve } = await detectOfflineSpeechSegments(
+          clips,
+          allAssets,
+          decodedAudioRef.current,
+          getHiddenTracksMap()
+        );
+        if (segments.length > 0) {
+          const scriptLines = splitScriptIntoNaturalPhrases(trimmed, maxWordsPerCue);
+          if (scriptLines.length > 0) {
+            const syncedCues = alignScriptLinesToAudioEnvelope(scriptLines, segments, energyCurve);
+            handleGenerateCaptions(syncedCues, nextConfig, false, true, true, true);
+            setMediaLoadTick((t) => t + 1);
+            setAutoCaptionStatus({
+              kind: 'success',
+              message: `Synced ${syncedCues.length} ${detected.languageName} caption cues with audio`,
+              detectedLanguage: detected.languageName,
+              script: detected.script,
+              direction: detected.direction,
+            });
+            return true;
+          }
+        }
+      } catch {
+        // No timeline audio or unable to decode -> fall back to timed cues at playhead
+      }
+
+      const fallbackCues = splitScriptIntoCaptionCues(trimmed, 0, cueSeconds, maxWordsPerCue);
+      if (fallbackCues.length === 0) return false;
+      handleGenerateCaptions(fallbackCues, nextConfig, true);
+      setMediaLoadTick((t) => t + 1);
+      setAutoCaptionStatus({
+        kind: 'success',
+        message: `Added ${fallbackCues.length} ${detected.languageName} caption cues at playhead`,
+        detectedLanguage: detected.languageName,
+        script: detected.script,
+        direction: detected.direction,
+      });
+      return true;
+    },
+    [clips, allAssets, defaultCaptionConfig, handleGenerateCaptions, getHiddenTracksMap]
+  );
+
   const handleTranslateCaptions = useCallback(
     async (
       targetLanguage: string,
@@ -5415,12 +7300,38 @@ export default function App() {
         return false;
       }
 
-      const applyLocalScriptFallback = (): boolean => {
+      const alignTranslatedLinesIfAudioExists = async (
+        cues: CaptionCue[]
+      ): Promise<{ cues: CaptionCue[]; syncedToAudio: boolean }> => {
+        try {
+          const { segments, energyCurve } = await detectOfflineSpeechSegments(
+            clips,
+            allAssets,
+            decodedAudioRef.current,
+            getHiddenTracksMap()
+          );
+          if (segments.length > 0) {
+            const lines = cues.map((c) => c.text.trim()).filter(Boolean);
+            if (lines.length > 0) {
+              return {
+                cues: alignScriptLinesToAudioEnvelope(lines, segments, energyCurve),
+                syncedToAudio: true,
+              };
+            }
+          }
+        } catch {
+          // No audio track present; preserve parsed cue timing
+        }
+        return { cues, syncedToAudio: false };
+      };
+
+      const applyLocalScriptFallback = async (): Promise<boolean> => {
         if (trimmedScript) {
           const detected = detectTextLanguage(trimmedScript);
           ensureScriptFontLoaded(trimmedScript);
-          const cues = splitScriptIntoCaptionCues(trimmedScript, 0, cueSeconds, maxWordsPerCue);
-          if (cues.length === 0) return false;
+          const timedCues = splitScriptIntoCaptionCues(trimmedScript, 0, cueSeconds, maxWordsPerCue);
+          if (timedCues.length === 0) return false;
+          const aligned = await alignTranslatedLinesIfAudioExists(timedCues);
           const nextConfig: TextConfig = {
             ...defaultCaptionConfig,
             isCaption: true,
@@ -5428,14 +7339,22 @@ export default function App() {
             detectedLanguage: detected.languageName,
           };
           setDefaultCaptionConfig(nextConfig);
-          handleGenerateCaptions(cues, nextConfig, true);
+          handleGenerateCaptions(
+            aligned.cues,
+            nextConfig,
+            !aligned.syncedToAudio,
+            aligned.syncedToAudio,
+            true,
+            aligned.syncedToAudio
+          );
           setMediaLoadTick((t) => t + 1);
           setAutoCaptionStatus({
             kind: 'success',
-            message:
-              targetLanguage === 'auto'
-                ? `Generated ${cues.length} timed cues (Local Script Parser)`
-                : `Generated ${cues.length} local timed cues (cloud AI needed for translation)`,
+            message: aligned.syncedToAudio
+              ? `Synced ${aligned.cues.length} cues with spoken audio`
+              : targetLanguage === 'auto'
+              ? `Generated ${aligned.cues.length} timed cues (Local Script Parser)`
+              : `Generated ${aligned.cues.length} local timed cues (cloud AI needed for translation)`,
             detectedLanguage: detected.languageName,
             script: detected.script,
             direction: detected.direction,
@@ -5482,7 +7401,7 @@ export default function App() {
       };
 
       if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-        if (applyLocalScriptFallback()) return true;
+        if (await applyLocalScriptFallback()) return true;
         setAutoCaptionStatus({
           kind: 'error',
           message:
@@ -5527,7 +7446,7 @@ export default function App() {
           cues?: CaptionCue[];
         }>(res, 'Caption translation');
         if (!parsedRes.ok || !parsedRes.data) {
-          if (applyLocalScriptFallback()) return true;
+          if (await applyLocalScriptFallback()) return true;
           throw new Error(parsedRes.error || 'Caption translation failed.');
         }
         const data = parsedRes.data;
@@ -5550,8 +7469,18 @@ export default function App() {
         };
         setDefaultCaptionConfig(nextConfig);
 
+        let syncedMessageSuffix = '';
         if (trimmedScript) {
-          handleGenerateCaptions(cues, nextConfig, true);
+          const aligned = await alignTranslatedLinesIfAudioExists(cues);
+          syncedMessageSuffix = aligned.syncedToAudio ? ' (synced to audio)' : '';
+          handleGenerateCaptions(
+            aligned.cues,
+            nextConfig,
+            !aligned.syncedToAudio,
+            aligned.syncedToAudio,
+            true,
+            aligned.syncedToAudio
+          );
         } else {
           const clipByIdx = new Map(fallbackTextClips.map((c, idx) => [c.id, idx]));
           commitClips((prev) =>
@@ -5579,7 +7508,7 @@ export default function App() {
         setAutoCaptionStatus({
           kind: 'success',
           message: trimmedScript
-            ? `Generated ${cues.length} cues`
+            ? `Generated ${cues.length} cues${syncedMessageSuffix}`
             : `Updated ${fallbackTextClips.length} cues`,
           detectedLanguage: `${data.detectedLanguage || outLang}${
             data.outputLanguage && data.outputLanguage !== data.detectedLanguage
@@ -5591,7 +7520,7 @@ export default function App() {
         });
         return true;
       } catch (err) {
-        if (applyLocalScriptFallback()) return true;
+        if (await applyLocalScriptFallback()) return true;
         setAutoCaptionStatus({
           kind: 'error',
           message:
@@ -5605,6 +7534,8 @@ export default function App() {
     [
       isAutoCaptionLoading,
       clips,
+      allAssets,
+      getHiddenTracksMap,
       defaultCaptionConfig,
       handleGenerateCaptions,
       commitClips,
@@ -5756,7 +7687,7 @@ export default function App() {
       if (selectedIdSet.size === 0) return false;
 
       const tNow = currentTimeRef.current;
-      const trackCfg = trackSettingsRef.current;
+      const trackCfg = effectiveTrackMasksRef.current.effectiveTrackSettings;
       const movableIds = new Set<string>();
       let primaryMovedCaption: TimelineClip | null = null;
       const seqEnd = clipsRef.current.reduce(
@@ -5962,9 +7893,13 @@ export default function App() {
           if (idSet.has(c.id) && !getTrackControl(trackSettingsRef.current, c.track).locked) {
             affectedTracks.add(c.track);
             const asset = assetMap.get(c.assetId);
-            const isTimedMedia = asset && (asset.type === 'video' || asset.type === 'audio');
+            const isTimedMedia =
+              Boolean(c.isCompound) || (asset && (asset.type === 'video' || asset.type === 'audio'));
+            const boundedDur = c.isCompound
+              ? computeCompoundContentDuration(c.compoundChildren)
+              : asset?.duration ?? 0;
             const maxMediaDur = isTimedMedia
-              ? Math.max(0.1, (asset.duration - c.sourceOffset) / Math.max(0.25, c.speed || 1))
+              ? Math.max(0.1, (boundedDur - c.sourceOffset) / Math.max(0.25, c.speed || 1))
               : targetDur;
             const nextDuration = Number(
               clamp(Math.min(targetDur, maxMediaDur), 0.1, 86400).toFixed(2)
@@ -6148,7 +8083,8 @@ export default function App() {
         const firstDur = Number((currentTime - target.startTime).toFixed(3));
         const secondDur = Number((target.duration - firstDur).toFixed(3));
         const asset = allAssets.find((a) => a.id === target.assetId);
-        const advancesOffset = asset?.type === 'video' || asset?.type === 'audio';
+        const advancesOffset =
+          Boolean(target.isCompound) || asset?.type === 'video' || asset?.type === 'audio';
 
         const leftClip: TimelineClip = {
           ...target,
@@ -6157,6 +8093,9 @@ export default function App() {
           textConfig: target.textConfig ? { ...target.textConfig } : undefined,
           stickerConfig: target.stickerConfig ? { ...target.stickerConfig } : undefined,
           keyframes: target.keyframes ? target.keyframes.map((k) => ({ ...k })) : undefined,
+          compoundChildren: target.compoundChildren
+            ? cloneCompoundChildren(target.compoundChildren, true)
+            : undefined,
         };
 
         const rightClip: TimelineClip = {
@@ -6171,6 +8110,9 @@ export default function App() {
           textConfig: target.textConfig ? { ...target.textConfig } : undefined,
           stickerConfig: target.stickerConfig ? { ...target.stickerConfig } : undefined,
           keyframes: target.keyframes ? target.keyframes.map((k) => ({ ...k })) : undefined,
+          compoundChildren: target.compoundChildren
+            ? cloneCompoundChildren(target.compoundChildren, true)
+            : undefined,
         };
 
         nextClips.push(leftClip, rightClip);
@@ -6407,6 +8349,9 @@ export default function App() {
         textConfig: target.textConfig ? { ...target.textConfig } : undefined,
         stickerConfig: target.stickerConfig ? { ...target.stickerConfig } : undefined,
         keyframes: target.keyframes ? target.keyframes.map((k) => ({ ...k })) : undefined,
+        compoundChildren: target.compoundChildren
+          ? cloneCompoundChildren(target.compoundChildren, true)
+          : undefined,
       };
       commitClips((prev) => [...prev, clone]);
       setSelectedClipIds([clone.id]);
@@ -7057,6 +9002,7 @@ export default function App() {
       setPreviewScale(loaded.previewScale ?? 'auto');
       setExtraTrackIds(loaded.extraTrackIds ?? []);
       setTrackOrder(loaded.trackOrder ?? []);
+      setMarkers(Array.isArray(loaded.markers) ? loaded.markers : []);
       setTrackSettings(
         normalizeTrackSettings(loaded.trackSettings, loaded.clips, loaded.extraTrackIds)
       );
@@ -7204,15 +9150,12 @@ export default function App() {
     prerenderAbortRef.current = controller;
     const delayMs = isManualTrigger ? 0 : 1200;
     const timer = window.setTimeout(() => {
-      const hiddenTracks = Object.fromEntries(
-        Object.entries(trackSettings).map(([k, v]) => [k, Boolean(v.hidden)])
-      );
       void runDirectBackgroundPrerender({
         aspectRatio,
         resolution: '1080p',
         clips,
         assets: allAssets,
-        hiddenTracks,
+        hiddenTracks: effectiveTrackMasks.hiddenTracks,
         trackOrder,
         signal: controller.signal,
         onStatus: setPrerenderStatus,
@@ -7235,7 +9178,7 @@ export default function App() {
     clips,
     allAssets,
     aspectRatio,
-    trackSettings,
+    effectiveTrackMasks,
     trackOrder,
     manualRenderNonce,
   ]);
@@ -7270,6 +9213,7 @@ export default function App() {
         trackSettings: normalizeTrackSettings(DEFAULT_TRACK_SETTINGS),
         extraTrackIds: [],
         trackOrder: [],
+        markers: [],
         thumbnailDataUrl: initialThumb,
         createdAt: now,
         updatedAt: now,
@@ -7421,6 +9365,12 @@ export default function App() {
         } else if (isCustomMaskModalOpen) {
           e.preventDefault();
           setIsCustomMaskModalOpen(false);
+        } else if (isCommandPaletteOpen) {
+          e.preventDefault();
+          setIsCommandPaletteOpen(false);
+        } else if (isShortcutsOpen) {
+          e.preventDefault();
+          setIsShortcutsOpen(false);
         } else if (isClearConfirmOpen) {
           e.preventDefault();
           setIsClearConfirmOpen(false);
@@ -7429,6 +9379,12 @@ export default function App() {
           setSelectedTrackId(null);
           selectedTrackIdRef.current = null;
         }
+        return;
+      }
+
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setIsCommandPaletteOpen((v) => !v);
         return;
       }
 
@@ -7448,6 +9404,12 @@ export default function App() {
 
       if (isTextEntryInput) return;
 
+      if ((!mod && e.key === '?') || e.key === 'F1') {
+        e.preventDefault();
+        setIsShortcutsOpen((v) => !v);
+        return;
+      }
+
       const hasBlockingModal =
         Boolean(propertiesTarget) ||
         isCaptionStudioOpen ||
@@ -7455,13 +9417,24 @@ export default function App() {
         isExportOpen ||
         isSaveLocationOpen ||
         isClearConfirmOpen ||
+        isCommandPaletteOpen ||
+        isShortcutsOpen ||
         isFontLibraryOpen ||
         isCustomMaskModalOpen;
       if (hasBlockingModal) return;
 
-      if (mod && lowerKey === 'a') {
+      if (mod && e.shiftKey && lowerKey === 'a') {
+        e.preventDefault();
+        handleSelectTrackClips();
+      } else if (mod && lowerKey === 'a') {
         e.preventDefault();
         handleSelectAllTimeline();
+      } else if (mod && e.shiftKey && lowerKey === 'c') {
+        e.preventDefault();
+        handleCopyClipStyle();
+      } else if (mod && e.shiftKey && lowerKey === 'v') {
+        e.preventDefault();
+        handlePasteClipStyle();
       } else if (mod && lowerKey === 'c') {
         const hasDomSelection = Boolean(window.getSelection()?.toString());
         if (!hasDomSelection && handleCopySelected()) {
@@ -7489,28 +9462,91 @@ export default function App() {
       } else if (mod && lowerKey === 'e') {
         e.preventDefault();
         setIsExportOpen(true);
-      } else if ((mod && lowerKey === 'b') || (!mod && !e.altKey && lowerKey === 's')) {
+      } else if (!mod && !e.altKey && e.shiftKey && lowerKey === 's') {
         e.preventDefault();
-        handleSplitAtPlayhead(false);
+        const activeT =
+          selectedTrackIdRef.current ??
+          clipsRef.current.find((c) => c.id === selectedClipIdsRef.current[0])?.track ??
+          null;
+        if (activeT) handleToggleTrackSolo(activeT);
+      } else if ((mod && lowerKey === 'b') || (!mod && !e.altKey && !e.shiftKey && lowerKey === 's')) {
+        e.preventDefault();
+        handleSplitAtPlayhead(Boolean(mod && e.shiftKey));
+      } else if (!mod && !e.altKey && !e.shiftKey && lowerKey === 'e') {
+        e.preventDefault();
+        handleExtendClipToPlayhead();
+      } else if (!mod && !e.altKey && e.shiftKey && lowerKey === 'z') {
+        e.preventDefault();
+        const approxW = Math.max(360, window.innerWidth - 220);
+        const fitZoom = clamp(Math.floor(approxW / Math.max(1, totalDuration || 10)), 2, 160);
+        setTimelineZoom(fitZoom);
+      } else if (!mod && !e.altKey && (e.key === '[' || e.key === ']')) {
+        const sel = selectedClipIdsRef.current;
+        if (sel.length > 0) {
+          e.preventDefault();
+          const delta = (e.key === '[' ? -1 : 1) * (e.shiftKey ? 1.0 : 0.1);
+          const selSet = new Set(sel);
+          commitClips(
+            (prev) =>
+              prev.map((c) =>
+                selSet.has(c.id) && !getTrackControl(trackSettingsRef.current, c.track).locked
+                  ? { ...c, startTime: Math.max(0, Number((c.startTime + delta).toFixed(3))) }
+                  : c
+              ),
+            true
+          );
+        }
       } else if (e.code === 'Space') {
         if (target?.tagName === 'BUTTON' || target?.tagName === 'A') return;
         e.preventDefault();
         handleTogglePlay();
+      } else if (mod && lowerKey === 'g') {
+        e.preventDefault();
+        if (e.shiftKey) handleUngroupSelected();
+        else handleGroupSelected();
       } else if (!mod && !e.altKey && lowerKey === 'k') {
         e.preventDefault();
-        handleTogglePlay();
+        handleShuttleStop();
       } else if (!mod && !e.altKey && lowerKey === 'j') {
         e.preventDefault();
-        handleSeek(currentTimeRef.current - 1);
+        handleShuttleReverse();
       } else if (!mod && !e.altKey && lowerKey === 'l') {
         e.preventDefault();
-        handleSeek(currentTimeRef.current + 1);
-      } else if (!mod && !e.altKey && lowerKey === 'm') {
+        handleShuttleForward();
+      } else if (!mod && lowerKey === 'm') {
         e.preventDefault();
-        handleToggleMute();
+        if (e.altKey && e.shiftKey) {
+          handleJumpMarker('prev');
+        } else if (e.altKey) {
+          handleJumpMarker('next');
+        } else if (e.shiftKey) {
+          handleAddMarker();
+        } else {
+          handleToggleMute();
+        }
+      } else if (!mod && !e.altKey && lowerKey === 'q') {
+        e.preventDefault();
+        handleTrimClipToPlayhead('left');
+      } else if (!mod && !e.altKey && lowerKey === 'w') {
+        e.preventDefault();
+        handleTrimClipToPlayhead('right');
+      } else if (!mod && !e.altKey && lowerKey === 'i') {
+        e.preventDefault();
+        setWorkAreaIn(Number(currentTimeRef.current.toFixed(2)));
+      } else if (!mod && !e.altKey && lowerKey === 'o') {
+        e.preventDefault();
+        setWorkAreaOut(Number(currentTimeRef.current.toFixed(2)));
+      } else if (!mod && e.altKey && lowerKey === 'x') {
+        e.preventDefault();
+        setWorkAreaIn(null);
+        setWorkAreaOut(null);
       } else if (e.key === 'Delete' || e.key === 'Backspace') {
         e.preventDefault();
-        handleDeleteSelected();
+        if (e.shiftKey) {
+          handleRippleDeleteSelected();
+        } else {
+          handleDeleteSelected();
+        }
       } else if (
         !mod &&
         (e.key === 'ArrowLeft' ||
@@ -7551,6 +9587,15 @@ export default function App() {
       } else if (!mod && !e.altKey && (e.key === '.' || e.key === '>')) {
         e.preventDefault();
         handleSeek(currentTimeRef.current + (e.shiftKey ? 1 : 1 / fps));
+      } else if (e.key === 'PageUp') {
+        e.preventDefault();
+        handleJumpEditPoint('prev');
+      } else if (e.key === 'PageDown') {
+        e.preventDefault();
+        handleJumpEditPoint('next');
+      } else if (!mod && !e.altKey && lowerKey === 'a') {
+        e.preventDefault();
+        handleSelectRelativeToPlayhead(e.shiftKey ? 'backward' : 'forward');
       } else if (e.key === 'Home') {
         e.preventDefault();
         handleSeek(0);
@@ -7571,12 +9616,23 @@ export default function App() {
   }, [
     activeView,
     handleSelectAllTimeline,
+    handleSelectTrackClips,
+    handleExtendClipToPlayhead,
+    handleToggleTrackSolo,
     handleCopySelected,
     handleCutSelected,
     handlePasteClips,
     handleDuplicateSelected,
     handleTogglePlay,
     handleToggleMute,
+    handleAddMarker,
+    handleJumpMarker,
+    handleJumpEditPoint,
+    handleSelectRelativeToPlayhead,
+    handleCopyClipStyle,
+    handlePasteClipStyle,
+    handleRippleDeleteSelected,
+    handleTrimClipToPlayhead,
     handleUndo,
     handleRedo,
     handleSplitAtPlayhead,
@@ -7584,6 +9640,11 @@ export default function App() {
     handleNudgeSelectedObjects,
     handleSeek,
     handleSaveProject,
+    handleShuttleForward,
+    handleShuttleReverse,
+    handleShuttleStop,
+    handleGroupSelected,
+    handleUngroupSelected,
     propertiesTarget,
     isCaptionStudioOpen,
     isTextStudioOpen,
@@ -7591,6 +9652,8 @@ export default function App() {
     isExportRendering,
     isSaveLocationOpen,
     isClearConfirmOpen,
+    isCommandPaletteOpen,
+    isShortcutsOpen,
     isFontLibraryOpen,
     isCustomMaskModalOpen,
     totalDuration,
@@ -7700,7 +9763,7 @@ export default function App() {
         projectName={projectName}
         onGoHome={() => void handleGoHome()}
         aspectRatio={aspectRatio}
-        onChangeAspectRatio={setAspectRatio}
+        onChangeAspectRatio={handleChangeAspectRatio}
         canUndo={past.length > 0}
         canRedo={future.length > 0}
         onUndo={handleUndo}
@@ -7721,6 +9784,8 @@ export default function App() {
         hasContent={clips.length > 0 || assets.length > 0}
         prerenderStatus={prerenderStatus}
         onManualRender={handleManualRender}
+        onOpenCommandPalette={() => setIsCommandPaletteOpen(true)}
+        onOpenShortcuts={() => setIsShortcutsOpen(true)}
         onOpenProperties={setPropertiesTarget}
       />
 
@@ -7858,6 +9923,7 @@ export default function App() {
           onAddAnimationAsLayer={(animId, cat) => handleAddAnimationAsLayer(animId, cat)}
           onAddAssetToTimeline={(asset) => handleAddAssetToTimeline(asset)}
           onAddAssetsToTimeline={(batch) => handleAddAssetsSerialToTimeline(batch)}
+          onCreateCompoundFromAssets={(batch) => handleCreateCompoundFromAssets(batch)}
           onAddTitleTemplate={handleAddTitleTemplate}
           onAddSticker={(preset) => handleAddSticker(preset)}
           onAddSfxToTimeline={(presetId) => void handleAddSfxToTimeline(presetId)}
@@ -7952,6 +10018,13 @@ export default function App() {
           onTogglePlay={handleTogglePlay}
           onSeek={handleSeek}
           onToggleMute={handleToggleMute}
+          loopEnabled={loopEnabled}
+          onToggleLoop={() => setLoopEnabled((v) => !v)}
+          workAreaIn={workAreaIn}
+          workAreaOut={workAreaOut}
+          shuttleSpeed={shuttleSpeed}
+          getAudioPeakLevel={getAudioPeakLevel}
+          onCaptureSnapshotPng={handleCaptureSnapshotPng}
           onChangePreviewVolume={handleChangePreviewVolume}
           onTogglePreviewScale={() => setPreviewScale((prev) => (prev === 'auto' ? 'half' : 'auto'))}
           onSelectClip={(id) => setSelectedClipIds(id ? [id] : [])}
@@ -8030,7 +10103,7 @@ export default function App() {
           canvasEditMode={canvasEditMode}
           onChangeCanvasEditMode={setCanvasEditMode}
           onOpenProperties={setPropertiesTarget}
-          trackSettings={trackSettings}
+          trackSettings={effectiveTrackMasks.effectiveTrackSettings}
           trackOrder={trackOrder}
           fontRevision={customFonts.length}
           mediaRevision={mediaLoadTick}
@@ -8067,7 +10140,7 @@ export default function App() {
           projectName={projectName}
           onChangeProjectName={setProjectName}
           aspectRatio={aspectRatio}
-          onChangeAspectRatio={setAspectRatio}
+          onChangeAspectRatio={handleChangeAspectRatio}
           fps={fps}
           onChangeFps={setFps}
           totalDuration={totalDuration}
@@ -8095,6 +10168,20 @@ export default function App() {
           onApplySeamTransition={handleApplySeamTransition}
           onApplyTransitionToAll={handleApplyTransitionToAll}
           onApplyBgFillToAll={handleApplyBgFillToAll}
+          onAutoFocusClip={handleAutoFocusClip}
+          onAutoFocusAllClips={handleAutoFocusAllClips}
+          onApplySpeedRamp={handleApplySpeedRamp}
+          onFreezeFrame={handleFreezeFrameAtPlayhead}
+          onCopyClipStyle={handleCopyClipStyle}
+          onPasteClipStyle={handlePasteClipStyle}
+          hasCopiedStyle={Boolean(copiedClipStyle)}
+          onAutoEnhanceColor={handleAutoEnhanceColor}
+          onNormalizeAudio={(ids) => void handleNormalizeAudio(ids)}
+          onGroupSelected={handleGroupSelected}
+          onUngroupSelected={handleUngroupSelected}
+          onCreateCompound={() => handleCreateCompoundClip()}
+          onDecomposeCompound={() => handleDecomposeCompoundClip()}
+          onSaveCompoundToBin={() => handleSaveCompoundClipToBin()}
           timelineImageCount={timelineImageCount}
           timelineVideoCount={timelineVideoCount}
           onAutoProStyleImages={() => handleAutoProStyleMedia('image')}
@@ -8148,7 +10235,7 @@ export default function App() {
         onChangeSelection={(ids) => {
           setSelectedTrackId(null);
           selectedTrackIdRef.current = null;
-          setSelectedClipIds(ids);
+          setSelectedClipIds(expandSelectionWithGroups(ids, clipsRef.current));
         }}
         onSelectAll={handleSelectAllTimeline}
         onSeek={handleSeek}
@@ -8322,6 +10409,7 @@ export default function App() {
         onToggleTrackLock={handleToggleTrackLock}
         onToggleTrackHide={handleToggleTrackHide}
         onToggleTrackMute={handleToggleTrackMute}
+        onToggleTrackSolo={handleToggleTrackSolo}
         selectedTrackId={selectedTrackId}
         onSelectTrack={handleSelectTrack}
         onDuplicateTrack={handleDuplicateTrack}
@@ -8338,8 +10426,25 @@ export default function App() {
         isExtractingAudio={isExtractingAudio}
         onCreateCompound={() => handleCreateCompoundClip()}
         onDecomposeCompound={() => handleDecomposeCompoundClip()}
+        onSaveCompoundToBin={() => handleSaveCompoundClipToBin()}
+        onExtendClipToPlayhead={handleExtendClipToPlayhead}
         prerenderStatus={prerenderStatus}
         onManualRender={handleManualRender}
+        markers={markers}
+        onAddMarker={handleAddMarker}
+        onDeleteMarker={handleDeleteMarker}
+        onJumpMarker={handleJumpMarker}
+        onFreezeFrame={handleFreezeFrameAtPlayhead}
+        onAutoCutSilence={() => void handleAutoCutSilence()}
+        onDetectBeatMarkers={() => void handleDetectBeatMarkers()}
+        isDetectingSilenceOrBeats={isDetectingSilenceOrBeats}
+        onRippleDeleteSelected={handleRippleDeleteSelected}
+        isRecordingVoiceover={isRecordingVoiceover}
+        voiceoverRecordSeconds={voiceoverRecordSeconds}
+        onToggleVoiceoverRecord={() => void handleToggleVoiceoverRecord()}
+        workAreaIn={workAreaIn}
+        workAreaOut={workAreaOut}
+        onCloseAllGaps={handleCloseAllGaps}
         height={panelSizes.timelineHeight}
         isTimelineExpanded={panelSizes.timelineHeight >= 340}
         onToggleTimelineExpand={() => {
@@ -8450,7 +10555,7 @@ export default function App() {
         defaultCaptionConfig={defaultCaptionConfig}
         onChangeDefaultCaptionConfig={handleChangeDefaultCaptionConfig}
         onApplyCaptionStyleToAll={handleApplyCaptionStyleToAll}
-        onChangeAspectRatio={setAspectRatio}
+        onChangeAspectRatio={handleChangeAspectRatio}
         onChangeFps={setFps}
         onChangeProjectName={setProjectName}
         onChangeSnapEnabled={setSnapEnabled}
@@ -8469,8 +10574,11 @@ export default function App() {
         clips={clips}
         assets={allAssets}
         totalDuration={totalDuration}
-        trackSettings={trackSettings}
+        trackSettings={effectiveTrackMasks.effectiveTrackSettings}
         trackOrder={trackOrder}
+        markers={markers}
+        workAreaIn={workAreaIn}
+        workAreaOut={workAreaOut}
         onRenderingChange={setIsExportRendering}
         prerenderStatus={prerenderStatus}
         onManualRender={handleManualRender}
@@ -8509,6 +10617,7 @@ export default function App() {
         onAutoDetectAudioCaptions={handleAutoDetectAudioCaptions}
         onOfflineWhisperCaptions={handleOfflineWhisperCaptions}
         onOfflineSyncAudioCaptions={handleOfflineSyncAudioCaptions}
+        onConvertTextScriptToCaptions={handleConvertTextScriptToCaptions}
         onTranslateCaptions={handleTranslateCaptions}
         isAutoCaptionLoading={isAutoCaptionLoading}
         autoCaptionStatus={autoCaptionStatus}
@@ -8611,6 +10720,422 @@ export default function App() {
           </div>
         </div>
       )}
+
+      <CommandPaletteModal
+        open={isCommandPaletteOpen}
+        onClose={() => setIsCommandPaletteOpen(false)}
+        actions={
+          [
+            {
+              id: 'play-pause',
+              label: isPlaying ? 'Pause Playback' : 'Play Sequence',
+              category: 'View',
+              shortcut: 'Space',
+              onRun: handleTogglePlay,
+            },
+            {
+              id: 'shuttle-ff',
+              label: 'Shuttle Fast-Forward (1×–4×)',
+              category: 'View',
+              shortcut: 'L',
+              onRun: handleShuttleForward,
+            },
+            {
+              id: 'shuttle-rev',
+              label: 'Shuttle Rewind (-1× to -4×)',
+              category: 'View',
+              shortcut: 'J',
+              onRun: handleShuttleReverse,
+            },
+            {
+              id: 'split-selected',
+              label: 'Split Clip at Playhead',
+              category: 'Edit',
+              shortcut: 'S / Ctrl+B',
+              onRun: () => handleSplitAtPlayhead(false),
+            },
+            {
+              id: 'split-all',
+              label: 'Split ALL Unlocked Tracks at Playhead',
+              category: 'Edit',
+              shortcut: 'Ctrl+Shift+B',
+              onRun: () => handleSplitAtPlayhead(true),
+            },
+            {
+              id: 'split-at-markers',
+              label: 'Split Clips at ALL Timeline Markers',
+              category: 'Timeline',
+              keywords: 'beat sync montage cut markers auto',
+              onRun: handleSplitAtAllMarkers,
+            },
+            {
+              id: 'select-forward',
+              label: 'Select All Clips Right of Playhead',
+              category: 'Timeline',
+              shortcut: 'A',
+              keywords: 'forward track select shift insert intro',
+              onRun: () => handleSelectRelativeToPlayhead('forward'),
+            },
+            {
+              id: 'select-backward',
+              label: 'Select All Clips Left of Playhead',
+              category: 'Timeline',
+              shortcut: 'Shift+A',
+              keywords: 'backward track select',
+              onRun: () => handleSelectRelativeToPlayhead('backward'),
+            },
+            {
+              id: 'jump-prev-cut',
+              label: 'Jump to Previous Cut / Edit Point',
+              category: 'View',
+              shortcut: 'PgUp',
+              onRun: () => handleJumpEditPoint('prev'),
+            },
+            {
+              id: 'jump-next-cut',
+              label: 'Jump to Next Cut / Edit Point',
+              category: 'View',
+              shortcut: 'PgDn',
+              onRun: () => handleJumpEditPoint('next'),
+            },
+            {
+              id: 'freeze-frame',
+              label: 'Insert Freeze Frame at Playhead',
+              category: 'Edit',
+              keywords: 'still pause photo hold',
+              onRun: handleFreezeFrameAtPlayhead,
+            },
+            {
+              id: 'close-gaps',
+              label: 'Close All Timeline Gaps',
+              category: 'Timeline',
+              keywords: 'ripple tighten remove empty space',
+              onRun: handleCloseAllGaps,
+            },
+            {
+              id: 'ripple-delete',
+              label: 'Ripple Delete Selected Clips',
+              category: 'Timeline',
+              shortcut: 'Shift+Del',
+              disabled: selectedClipIds.length === 0,
+              onRun: handleRippleDeleteSelected,
+            },
+            {
+              id: 'trim-left',
+              label: 'Trim Clip Head to Playhead',
+              category: 'Edit',
+              shortcut: 'Q',
+              disabled: selectedClipIds.length === 0,
+              onRun: () => handleTrimClipToPlayhead('left'),
+            },
+            {
+              id: 'trim-right',
+              label: 'Trim Clip Tail to Playhead',
+              category: 'Edit',
+              shortcut: 'W',
+              disabled: selectedClipIds.length === 0,
+              onRun: () => handleTrimClipToPlayhead('right'),
+            },
+            {
+              id: 'group-clips',
+              label: 'Group / Link Selected Clips',
+              category: 'Timeline',
+              shortcut: 'Ctrl+G',
+              disabled: selectedClipIds.length < 2,
+              onRun: handleGroupSelected,
+            },
+            {
+              id: 'ungroup-clips',
+              label: 'Ungroup Selected Clips',
+              category: 'Timeline',
+              shortcut: 'Ctrl+Shift+G',
+              disabled: selectedClipIds.length === 0,
+              onRun: handleUngroupSelected,
+            },
+            {
+              id: 'auto-cut-silence',
+              label: 'Auto Cut Silence / Pauses',
+              category: 'AI / Pro',
+              keywords: 'dead air jump cut speech',
+              onRun: () => void handleAutoCutSilence(),
+            },
+            {
+              id: 'auto-beat-markers',
+              label: 'Auto Detect Music Beat Markers',
+              category: 'AI / Pro',
+              keywords: 'rhythm tempo sync music',
+              onRun: () => void handleDetectBeatMarkers(),
+            },
+            {
+              id: 'add-marker',
+              label: 'Add Timeline Marker at Playhead',
+              category: 'Timeline',
+              shortcut: 'Shift+M',
+              onRun: () => handleAddMarker(),
+            },
+            {
+              id: 'zoom-fit',
+              label: 'Zoom Timeline to Fit All',
+              category: 'View',
+              shortcut: 'Shift+Z',
+              onRun: () => {
+                const approxW = Math.max(360, window.innerWidth - 220);
+                setTimelineZoom(clamp(Math.floor(approxW / Math.max(1, totalDuration || 10)), 2, 160));
+              },
+            },
+            {
+              id: 'auto-enhance-color',
+              label: 'Auto Enhance Color (Selected Clip)',
+              category: 'Color',
+              keywords: 'exposure brightness contrast saturation balance',
+              disabled: !primarySelectedClipId,
+              onRun: () => {
+                if (primarySelectedClipId) handleAutoEnhanceColor(primarySelectedClipId);
+              },
+            },
+            {
+              id: 'normalize-audio',
+              label: 'Normalize Audio Loudness (-16 dBFS)',
+              category: 'Audio',
+              keywords: 'volume level balance peak broadcast',
+              disabled: selectedClipIds.length === 0,
+              onRun: () => void handleNormalizeAudio(selectedClipIds),
+            },
+            {
+              id: 'auto-fade-audio',
+              label: 'Auto-Fade All Audio Clips (0.25s Click-Free)',
+              category: 'Audio',
+              keywords: 'smooth pop click jump cut fade in out',
+              onRun: handleAutoFadeAllAudio,
+            },
+            {
+              id: 'auto-duck-bgm',
+              label: 'Auto-Duck All Background Music Under Voice',
+              category: 'Audio',
+              keywords: 'bgm music lower dip speech podcast',
+              onRun: handleAutoDuckAllBgm,
+            },
+            {
+              id: 'eq-podcast',
+              label: 'Apply Podcast Voice EQ Preset',
+              category: 'Audio',
+              keywords: 'mic enhance studio compressor',
+              disabled: !primarySelectedClipId,
+              onRun: () => {
+                if (primarySelectedClipId) handleUpdateClip(primarySelectedClipId, { audioEqPreset: 'podcast' });
+              },
+            },
+            {
+              id: 'eq-noise-cut',
+              label: 'Apply Voice Clean / Noise Cut EQ',
+              category: 'Audio',
+              keywords: 'denoise rumble hiss clean',
+              disabled: !primarySelectedClipId,
+              onRun: () => {
+                if (primarySelectedClipId) handleUpdateClip(primarySelectedClipId, { audioEqPreset: 'noise-cut' });
+              },
+            },
+            {
+              id: 'copy-style',
+              label: 'Copy Clip Style (Color/FX/Transform)',
+              category: 'Edit',
+              shortcut: 'Ctrl+Shift+C',
+              disabled: !primarySelectedClipId,
+              onRun: () => {
+                if (primarySelectedClipId) handleCopyClipStyle(primarySelectedClipId);
+              },
+            },
+            {
+              id: 'paste-style',
+              label: 'Paste Clip Style to Selected',
+              category: 'Edit',
+              shortcut: 'Ctrl+Shift+V',
+              disabled: !copiedClipStyle || selectedClipIds.length === 0,
+              onRun: handlePasteClipStyle,
+            },
+            {
+              id: 'flip-h',
+              label: 'Flip Clip Horizontally (Mirror)',
+              category: 'Edit',
+              disabled: !primarySelectedClipId,
+              onRun: () => {
+                if (!primarySelectedClipId) return;
+                const c = clipsRef.current.find((x) => x.id === primarySelectedClipId);
+                if (c) handleUpdateClip(c.id, { flipH: !c.flipH });
+              },
+            },
+            {
+              id: 'flip-v',
+              label: 'Flip Clip Vertically',
+              category: 'Edit',
+              disabled: !primarySelectedClipId,
+              onRun: () => {
+                if (!primarySelectedClipId) return;
+                const c = clipsRef.current.find((x) => x.id === primarySelectedClipId);
+                if (c) handleUpdateClip(c.id, { flipV: !c.flipV });
+              },
+            },
+            {
+              id: 'toggle-loop',
+              label: loopEnabled ? 'Disable Loop Playback' : 'Enable Loop Playback',
+              category: 'View',
+              onRun: () => setLoopEnabled((v) => !v),
+            },
+            {
+              id: 'snapshot-png',
+              label: 'Save Current Frame as PNG Snapshot',
+              category: 'Project',
+              keywords: 'thumbnail screenshot export frame',
+              onRun: handleCaptureSnapshotPng,
+            },
+            {
+              id: 'open-captions',
+              label: 'Open Captions Studio',
+              category: 'AI / Pro',
+              keywords: 'subtitles srt vtt urdu english sync',
+              onRun: () => setIsCaptionStudioOpen(true),
+            },
+            {
+              id: 'open-text-studio',
+              label: 'Open Text & Lower Third Studio',
+              category: 'Edit',
+              keywords: 'title social animated template',
+              onRun: () => {
+                setTextStudioSeed(TEXT_STUDIO_PRESETS[0]);
+                setIsTextStudioOpen(true);
+              },
+            },
+            {
+              id: 'save-project',
+              label: 'Save Project',
+              category: 'Project',
+              shortcut: 'Ctrl+S',
+              onRun: () => void handleSaveProject(),
+            },
+            {
+              id: 'copy-youtube-chapters',
+              label: 'Copy YouTube Chapters (from Markers)',
+              category: 'Project',
+              keywords: 'timestamps youtube description chapters markers',
+              onRun: () => {
+                const text = formatYouTubeChapters(markersRef.current, totalDuration);
+                void navigator.clipboard?.writeText(text).catch(() => {});
+                setExtractAudioBanner({
+                  kind: 'success',
+                  title: 'YouTube Chapters Ready',
+                  message: `Copied ${text.split('\n').length} chapter timestamps to clipboard.`,
+                });
+              },
+            },
+            {
+              id: 'download-srt',
+              label: 'Download Subtitles (.SRT)',
+              category: 'Project',
+              keywords: 'captions subtitles srt export text',
+              onRun: () => {
+                const { srt, cueCount } = buildSrtFromTimelineClips(clipsRef.current);
+                if (cueCount === 0) {
+                  setExtractAudioBanner({
+                    kind: 'error',
+                    title: 'No Captions Found',
+                    message: 'Add caption clips to the timeline before exporting .SRT subtitles.',
+                  });
+                  return;
+                }
+                const safeBase = (projectName || 'captions').replace(/[^\w\- ]+/g, '').trim() || 'captions';
+                triggerBlobDownload(new Blob([srt], { type: 'text/plain;charset=utf-8' }), `${safeBase}.srt`);
+              },
+            },
+            {
+              id: 'create-compound',
+              label: 'Create Compound Clip from Selected',
+              category: 'Edit',
+              keywords: 'nested sequence group bundle compound',
+              disabled: selectedClipIds.length === 0,
+              onRun: () => handleCreateCompoundClip(),
+            },
+            {
+              id: 'decompose-compound',
+              label: 'Decompose Compound Clip',
+              category: 'Edit',
+              keywords: 'uncompound explode flatten nested',
+              disabled: !(
+                selectedClipIds.length === 1 &&
+                Boolean(clipsRef.current.find((c) => c.id === selectedClipIds[0])?.isCompound)
+              ),
+              onRun: () => handleDecomposeCompoundClip(),
+            },
+            {
+              id: 'extend-playhead',
+              label: 'Extend Selected Clip End to Playhead',
+              category: 'Edit',
+              shortcut: 'E',
+              disabled: selectedClipIds.length === 0,
+              onRun: handleExtendClipToPlayhead,
+            },
+            {
+              id: 'select-track-clips',
+              label: 'Select All Clips on Active Track',
+              category: 'Timeline',
+              shortcut: 'Ctrl+Shift+A',
+              onRun: () => handleSelectTrackClips(),
+            },
+            {
+              id: 'fit-work-area',
+              label: 'Fit Selected Clip(s) to In/Out Work Area',
+              category: 'Edit',
+              disabled:
+                selectedClipIds.length === 0 ||
+                workAreaIn === null ||
+                workAreaOut === null ||
+                workAreaOut <= workAreaIn + 0.1,
+              onRun: handleFitClipToWorkArea,
+            },
+            {
+              id: 'toggle-track-solo',
+              label: 'Toggle Solo (S) on Active Track',
+              category: 'Timeline',
+              shortcut: 'Shift+S',
+              onRun: () => {
+                const activeT =
+                  selectedTrackIdRef.current ??
+                  clipsRef.current.find((c) => c.id === selectedClipIdsRef.current[0])?.track ??
+                  null;
+                if (activeT) handleToggleTrackSolo(activeT);
+              },
+            },
+            {
+              id: 'clear-all-solos',
+              label: 'Clear All Track Solos',
+              category: 'Timeline',
+              disabled: !effectiveTrackMasks.hasAnySolo,
+              onRun: handleClearAllTrackSolos,
+            },
+            {
+              id: 'keyboard-shortcuts',
+              label: 'Open Keyboard Shortcuts Reference',
+              category: 'View',
+              shortcut: '? / F1',
+              onRun: () => setIsShortcutsOpen(true),
+            },
+            {
+              id: 'export-video',
+              label: 'Export Video (MP4 / WebM)',
+              category: 'Project',
+              shortcut: 'Ctrl+E',
+              onRun: () => {
+                setIsPlaying(false);
+                setIsExportOpen(true);
+              },
+            },
+          ] satisfies CommandPaletteAction[]
+        }
+      />
+
+      <KeyboardShortcutsModal
+        open={isShortcutsOpen}
+        onClose={() => setIsShortcutsOpen(false)}
+      />
 
       <OfflineIndicator />
     </div>

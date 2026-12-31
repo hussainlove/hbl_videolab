@@ -1,5 +1,6 @@
 import { isAudioTrack, MediaAsset, TimelineClip } from '../types/editor';
 import { audioBufferToWavBlob, computeWaveformPeaks } from './audioSynth';
+import { expandCompoundClips } from './compoundClips';
 import { recoverAssetBlobFromStorage } from './projectStorage';
 import { safeReadResponseJson } from './safeJson';
 import { clamp } from './time';
@@ -609,8 +610,9 @@ export async function extractTimelineAudioForCaptioning(
   hiddenTracks?: Record<string, boolean>,
   onProgress?: (update: AudioExtractionProgress) => void
 ): Promise<ExtractedTimelineAudio> {
+  const expandedClips = expandCompoundClips(clips, { hiddenTracks });
   const assetMap = new Map(assets.map((a) => [a.id, a]));
-  const rawAudioCandidates = clips
+  const rawAudioCandidates = expandedClips
     .filter(
       (c) =>
         (isAudioTrack(c.track) || (!c.textConfig && !c.stickerConfig)) &&
@@ -634,7 +636,7 @@ export async function extractTimelineAudioForCaptioning(
 
   // If no active audible timeline clips exist
   if (audioCandidates.length === 0) {
-    const hasTimelineMediaClip = clips.some(
+    const hasTimelineMediaClip = expandedClips.some(
       (c) =>
         (isAudioTrack(c.track) || (!c.textConfig && !c.stickerConfig)) &&
         (() => {
@@ -966,8 +968,9 @@ export async function detectOfflineSpeechSegments(
   duration: number;
   energyCurve?: OfflineAudioEnergyCurve;
 }> {
+  const expandedClips = expandCompoundClips(clips, { hiddenTracks });
   const assetMap = new Map(assets.map((a) => [a.id, a]));
-  const rawAudioCandidates = clips
+  const rawAudioCandidates = expandedClips
     .filter(
       (c) =>
         (isAudioTrack(c.track) || (!c.textConfig && !c.stickerConfig)) &&
@@ -982,11 +985,21 @@ export async function detectOfflineSpeechSegments(
     )
     .sort((a, b) => a.startTime - b.startTime);
 
+  const nonBgmNonSample = rawAudioCandidates.filter(
+    (c) => !c.isBgm && !assetMap.get(c.assetId)?.isSample
+  );
+  const nonBgmCandidates = rawAudioCandidates.filter((c) => !c.isBgm);
   const nonSampleCandidates = rawAudioCandidates.filter(
     (c) => !assetMap.get(c.assetId)?.isSample
   );
   const audioCandidates =
-    nonSampleCandidates.length > 0 ? nonSampleCandidates : rawAudioCandidates;
+    nonBgmNonSample.length > 0
+      ? nonBgmNonSample
+      : nonBgmCandidates.length > 0
+      ? nonBgmCandidates
+      : nonSampleCandidates.length > 0
+      ? nonSampleCandidates
+      : rawAudioCandidates;
 
   const extractViaFfmpegFallback = async (
     asset: MediaAsset,
@@ -1022,7 +1035,7 @@ export async function detectOfflineSpeechSegments(
       86400
     );
   } else if (audioCandidates.length === 0) {
-    const hasTimelineMediaClip = clips.some(
+    const hasTimelineMediaClip = expandedClips.some(
       (c) =>
         (isAudioTrack(c.track) || (!c.textConfig && !c.stickerConfig)) &&
         (() => {
@@ -1141,8 +1154,9 @@ export async function detectOfflineSpeechSegments(
     return { segments: [], startOffset: 0, duration: 0 };
   }
 
-  const noiseFloor = sorted[Math.floor(sorted.length * 0.2)] ?? 0;
-  const threshold = Math.max(noiseFloor * 2.1, peak * 0.065, 0.005);
+  const noiseFloor = sorted[Math.floor(sorted.length * 0.16)] ?? 0;
+  const medianEnergy = sorted[Math.floor(sorted.length * 0.5)] ?? 0;
+  const threshold = Math.max(noiseFloor * 1.9, medianEnergy * 0.36, peak * 0.055, 0.004);
 
   // Detect active spoken regions (allow brief natural micro-pauses <= 0.34s inside a phrase)
   const rawSegments: OfflineSyncedSegment[] = [];
@@ -1414,4 +1428,166 @@ export async function extractStandaloneAudioFromVideoAsset(
     method: 'ffmpeg',
   };
 }
+
+/**
+ * Detects rhythmic beat peaks across timeline audio/music clips using short-time
+ * onset energy flux so editors can drop snap-to-beat markers onto the ruler.
+ */
+export async function detectAudioBeatsFromTimeline(
+  clips: TimelineClip[],
+  assets: MediaAsset[],
+  decodedBuffers?: Map<string, AudioBuffer>,
+  options?: { minBeatSpacingSec?: number; maxBeats?: number }
+): Promise<{ beats: number[]; bpmEstimate: number | null }> {
+  const minSpacing = Math.max(0.22, options?.minBeatSpacingSec ?? 0.34);
+  const maxBeats = Math.max(8, options?.maxBeats ?? 240);
+
+  const expandedClips = expandCompoundClips(clips);
+  const assetById = new Map(assets.map((a) => [a.id, a]));
+  const audioCandidates = expandedClips.filter((c) => {
+    if (c.muted || c.volume <= 0 || c.duration < 0.4) return false;
+    const a = assetById.get(c.assetId);
+    return Boolean(a && (a.type === 'audio' || a.type === 'video'));
+  });
+  if (audioCandidates.length === 0) return { beats: [], bpmEstimate: null };
+
+  // Prefer BGM / music track when available for cleaner beat tracking
+  const bgmClips = audioCandidates.filter((c) => c.isBgm || c.audioRole === 'bgm');
+  const activeClips = bgmClips.length > 0 ? bgmClips : audioCandidates;
+
+  const mixRate = 4000;
+  const startOffset = Math.min(...activeClips.map((c) => c.startTime));
+  const endTime = Math.min(startOffset + 600, Math.max(...activeClips.map((c) => c.startTime + c.duration)));
+  const totalSpan = Math.max(0.5, endTime - startOffset);
+  const totalSamples = Math.max(1, Math.ceil(totalSpan * mixRate));
+  const mix = new Float32Array(totalSamples);
+
+  const AudioCtx =
+    typeof window !== 'undefined'
+      ? window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext
+      : undefined;
+  let decodeCtx: AudioContext | null = null;
+  let decodedAny = false;
+
+  try {
+    for (const clip of activeClips) {
+      const asset = assetById.get(clip.assetId);
+      if (!asset) continue;
+      let buf = decodedBuffers?.get(asset.id);
+      if (!buf && AudioCtx && asset.url) {
+        const blob = await fetchAssetBlobWithRecovery(asset, 15000);
+        if (blob) {
+          if (!decodeCtx) decodeCtx = new AudioCtx();
+          const arr = await blob.arrayBuffer();
+          buf = await withTimeout(decodeCtx.decodeAudioData(arr), 12000, 'Beat decode').catch(() => undefined);
+        }
+      }
+      if (!buf) continue;
+      decodedAny = true;
+
+      const ch0 = buf.getChannelData(0);
+      const srcRate = buf.sampleRate;
+      const speed = Math.max(0.25, clip.speed || 1);
+      const gain = clamp((clip.volume ?? 100) / 100, 0, 2);
+      const dstStart = Math.max(0, Math.floor((clip.startTime - startOffset) * mixRate));
+      const dstLen = Math.min(totalSamples - dstStart, Math.ceil(clip.duration * mixRate));
+      for (let i = 0; i < dstLen; i++) {
+        const tLocal = i / mixRate;
+        const srcSec = (clip.sourceOffset ?? 0) + tLocal * speed;
+        const sIdx = Math.floor(srcSec * srcRate);
+        if (sIdx >= 0 && sIdx < ch0.length) {
+          mix[dstStart + i] += ch0[sIdx] * gain;
+        }
+      }
+    }
+  } finally {
+    if (decodeCtx) {
+      await decodeCtx.close().catch(() => {});
+    }
+  }
+
+  if (!decodedAny) return { beats: [], bpmEstimate: null };
+
+  // Compute 20ms frame RMS energy + positive onset flux
+  const hop = Math.max(40, Math.floor(mixRate * 0.02));
+  const numFrames = Math.floor(mix.length / hop);
+  if (numFrames < 8) return { beats: [], bpmEstimate: null };
+
+  const energy = new Float32Array(numFrames);
+  const flux = new Float32Array(numFrames);
+  for (let f = 0; f < numFrames; f++) {
+    let sumSq = 0;
+    const base = f * hop;
+    for (let j = 0; j < hop; j++) {
+      const s = mix[base + j];
+      sumSq += s * s;
+    }
+    energy[f] = Math.sqrt(sumSq / hop);
+    if (f > 0) {
+      flux[f] = Math.max(0, energy[f] - energy[f - 1]);
+    }
+  }
+
+  // Adaptive threshold using local neighborhood mean + std deviation
+  const halfWin = 18; // ~0.36s each side
+  const candidates: Array<{ time: number; strength: number }> = [];
+  let maxFlux = 0;
+  for (let f = 1; f < numFrames - 1; f++) {
+    if (flux[f] > maxFlux) maxFlux = flux[f];
+  }
+  if (maxFlux < 0.008) return { beats: [], bpmEstimate: null };
+
+  for (let f = 2; f < numFrames - 2; f++) {
+    const val = flux[f];
+    if (val < flux[f - 1] || val < flux[f + 1]) continue;
+    const w0 = Math.max(0, f - halfWin);
+    const w1 = Math.min(numFrames - 1, f + halfWin);
+    let mean = 0;
+    for (let k = w0; k <= w1; k++) mean += flux[k];
+    mean /= w1 - w0 + 1;
+    let variance = 0;
+    for (let k = w0; k <= w1; k++) {
+      const d = flux[k] - mean;
+      variance += d * d;
+    }
+    const std = Math.sqrt(variance / (w1 - w0 + 1));
+    const thresh = Math.max(mean + std * 1.45, maxFlux * 0.22);
+    if (val >= thresh) {
+      candidates.push({
+        time: Number((startOffset + (f * hop) / mixRate).toFixed(2)),
+        strength: val,
+      });
+    }
+  }
+
+  // Greedy non-maximum suppression by minSpacing keeping strongest beats
+  const sortedByStrength = [...candidates].sort((a, b) => b.strength - a.strength);
+  const picked: number[] = [];
+  for (const cand of sortedByStrength) {
+    if (picked.length >= maxBeats) break;
+    if (picked.every((t) => Math.abs(t - cand.time) >= minSpacing)) {
+      picked.push(cand.time);
+    }
+  }
+  picked.sort((a, b) => a - b);
+
+  // Estimate median BPM from consecutive intervals
+  let bpmEstimate: number | null = null;
+  if (picked.length >= 4) {
+    const intervals: number[] = [];
+    for (let i = 1; i < picked.length; i++) {
+      const dt = picked[i] - picked[i - 1];
+      if (dt >= 0.28 && dt <= 1.25) intervals.push(dt);
+    }
+    if (intervals.length >= 3) {
+      intervals.sort((a, b) => a - b);
+      const medDt = intervals[Math.floor(intervals.length / 2)];
+      bpmEstimate = Math.round(clamp(60 / medDt, 55, 200));
+    }
+  }
+
+  return { beats: picked, bpmEstimate };
+}
+
 

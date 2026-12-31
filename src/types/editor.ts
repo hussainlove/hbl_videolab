@@ -1,4 +1,4 @@
-export type MediaType = 'video' | 'image' | 'audio' | 'motion';
+export type MediaType = 'video' | 'image' | 'audio' | 'motion' | 'compound';
 
 export type TrackKind = 'T' | 'V' | 'A';
 
@@ -8,6 +8,7 @@ export interface TrackControlState {
   locked: boolean;
   hidden: boolean;
   muted?: boolean;
+  solo?: boolean;
 }
 
 export type TrackSettingsMap = Record<string, TrackControlState>;
@@ -93,8 +94,13 @@ export function getTrackControl(
 ): TrackControlState {
   const entry = settings?.[trackId];
   return entry
-    ? { locked: Boolean(entry.locked), hidden: Boolean(entry.hidden), muted: Boolean(entry.muted) }
-    : { locked: false, hidden: false, muted: false };
+    ? {
+        locked: Boolean(entry.locked),
+        hidden: Boolean(entry.hidden),
+        muted: Boolean(entry.muted),
+        solo: Boolean(entry.solo),
+      }
+    : { locked: false, hidden: false, muted: false, solo: false };
 }
 
 export interface OrderedTrackInfo {
@@ -289,8 +295,20 @@ export function findOrExpandTrackForSpan(
   return makeTrackId(kind, maxIndex + 1);
 }
 
-export function getExpectedTrackKindForAsset(assetType: MediaType): TrackKind {
-  return assetType === 'audio' ? 'A' : 'V';
+export function getExpectedTrackKindForAsset(
+  assetType: MediaType,
+  asset?: Pick<MediaAsset, 'compoundChildren'>
+): TrackKind {
+  if (assetType === 'audio') return 'A';
+  if (
+    assetType === 'compound' &&
+    asset?.compoundChildren &&
+    asset.compoundChildren.length > 0 &&
+    asset.compoundChildren.every((child) => isAudioTrack(child.track))
+  ) {
+    return 'A';
+  }
+  return 'V';
 }
 
 export function getExpectedTrackKindForClip(clip: {
@@ -473,6 +491,7 @@ export type VisualEffectPreset =
   | 'black-noise'
   | 'white-noise'
   | 'bw-dust-noise'
+  | 'black-noise-dust'
   | 'frame-electro'
   | 'black-fade'
   | 'border'
@@ -971,6 +990,16 @@ export const VISUAL_EFFECT_PRESETS: VisualEffectInfo[] = [
     description: 'Monochrome black & white analog dust particles, film hair scratches & static noise speckles',
     accent: '#CBD5E1',
     defaultGlowColor: '#94A3B8',
+    defaultGlowIntensity: 0,
+    builtIn: true,
+  },
+  {
+    id: 'black-noise-dust',
+    label: 'Black Noise Dust',
+    category: 'Glitch',
+    description: 'Subtle dark black grain with light minimal film dust flecks and delicate micro-scratches',
+    accent: '#64748B',
+    defaultGlowColor: '#475569',
     defaultGlowIntensity: 0,
     builtIn: true,
   },
@@ -2266,7 +2295,15 @@ export const ANIMATION_PRESETS: AnimationPresetInfo[] = [
   },
 ];
 
-export type StickerCategory = 'Trending' | 'Subscribe' | 'Social' | 'Reactions' | 'Badges' | 'Arrows' | 'Audio Wave';
+export type StickerCategory =
+  | 'Trending'
+  | 'Lower Third'
+  | 'Subscribe'
+  | 'Social'
+  | 'Reactions'
+  | 'Badges'
+  | 'Arrows'
+  | 'Audio Wave';
 
 export type StickerStyleKind =
   | 'pill-badge'
@@ -2277,7 +2314,265 @@ export type StickerStyleKind =
   | 'hud-indicator'
   | 'star-rating'
   | 'audio-wave'
-  | 'subscribe-btn';
+  | 'subscribe-btn'
+  | 'social-lower-third';
+
+export type SocialPlatformId =
+  | 'youtube'
+  | 'instagram'
+  | 'tiktok'
+  | 'facebook'
+  | 'x'
+  | 'whatsapp'
+  | 'linkedin'
+  | 'snapchat'
+  | 'telegram'
+  | 'twitch'
+  | 'pinterest'
+  | 'threads';
+
+export type LowerThirdBadgeIcon =
+  | 'none'
+  | 'verified'
+  | 'live'
+  | 'mic'
+  | 'news'
+  | 'cinema'
+  | 'trophy'
+  | 'spark';
+
+export type LowerThirdVariant =
+  | 'ring-orbit'
+  | 'logo-pill'
+  | 'neon-glow-bar'
+  | 'glass-frosted'
+  | 'split-flap'
+  | 'pulse-radar'
+  | 'kinetic-ribbon'
+  | 'minimal-line'
+  | 'floating-card-3d'
+  | 'glitch-rgb'
+  | 'breaking-ticker'
+  | 'gradient-wave'
+  | 'editorial-brackets'
+  | 'cyber-hud'
+  | 'verified-creator'
+  | 'underline-brush'
+  | 'double-slash'
+  | 'podcast-wave'
+  | 'outline-stroke'
+  | 'typewriter-tag';
+
+export const LOWER_THIRD_STYLE_OPTIONS: Array<{ id: LowerThirdVariant; label: string }> = [
+  { id: 'ring-orbit', label: 'Orbit Rings + Pill Banner' },
+  { id: 'logo-pill', label: 'Bold Icon + Clean Capsule' },
+  { id: 'neon-glow-bar', label: 'Neon Glow Pulse Bar' },
+  { id: 'glass-frosted', label: 'Frosted Glass Capsule' },
+  { id: 'split-flap', label: 'Split Tab + Accent Stripe' },
+  { id: 'pulse-radar', label: 'Radar Wave + Clean Pill' },
+  { id: 'kinetic-ribbon', label: 'Kinetic Skewed Ribbon' },
+  { id: 'minimal-line', label: 'Minimalist Glowing Beam' },
+  { id: 'floating-card-3d', label: '3D Extruded Floating Pill' },
+  { id: 'glitch-rgb', label: 'RGB Cyber Glitch Bar' },
+  { id: 'breaking-ticker', label: 'Breaking News Live Ticker' },
+  { id: 'gradient-wave', label: 'Aurora Gradient Wave Pill' },
+  { id: 'editorial-brackets', label: 'Kinetic Corner Brackets' },
+  { id: 'cyber-hud', label: 'Cyber HUD Tech Frame' },
+  { id: 'verified-creator', label: 'Verified Check Creator Bar' },
+  { id: 'underline-brush', label: 'Signature Brush Sweep' },
+  { id: 'double-slash', label: 'Pro Sports Double Slash' },
+  { id: 'podcast-wave', label: 'Live Audio Equalizer Bar' },
+  { id: 'outline-stroke', label: 'Hollow Neon Outline Pill' },
+  { id: 'typewriter-tag', label: 'Documentary Cursor Reveal' },
+];
+
+export const SOCIAL_PLATFORM_CATALOG: Array<{
+  id: SocialPlatformId;
+  name: string;
+  primaryColor: string;
+  accentColor: string;
+}> = [
+  { id: 'youtube', name: 'YouTube', primaryColor: '#DC2626', accentColor: '#FF4D4D' },
+  { id: 'instagram', name: 'Instagram', primaryColor: '#E1306C', accentColor: '#F59E0B' },
+  { id: 'tiktok', name: 'TikTok', primaryColor: '#0F172A', accentColor: '#25F4EE' },
+  { id: 'facebook', name: 'Facebook', primaryColor: '#1877F2', accentColor: '#38BDF8' },
+  { id: 'x', name: 'X / Twitter', primaryColor: '#0F172A', accentColor: '#38BDF8' },
+  { id: 'whatsapp', name: 'WhatsApp', primaryColor: '#25D366', accentColor: '#128C7E' },
+  { id: 'linkedin', name: 'LinkedIn', primaryColor: '#0A66C2', accentColor: '#38BDF8' },
+  { id: 'snapchat', name: 'Snapchat', primaryColor: '#FACC15', accentColor: '#EAB308' },
+  { id: 'telegram', name: 'Telegram', primaryColor: '#229ED9', accentColor: '#38BDF8' },
+  { id: 'twitch', name: 'Twitch', primaryColor: '#9146FF', accentColor: '#C084FC' },
+  { id: 'pinterest', name: 'Pinterest', primaryColor: '#E60023', accentColor: '#FB7185' },
+  { id: 'threads', name: 'Threads', primaryColor: '#18181B', accentColor: '#A1A1AA' },
+];
+
+export const LOWER_THIRD_PRESET_STYLE_SPECS: Array<{
+  variant: LowerThirdVariant;
+  idSuffix: string;
+  shortTitle: string;
+  textColor: string;
+  description: string;
+}> = [
+  {
+    variant: 'ring-orbit',
+    idSuffix: 'orbit',
+    shortTitle: 'Orbit Ring',
+    textColor: '#0F172A',
+    description: 'Transparent circle badge, counter-orbiting rings & sliding white banner',
+  },
+  {
+    variant: 'logo-pill',
+    idSuffix: 'pill',
+    shortTitle: 'Clean Pill',
+    textColor: '#0F172A',
+    description: 'Bold rounded platform icon with sleek sliding white capsule bar',
+  },
+  {
+    variant: 'neon-glow-bar',
+    idSuffix: 'neon',
+    shortTitle: 'Neon Pulse',
+    textColor: '#FFFFFF',
+    description: 'Transparent glowing neon-ring badge with animated luminous edge runner',
+  },
+  {
+    variant: 'glass-frosted',
+    idSuffix: 'glass',
+    shortTitle: 'Glass Blur',
+    textColor: '#FFFFFF',
+    description: 'Translucent frosted glass capsule with specular shine sweep',
+  },
+  {
+    variant: 'split-flap',
+    idSuffix: 'split',
+    shortTitle: 'Split Tab',
+    textColor: '#0F172A',
+    description: 'Kinetic two-stage unfolding tab with crisp colored trailing accent',
+  },
+  {
+    variant: 'pulse-radar',
+    idSuffix: 'radar',
+    shortTitle: 'Radar Wave',
+    textColor: '#0F172A',
+    description: 'Expanding sonar radar pulse rings with clean sliding white capsule',
+  },
+  {
+    variant: 'kinetic-ribbon',
+    idSuffix: 'kinetic',
+    shortTitle: 'Kinetic Slash',
+    textColor: '#0F172A',
+    description: 'Angled broadcast parallelogram ribbon with dual sliding speed slashes',
+  },
+  {
+    variant: 'minimal-line',
+    idSuffix: 'minimal',
+    shortTitle: 'Minimal Beam',
+    textColor: '#FFFFFF',
+    description: 'Borderless floating icon with animated horizontal glow beam reveal',
+  },
+  {
+    variant: 'floating-card-3d',
+    idSuffix: '3d',
+    shortTitle: '3D Float',
+    textColor: '#0F172A',
+    description: '3D layered capsule with gentle hovering motion & glossy highlight',
+  },
+  {
+    variant: 'glitch-rgb',
+    idSuffix: 'glitch',
+    shortTitle: 'RGB Glitch',
+    textColor: '#FFFFFF',
+    description: 'High-energy cyan/magenta cyber glitch bar with laser scan sweep',
+  },
+  {
+    variant: 'breaking-ticker',
+    idSuffix: 'news',
+    shortTitle: 'Live Ticker',
+    textColor: '#0F172A',
+    description: 'Broadcast live-pulse bar with bold sliding dual-tone ribbon accent',
+  },
+  {
+    variant: 'gradient-wave',
+    idSuffix: 'gradient',
+    shortTitle: 'Aurora Pill',
+    textColor: '#FFFFFF',
+    description: 'Flowing live multi-stop gradient capsule with glossy sweep highlight',
+  },
+  {
+    variant: 'editorial-brackets',
+    idSuffix: 'brackets',
+    shortTitle: 'Brackets Reveal',
+    textColor: '#FFFFFF',
+    description: 'Zero-fill kinetic expanding corner brackets around bold floating text',
+  },
+  {
+    variant: 'cyber-hud',
+    idSuffix: 'hud',
+    shortTitle: 'Cyber HUD',
+    textColor: '#FFFFFF',
+    description: 'Notched sci-fi viewfinder corners with animated scanline telemetry rail',
+  },
+  {
+    variant: 'verified-creator',
+    idSuffix: 'verified',
+    shortTitle: 'Verified Check',
+    textColor: '#0F172A',
+    description: 'Floating creator pill with popping animated blue checkmark seal',
+  },
+  {
+    variant: 'underline-brush',
+    idSuffix: 'brush',
+    shortTitle: 'Brush Sweep',
+    textColor: '#FFFFFF',
+    description: 'No-background floating handle with animated luminous paint stroke underline',
+  },
+  {
+    variant: 'double-slash',
+    idSuffix: 'slash',
+    shortTitle: 'Sports Slash',
+    textColor: '#0F172A',
+    description: 'Pro broadcast twin speed slashes launching a beveled action strip',
+  },
+  {
+    variant: 'podcast-wave',
+    idSuffix: 'wave',
+    shortTitle: 'Audio Wave',
+    textColor: '#FFFFFF',
+    description: 'Translucent creator bar with live dancing equalizer spectrum bars',
+  },
+  {
+    variant: 'outline-stroke',
+    idSuffix: 'stroke',
+    shortTitle: 'Hollow Neon',
+    textColor: '#FFFFFF',
+    description: 'Transparent interior pill with animated luminous rotating gradient border',
+  },
+  {
+    variant: 'typewriter-tag',
+    idSuffix: 'cursor',
+    shortTitle: 'Cursor Tag',
+    textColor: '#FFFFFF',
+    description: 'Clean backgroundless documentary tag with animated blinking cursor rule',
+  },
+];
+
+const SOCIAL_LOWER_THIRD_PRESETS: StickerPresetInfo[] = SOCIAL_PLATFORM_CATALOG.flatMap((plat) =>
+  LOWER_THIRD_PRESET_STYLE_SPECS.map((spec) => ({
+    id: `lt-${plat.id}-${spec.idSuffix}`,
+    label: `${plat.name} · ${spec.shortTitle}`,
+    emoji: '',
+    category: 'Lower Third' as const,
+    kind: 'social-lower-third' as const,
+    socialPlatform: plat.id,
+    lowerThirdVariant: spec.variant,
+    description: `${plat.name}: ${spec.description} (transparent, no bg)`,
+    primaryColor:
+      spec.variant === 'logo-pill' && plat.id === 'youtube' ? '#FF0000' : plat.primaryColor,
+    accentColor: plat.accentColor,
+    textColor: spec.textColor,
+    showBadgeBg: false,
+    defaultSize: 132,
+  }))
+);
 
 export type SubscribeButtonVariant =
   | 'classic-red'
@@ -2324,7 +2619,8 @@ export type AudioWaveStyle =
   | 'neon-pill-eq'
   | 'stereo-wings'
   | 'beat-rings'
-  | 'pure-wave';
+  | 'pure-wave'
+  | 'white-mic-wave';
 
 export const AUDIO_WAVE_STYLE_OPTIONS: Array<{ id: AudioWaveStyle; label: string }> = [
   { id: 'classic-bars', label: 'Classic Equalizer Bars' },
@@ -2354,6 +2650,7 @@ export const AUDIO_WAVE_STYLE_OPTIONS: Array<{ id: AudioWaveStyle; label: string
   { id: 'stereo-wings', label: 'Symmetrical Stereo Wings Wave' },
   { id: 'beat-rings', label: 'Triple Sonic Beat Rings' },
   { id: 'pure-wave', label: 'PURE WAVE (No Outline, No Text)' },
+  { id: 'white-mic-wave', label: 'White Mic + Audio Wave' },
 ];
 
 export interface StickerConfig {
@@ -2364,6 +2661,8 @@ export interface StickerConfig {
   kind: StickerStyleKind;
   waveStyle?: AudioWaveStyle;
   subscribeVariant?: SubscribeButtonVariant;
+  socialPlatform?: SocialPlatformId;
+  lowerThirdVariant?: LowerThirdVariant;
   size: number;
   primaryColor: string;
   accentColor: string;
@@ -2379,6 +2678,8 @@ export interface StickerPresetInfo {
   kind: StickerStyleKind;
   waveStyle?: AudioWaveStyle;
   subscribeVariant?: SubscribeButtonVariant;
+  socialPlatform?: SocialPlatformId;
+  lowerThirdVariant?: LowerThirdVariant;
   description: string;
   primaryColor: string;
   accentColor: string;
@@ -2616,6 +2917,8 @@ export const FAMOUS_STICKERS: StickerPresetInfo[] = [
     showBadgeBg: true,
     defaultSize: 126,
   },
+  // Animated Transparent Social Media Lower Thirds (12 Platforms x 10 Animated Styles = 120 Presets, No Background)
+  ...SOCIAL_LOWER_THIRD_PRESETS,
   // Social & Creator Stickers
   {
     id: 'sub-youtube',
@@ -3516,6 +3819,20 @@ export const FAMOUS_STICKERS: StickerPresetInfo[] = [
     textColor: '#F8FAFC',
     showBadgeBg: false,
     defaultSize: 195,
+  },
+  {
+    id: 'wave-white-mic',
+    label: 'WHITE MIC WAVE',
+    emoji: '',
+    category: 'Audio Wave',
+    kind: 'audio-wave',
+    waveStyle: 'white-mic-wave',
+    description: 'Clean pure white microphone icon with animated white audio wave bars (no box or text)',
+    primaryColor: '#FFFFFF',
+    accentColor: '#F8FAFC',
+    textColor: '#FFFFFF',
+    showBadgeBg: false,
+    defaultSize: 210,
   },
   {
     id: 'wave-classic-eq',
@@ -4566,6 +4883,9 @@ export interface MediaAsset {
   defaultAnimationIn?: ClipAnimationPreset;
   defaultAnimationOut?: ClipAnimationPreset;
   defaultAnimationCombo?: ClipAnimationPreset;
+  isCompound?: boolean;
+  compoundChildren?: TimelineClip[];
+  compoundFileCount?: number;
 }
 
 export type CaptionStylePreset =
@@ -5550,6 +5870,11 @@ export interface TextConfig {
   captionScale?: number;
   textDirection?: 'auto' | 'ltr' | 'rtl';
   detectedLanguage?: string;
+  socialPlatform?: SocialPlatformId;
+  lowerThirdVariant?: LowerThirdVariant;
+  lowerThirdBadgeIcon?: LowerThirdBadgeIcon;
+  lowerThirdPrimaryColor?: string;
+  lowerThirdAccentColor?: string;
 }
 
 export type KeyframeEasing =
@@ -6149,6 +6474,7 @@ export interface TimelineClip {
   compoundChildren?: TimelineClip[];
   // Canvas Background / Fit (fills black bars behind shorts or scaled clips)
   mediaFitMode?: 'cover' | 'contain';
+  smartReframe?: boolean;
   bgFillMode?: 'none' | 'blur' | 'color';
   bgBlurStrength?: number;
   bgColor?: string;
@@ -6157,7 +6483,131 @@ export interface TimelineClip {
   duckingEnabled?: boolean;
   duckingAmount?: number;
   audioRole?: 'voice' | 'bgm' | 'sfx';
+  // Speed Ramp Velocity Preset
+  speedRamp?: SpeedRampPresetId;
+  // Audio EQ / Voice Enhance Preset
+  audioEqPreset?: AudioEqPresetId;
+  // Timeline Organization Color Tag
+  labelColor?: ClipLabelColor;
+  // Linked / Grouped Clips ID (Ctrl+G / Ctrl+Shift+G)
+  groupId?: string;
 }
+
+export type ClipLabelColor = 'none' | 'cyan' | 'amber' | 'rose' | 'emerald' | 'violet';
+
+export type AudioEqPresetId =
+  | 'normal'
+  | 'podcast'
+  | 'noise-cut'
+  | 'bass-boost'
+  | 'crisp-vocal'
+  | 'warm-cinema'
+  | 'telephone';
+
+export interface AudioEqPresetInfo {
+  id: AudioEqPresetId;
+  label: string;
+  description: string;
+}
+
+export const AUDIO_EQ_PRESETS: AudioEqPresetInfo[] = [
+  { id: 'normal', label: 'Normal', description: 'Unprocessed original audio' },
+  { id: 'podcast', label: 'Podcast', description: 'Warm chest + crisp presence + gentle leveling' },
+  { id: 'noise-cut', label: 'Voice Clean', description: 'Cuts low rumble & harsh hiss for clearer speech' },
+  { id: 'bass-boost', label: 'Bass Boost', description: 'Punchy low-end warmth for music & cinematic hits' },
+  { id: 'crisp-vocal', label: 'Crisp Vocal', description: 'High-clarity air & speech intelligibility' },
+  { id: 'warm-cinema', label: 'Warm', description: 'Smooth studio warmth with softened highs' },
+  { id: 'telephone', label: 'Radio / Phone', description: 'Band-pass vintage phone / walkie-talkie tone' },
+];
+
+export type TimelineMarkerColor = 'cyan' | 'amber' | 'rose' | 'emerald' | 'violet';
+
+export interface TimelineMarker {
+  id: string;
+  time: number;
+  label: string;
+  color: TimelineMarkerColor;
+  kind?: 'marker' | 'beat' | 'chapter';
+}
+
+export type SpeedRampPresetId =
+  | 'none'
+  | 'montage'
+  | 'hero'
+  | 'bullet'
+  | 'jump-cut'
+  | 'flash-in'
+  | 'flash-out';
+
+export interface SpeedRampPresetInfo {
+  id: SpeedRampPresetId;
+  label: string;
+  description: string;
+  segments: Array<{ fracStart: number; fracEnd: number; speed: number }>;
+}
+
+export const SPEED_RAMP_PRESETS: SpeedRampPresetInfo[] = [
+  { id: 'none', label: 'Normal', description: 'Constant 1× playback speed', segments: [{ fracStart: 0, fracEnd: 1, speed: 1 }] },
+  {
+    id: 'montage',
+    label: 'Montage',
+    description: 'Slow intro, fast burst, smooth slow outro',
+    segments: [
+      { fracStart: 0, fracEnd: 0.3, speed: 0.65 },
+      { fracStart: 0.3, fracEnd: 0.72, speed: 2.2 },
+      { fracStart: 0.72, fracEnd: 1, speed: 0.6 },
+    ],
+  },
+  {
+    id: 'hero',
+    label: 'Hero',
+    description: 'Fast entry, dramatic slow-motion peak, fast exit',
+    segments: [
+      { fracStart: 0, fracEnd: 0.28, speed: 2.4 },
+      { fracStart: 0.28, fracEnd: 0.74, speed: 0.45 },
+      { fracStart: 0.74, fracEnd: 1, speed: 2.2 },
+    ],
+  },
+  {
+    id: 'bullet',
+    label: 'Bullet',
+    description: 'Rapid ramp into deep 0.35× bullet time',
+    segments: [
+      { fracStart: 0, fracEnd: 0.22, speed: 2.8 },
+      { fracStart: 0.22, fracEnd: 0.8, speed: 0.35 },
+      { fracStart: 0.8, fracEnd: 1, speed: 1.5 },
+    ],
+  },
+  {
+    id: 'jump-cut',
+    label: 'Jump Cut',
+    description: 'Punchy rhythmic fast-slow-fast pacing',
+    segments: [
+      { fracStart: 0, fracEnd: 0.25, speed: 1.8 },
+      { fracStart: 0.25, fracEnd: 0.5, speed: 0.55 },
+      { fracStart: 0.5, fracEnd: 0.75, speed: 2.0 },
+      { fracStart: 0.75, fracEnd: 1, speed: 0.75 },
+    ],
+  },
+  {
+    id: 'flash-in',
+    label: 'Flash In',
+    description: 'Explosive 3× entry settling to crisp 1×',
+    segments: [
+      { fracStart: 0, fracEnd: 0.26, speed: 3.0 },
+      { fracStart: 0.26, fracEnd: 1, speed: 1.0 },
+    ],
+  },
+  {
+    id: 'flash-out',
+    label: 'Flash Out',
+    description: 'Crisp 1× body launching into 3× whip exit',
+    segments: [
+      { fracStart: 0, fracEnd: 0.72, speed: 1.0 },
+      { fracStart: 0.72, fracEnd: 1, speed: 3.0 },
+    ],
+  },
+];
 
 export type MusicCategory =
   | 'Islamic'
@@ -7364,6 +7814,469 @@ export const TITLE_AND_LOWER_THIRD_TEMPLATES: TitleTemplateItem[] = [
   },
 
   // Lower Third Formats
+  ...SOCIAL_PLATFORM_CATALOG.flatMap((plat) => {
+    const defaultTextByPlatform: Record<SocialPlatformId, string> = {
+      youtube: '@YourChannel',
+      instagram: '@yourhandle',
+      tiktok: '@your.tiktok',
+      facebook: 'Your Page Name',
+      x: '@yourhandle',
+      whatsapp: '+92 300 0000000',
+      linkedin: 'Your Name',
+      snapchat: '@yoursnap',
+      telegram: 't.me/YourChannel',
+      twitch: 'twitch.tv/yourname',
+      pinterest: '@yourpins',
+      threads: '@yourthreads',
+    };
+    const extraTags = plat.id === 'x' ? ['X', 'Twitter'] : [];
+    return LOWER_THIRD_PRESET_STYLE_SPECS.map((spec): TitleTemplateItem => ({
+      id: `title-lt-${plat.id}-${spec.idSuffix}`,
+      name: `${plat.name} · ${spec.shortTitle}`,
+      subtitle: `${plat.name}: ${spec.description} (no bg · editable)`,
+      category: 'Lower Thirds',
+      tags: ['Lower Thirds', 'Social', plat.name, ...extraTags, spec.shortTitle, spec.variant],
+      builtIn: true,
+      x: 0,
+      y: 30,
+      duration: 4.5,
+      config: {
+        text: defaultTextByPlatform[plat.id],
+        fontFamily: 'Plus Jakarta Sans',
+        fontSize: 34,
+        fontWeight: 700,
+        color: spec.textColor,
+        align: 'left',
+        hasScrim: false,
+        scrimOpacity: 0,
+        animation: 'none',
+        socialPlatform: plat.id,
+        lowerThirdVariant: spec.variant,
+        lowerThirdPrimaryColor:
+          spec.variant === 'logo-pill' && plat.id === 'youtube' ? '#FF0000' : plat.primaryColor,
+        lowerThirdAccentColor: plat.accentColor,
+      },
+    }));
+  }),
+  // Famous Broadcast, Creator, Documentary, Podcast, Sports & News Animated Lower Thirds (Transparent, Zero Bg)
+  {
+    id: 'title-lt-famous-breaking-live',
+    name: 'Breaking News · Live Ribbon',
+    subtitle: 'Broadcast live ticker pulse with crisp no-bg floating ribbon',
+    category: 'Lower Thirds',
+    tags: ['Lower Thirds', 'Famous', 'News', 'Live', 'Broadcast', 'Animated'],
+    builtIn: true,
+    x: -16,
+    y: 32,
+    duration: 4.5,
+    config: {
+      text: 'BREAKING NEWS\nLive Studio Update',
+      fontFamily: 'Oswald',
+      fontSize: 34,
+      fontWeight: 700,
+      color: '#0F172A',
+      align: 'left',
+      hasScrim: false,
+      scrimOpacity: 0,
+      animation: 'none',
+      lowerThirdVariant: 'breaking-ticker',
+      lowerThirdBadgeIcon: 'live',
+      lowerThirdPrimaryColor: '#DC2626',
+      lowerThirdAccentColor: '#FACC15',
+    },
+  },
+  {
+    id: 'title-lt-famous-verified-creator',
+    name: 'Verified Creator · Blue Check',
+    subtitle: 'Popping blue verified check pill with clean floating bio',
+    category: 'Lower Thirds',
+    tags: ['Lower Thirds', 'Famous', 'Verified', 'Creator', 'Animated'],
+    builtIn: true,
+    x: -18,
+    y: 31,
+    duration: 4.5,
+    config: {
+      text: 'Alex Mercer · Verified\nFilmmaker & Editor',
+      fontFamily: 'Plus Jakarta Sans',
+      fontSize: 32,
+      fontWeight: 700,
+      color: '#0F172A',
+      align: 'left',
+      hasScrim: false,
+      scrimOpacity: 0,
+      animation: 'none',
+      lowerThirdVariant: 'verified-creator',
+      lowerThirdBadgeIcon: 'verified',
+      lowerThirdPrimaryColor: '#0EA5E9',
+      lowerThirdAccentColor: '#38BDF8',
+    },
+  },
+  {
+    id: 'title-lt-famous-editorial-brackets',
+    name: 'Documentary · Bracket Bio',
+    subtitle: 'Zero-fill kinetic corner brackets revealing bold speaker title',
+    category: 'Lower Thirds',
+    tags: ['Lower Thirds', 'Famous', 'Documentary', 'Minimal', 'Brackets', 'Animated'],
+    builtIn: true,
+    x: -20,
+    y: 31,
+    duration: 4.5,
+    config: {
+      text: 'DR. SARAH KHAN\nChief Science Advisor',
+      fontFamily: 'Playfair Display',
+      fontSize: 34,
+      fontWeight: 700,
+      color: '#FFFFFF',
+      align: 'left',
+      hasScrim: false,
+      scrimOpacity: 0,
+      animation: 'none',
+      lowerThirdVariant: 'editorial-brackets',
+      lowerThirdBadgeIcon: 'none',
+      lowerThirdPrimaryColor: '#F59E0B',
+      lowerThirdAccentColor: '#38BDF8',
+    },
+  },
+  {
+    id: 'title-lt-famous-podcast-mic',
+    name: 'Podcast Host · Live Mic Wave',
+    subtitle: 'Mic badge & live dancing equalizer bars beside speaker name',
+    category: 'Lower Thirds',
+    tags: ['Lower Thirds', 'Famous', 'Podcast', 'Audio', 'Mic', 'Animated'],
+    builtIn: true,
+    x: -18,
+    y: 32,
+    duration: 4.5,
+    config: {
+      text: 'Host · Studio Mic\nEpisode 42 Live',
+      fontFamily: 'Plus Jakarta Sans',
+      fontSize: 32,
+      fontWeight: 700,
+      color: '#FFFFFF',
+      align: 'left',
+      hasScrim: false,
+      scrimOpacity: 0,
+      animation: 'none',
+      lowerThirdVariant: 'podcast-wave',
+      lowerThirdBadgeIcon: 'mic',
+      lowerThirdPrimaryColor: '#8B5CF6',
+      lowerThirdAccentColor: '#22D3EE',
+    },
+  },
+  {
+    id: 'title-lt-famous-sports-slash',
+    name: 'Sports Broadcast · Double Slash',
+    subtitle: 'High-velocity twin speed slashes with beveled match card',
+    category: 'Lower Thirds',
+    tags: ['Lower Thirds', 'Famous', 'Sports', 'Broadcast', 'Slash', 'Animated'],
+    builtIn: true,
+    x: -16,
+    y: 32,
+    duration: 4.5,
+    config: {
+      text: 'FINAL HIGHLIGHTS\nPlayer of the Match',
+      fontFamily: 'Oswald',
+      fontSize: 34,
+      fontWeight: 700,
+      color: '#0F172A',
+      align: 'left',
+      hasScrim: false,
+      scrimOpacity: 0,
+      animation: 'none',
+      lowerThirdVariant: 'double-slash',
+      lowerThirdBadgeIcon: 'trophy',
+      lowerThirdPrimaryColor: '#F59E0B',
+      lowerThirdAccentColor: '#EF4444',
+    },
+  },
+  {
+    id: 'title-lt-famous-brush-signature',
+    name: 'Signature Brush · Gold Sweep',
+    subtitle: 'Backgroundless creator signature with animated paint brush stroke',
+    category: 'Lower Thirds',
+    tags: ['Lower Thirds', 'Famous', 'Signature', 'Brush', 'Minimal', 'Animated'],
+    builtIn: true,
+    x: -18,
+    y: 32,
+    duration: 4.5,
+    config: {
+      text: 'Shot & Edited by Studio Lab',
+      fontFamily: 'Playfair Display',
+      fontSize: 34,
+      fontWeight: 700,
+      color: '#FFFFFF',
+      align: 'left',
+      hasScrim: false,
+      scrimOpacity: 0,
+      animation: 'none',
+      lowerThirdVariant: 'underline-brush',
+      lowerThirdBadgeIcon: 'spark',
+      lowerThirdPrimaryColor: '#F59E0B',
+      lowerThirdAccentColor: '#FDE047',
+    },
+  },
+  {
+    id: 'title-lt-famous-cyber-hud',
+    name: 'Gaming HUD · Cyber Viewfinder',
+    subtitle: 'Sci-fi notched corner HUD with scanning rail (transparent)',
+    category: 'Lower Thirds',
+    tags: ['Lower Thirds', 'Famous', 'Gaming', 'Cyber', 'HUD', 'Animated'],
+    builtIn: true,
+    x: -18,
+    y: 32,
+    duration: 4.5,
+    config: {
+      text: 'PRO ARENA // LIVE STREAM',
+      fontFamily: 'JetBrains Mono',
+      fontSize: 30,
+      fontWeight: 700,
+      color: '#FFFFFF',
+      align: 'left',
+      hasScrim: false,
+      scrimOpacity: 0,
+      animation: 'none',
+      lowerThirdVariant: 'cyber-hud',
+      lowerThirdBadgeIcon: 'spark',
+      lowerThirdPrimaryColor: '#06B6D4',
+      lowerThirdAccentColor: '#EC4899',
+    },
+  },
+  {
+    id: 'title-lt-famous-aurora-gradient',
+    name: 'Aurora Wave · Creator Capsule',
+    subtitle: 'Flowing multi-stop gradient pill with specular glass shine',
+    category: 'Lower Thirds',
+    tags: ['Lower Thirds', 'Famous', 'Gradient', 'Creator', 'Animated'],
+    builtIn: true,
+    x: -18,
+    y: 32,
+    duration: 4.5,
+    config: {
+      text: 'Featured Guest · Special Talk',
+      fontFamily: 'Plus Jakarta Sans',
+      fontSize: 32,
+      fontWeight: 700,
+      color: '#FFFFFF',
+      align: 'left',
+      hasScrim: false,
+      scrimOpacity: 0,
+      animation: 'none',
+      lowerThirdVariant: 'gradient-wave',
+      lowerThirdBadgeIcon: 'verified',
+      lowerThirdPrimaryColor: '#6366F1',
+      lowerThirdAccentColor: '#EC4899',
+    },
+  },
+  {
+    id: 'title-lt-famous-hollow-outline',
+    name: 'Hollow Neon · Electric Stroke',
+    subtitle: 'Fully transparent interior with luminous dual-color animated outline',
+    category: 'Lower Thirds',
+    tags: ['Lower Thirds', 'Famous', 'Neon', 'Outline', 'Animated'],
+    builtIn: true,
+    x: -18,
+    y: 32,
+    duration: 4.5,
+    config: {
+      text: 'NIGHT EDITION · PODCAST',
+      fontFamily: 'Plus Jakarta Sans',
+      fontSize: 32,
+      fontWeight: 700,
+      color: '#FFFFFF',
+      align: 'left',
+      hasScrim: false,
+      scrimOpacity: 0,
+      animation: 'none',
+      lowerThirdVariant: 'outline-stroke',
+      lowerThirdBadgeIcon: 'none',
+      lowerThirdPrimaryColor: '#22D3EE',
+      lowerThirdAccentColor: '#A855F7',
+    },
+  },
+  {
+    id: 'title-lt-famous-cinema-cursor',
+    name: 'Cinema Credit · Cursor Reveal',
+    subtitle: 'Clean backgroundless director credit with blinking cursor bar',
+    category: 'Lower Thirds',
+    tags: ['Lower Thirds', 'Famous', 'Cinema', 'Director', 'Documentary', 'Animated'],
+    builtIn: true,
+    x: -20,
+    y: 32,
+    duration: 4.5,
+    config: {
+      text: 'Directed by A. Rahman · Karachi',
+      fontFamily: 'JetBrains Mono',
+      fontSize: 30,
+      fontWeight: 700,
+      color: '#FFFFFF',
+      align: 'left',
+      hasScrim: false,
+      scrimOpacity: 0,
+      animation: 'none',
+      lowerThirdVariant: 'typewriter-tag',
+      lowerThirdBadgeIcon: 'cinema',
+      lowerThirdPrimaryColor: '#38BDF8',
+      lowerThirdAccentColor: '#FACC15',
+    },
+  },
+  {
+    id: 'title-lt-famous-urdu-news',
+    name: 'Urdu News · Live Lower Third',
+    subtitle: 'RTL Nastaliq breaking broadcast bar with live pulse beacon',
+    category: 'Lower Thirds',
+    tags: ['Lower Thirds', 'Famous', 'Urdu', 'News', 'RTL', 'Animated'],
+    builtIn: true,
+    x: 16,
+    y: 32,
+    duration: 4.5,
+    config: {
+      text: 'بریکنگ نیوز · براہِ راست نشریات',
+      fontFamily: 'Noto Nastaliq Urdu',
+      fontSize: 34,
+      fontWeight: 700,
+      color: '#0F172A',
+      align: 'left',
+      textDirection: 'rtl',
+      hasScrim: false,
+      scrimOpacity: 0,
+      animation: 'none',
+      lowerThirdVariant: 'breaking-ticker',
+      lowerThirdBadgeIcon: 'news',
+      lowerThirdPrimaryColor: '#DC2626',
+      lowerThirdAccentColor: '#FACC15',
+    },
+  },
+  {
+    id: 'title-lt-famous-urdu-brackets',
+    name: 'Urdu Documentary · Bracket Bio',
+    subtitle: 'Clean RTL floating Nastaliq bio with kinetic corner brackets',
+    category: 'Lower Thirds',
+    tags: ['Lower Thirds', 'Famous', 'Urdu', 'Documentary', 'RTL', 'Animated'],
+    builtIn: true,
+    x: 18,
+    y: 32,
+    duration: 4.5,
+    config: {
+      text: 'خصوصی گفتگو · اسٹوڈیو رپورٹ',
+      fontFamily: 'Noto Nastaliq Urdu',
+      fontSize: 34,
+      fontWeight: 700,
+      color: '#FFFFFF',
+      align: 'left',
+      textDirection: 'rtl',
+      hasScrim: false,
+      scrimOpacity: 0,
+      animation: 'none',
+      lowerThirdVariant: 'editorial-brackets',
+      lowerThirdBadgeIcon: 'none',
+      lowerThirdPrimaryColor: '#F59E0B',
+      lowerThirdAccentColor: '#38BDF8',
+    },
+  },
+  {
+    id: 'title-lt-famous-location-beam',
+    name: 'Travel Vlog · Location Glow Beam',
+    subtitle: 'Transparent location name floating above animated light beam',
+    category: 'Lower Thirds',
+    tags: ['Lower Thirds', 'Famous', 'Travel', 'Location', 'Vlog', 'Animated'],
+    builtIn: true,
+    x: -20,
+    y: 32,
+    duration: 4.5,
+    config: {
+      text: 'Hunza Valley · 06:15 AM',
+      fontFamily: 'Plus Jakarta Sans',
+      fontSize: 32,
+      fontWeight: 700,
+      color: '#FFFFFF',
+      align: 'left',
+      hasScrim: false,
+      scrimOpacity: 0,
+      animation: 'none',
+      lowerThirdVariant: 'minimal-line',
+      lowerThirdBadgeIcon: 'spark',
+      lowerThirdPrimaryColor: '#10B981',
+      lowerThirdAccentColor: '#38BDF8',
+    },
+  },
+  {
+    id: 'title-lt-famous-keynote-3d',
+    name: 'Keynote Speaker · 3D Floating Pill',
+    subtitle: '3D hovering verified pill for talks, tutorials & interviews',
+    category: 'Lower Thirds',
+    tags: ['Lower Thirds', 'Famous', 'Keynote', 'Speaker', '3D', 'Animated'],
+    builtIn: true,
+    x: -18,
+    y: 32,
+    duration: 4.5,
+    config: {
+      text: 'Zara Ahmed · Product Lead',
+      fontFamily: 'Plus Jakarta Sans',
+      fontSize: 32,
+      fontWeight: 700,
+      color: '#0F172A',
+      align: 'left',
+      hasScrim: false,
+      scrimOpacity: 0,
+      animation: 'none',
+      lowerThirdVariant: 'floating-card-3d',
+      lowerThirdBadgeIcon: 'verified',
+      lowerThirdPrimaryColor: '#2563EB',
+      lowerThirdAccentColor: '#60A5FA',
+    },
+  },
+  {
+    id: 'title-lt-famous-glass-cinema',
+    name: 'Glass Editorial · Interview Tag',
+    subtitle: 'Frosted transparent glass pill with specular sweep',
+    category: 'Lower Thirds',
+    tags: ['Lower Thirds', 'Famous', 'Glass', 'Editorial', 'Cinema', 'Animated'],
+    builtIn: true,
+    x: -18,
+    y: 32,
+    duration: 4.5,
+    config: {
+      text: 'Behind The Scenes · Director Cut',
+      fontFamily: 'Plus Jakarta Sans',
+      fontSize: 32,
+      fontWeight: 700,
+      color: '#FFFFFF',
+      align: 'left',
+      hasScrim: false,
+      scrimOpacity: 0,
+      animation: 'none',
+      lowerThirdVariant: 'glass-frosted',
+      lowerThirdBadgeIcon: 'cinema',
+      lowerThirdPrimaryColor: '#38BDF8',
+      lowerThirdAccentColor: '#F8FAFC',
+    },
+  },
+  {
+    id: 'title-lt-famous-split-report',
+    name: 'Special Report · Split Accent Bar',
+    subtitle: 'Two-stage unfolding white capsule with bold editorial divider',
+    category: 'Lower Thirds',
+    tags: ['Lower Thirds', 'Famous', 'Report', 'Split', 'Broadcast', 'Animated'],
+    builtIn: true,
+    x: -18,
+    y: 32,
+    duration: 4.5,
+    config: {
+      text: 'SPECIAL REPORT · Exclusive',
+      fontFamily: 'Plus Jakarta Sans',
+      fontSize: 32,
+      fontWeight: 700,
+      color: '#0F172A',
+      align: 'left',
+      hasScrim: false,
+      scrimOpacity: 0,
+      animation: 'none',
+      lowerThirdVariant: 'split-flap',
+      lowerThirdBadgeIcon: 'news',
+      lowerThirdPrimaryColor: '#DC2626',
+      lowerThirdAccentColor: '#0EA5E9',
+    },
+  },
   {
     id: 'lower-third',
     name: 'Lower Third · Monospace',

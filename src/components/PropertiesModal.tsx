@@ -53,9 +53,15 @@ import {
   GLOW_COLOR_SWATCHES,
   isAudioTrack,
   KenBurnsPreset,
+  LOWER_THIRD_PRESET_STYLE_SPECS,
+  LOWER_THIRD_STYLE_OPTIONS,
+  LowerThirdBadgeIcon,
+  LowerThirdVariant,
   MASK_PRESETS,
   MaskShape,
   MediaAsset,
+  SOCIAL_PLATFORM_CATALOG,
+  SocialPlatformId,
   TextAnimation,
   TextConfig,
   TimelineClip,
@@ -1323,7 +1329,7 @@ export function PropertiesModal({
                       </div>
                     )}
 
-                    {isSticker && clipEntity.stickerConfig && showClipSection('sticker label emoji size primary accent text badge audio wave equalizer mp3 player') && (
+                    {isSticker && clipEntity.stickerConfig && showClipSection('sticker label emoji size primary accent text badge audio wave equalizer mp3 player lower third social platform') && (
                       <div className="p-3.5 rounded-lg bg-[#090C13] border border-white/[0.08] space-y-3">
                         {clipEntity.stickerConfig.kind === 'audio-wave' && (
                           <div className="space-y-1">
@@ -1350,6 +1356,31 @@ export function PropertiesModal({
                             </select>
                           </div>
                         )}
+                        {clipEntity.stickerConfig.kind === 'social-lower-third' && (
+                          <div className="space-y-1">
+                            <label className="block text-[11px] text-slate-400">
+                              Lower Third Style
+                            </label>
+                            <select
+                              value={clipEntity.stickerConfig.lowerThirdVariant ?? 'ring-orbit'}
+                              onChange={(e) =>
+                                onUpdateClip(clipEntity.id, {
+                                  stickerConfig: {
+                                    ...clipEntity.stickerConfig!,
+                                    lowerThirdVariant: e.target.value as LowerThirdVariant,
+                                  },
+                                })
+                              }
+                              className="w-full px-3 py-1.5 text-xs text-slate-100 bg-[#07090F] border border-white/[0.1] rounded-lg focus:outline-none focus:border-fuchsia-400"
+                            >
+                              {LOWER_THIRD_STYLE_OPTIONS.map((opt) => (
+                                <option key={opt.id} value={opt.id}>
+                                  {opt.label}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        )}
                         <div className="grid grid-cols-[1fr_80px] gap-2.5">
                           <input
                             type="text"
@@ -1364,7 +1395,11 @@ export function PropertiesModal({
                                 },
                               });
                             }}
-                            placeholder="Sticker label"
+                            placeholder={
+                              clipEntity.stickerConfig.kind === 'social-lower-third'
+                                ? '@yourhandle (optional)'
+                                : 'Sticker label'
+                            }
                             className="w-full px-3 py-1.5 text-xs text-slate-100 bg-[#07090F] border border-white/[0.1] rounded-lg focus:outline-none focus:border-fuchsia-400"
                           />
                           <input
@@ -1594,20 +1629,117 @@ export function PropertiesModal({
                               className="w-5 h-5 bg-transparent border-0 p-0 cursor-pointer"
                             />
                           </div>
-                          <label className="flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={clipEntity.textConfig.hasScrim}
-                              onChange={(e) =>
-                                onUpdateClip(clipEntity.id, {
-                                  textConfig: { ...clipEntity.textConfig!, hasScrim: e.target.checked },
-                                })
-                              }
-                              className="accent-sky-400 rounded"
-                            />
-                            <span>Scrim</span>
-                          </label>
+                          {!clipEntity.textConfig.socialPlatform && (
+                            <label className="flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={clipEntity.textConfig.hasScrim}
+                                onChange={(e) =>
+                                  onUpdateClip(clipEntity.id, {
+                                    textConfig: { ...clipEntity.textConfig!, hasScrim: e.target.checked },
+                                  })
+                                }
+                                className="accent-sky-400 rounded"
+                              />
+                              <span>Scrim</span>
+                            </label>
+                          )}
                         </div>
+
+                        {clipEntity.textConfig.lowerThirdVariant &&
+                          (clipEntity.textConfig.socialPlatform ||
+                            clipEntity.textConfig.lowerThirdBadgeIcon) && (
+                            <div className="pt-2.5 border-t border-white/[0.08] space-y-2">
+                              <span className="block text-[11px] font-semibold text-slate-200">
+                                {clipEntity.textConfig.socialPlatform
+                                  ? 'Social Lower Third Style'
+                                  : 'Animated Lower Third Style'}
+                              </span>
+                              <div className="grid grid-cols-2 gap-2.5">
+                                {clipEntity.textConfig.socialPlatform ? (
+                                  <select
+                                    value={clipEntity.textConfig.socialPlatform}
+                                    onChange={(e) => {
+                                      const nextPlatId = e.target.value as SocialPlatformId;
+                                      const plat = SOCIAL_PLATFORM_CATALOG.find(
+                                        (p) => p.id === nextPlatId
+                                      );
+                                      onUpdateClip(clipEntity.id, {
+                                        textConfig: {
+                                          ...clipEntity.textConfig!,
+                                          socialPlatform: nextPlatId,
+                                          lowerThirdPrimaryColor:
+                                            plat?.primaryColor ??
+                                            clipEntity.textConfig!.lowerThirdPrimaryColor,
+                                          lowerThirdAccentColor:
+                                            plat?.accentColor ??
+                                            clipEntity.textConfig!.lowerThirdAccentColor,
+                                        },
+                                      });
+                                    }}
+                                    className="px-2.5 py-1.5 text-xs text-slate-100 bg-[#07090F] border border-white/[0.1] rounded-lg"
+                                  >
+                                    {SOCIAL_PLATFORM_CATALOG.map((plat) => (
+                                      <option key={plat.id} value={plat.id}>
+                                        {plat.name}
+                                      </option>
+                                    ))}
+                                  </select>
+                                ) : (
+                                  <select
+                                    value={clipEntity.textConfig.lowerThirdBadgeIcon ?? 'none'}
+                                    onChange={(e) => {
+                                      onUpdateClip(clipEntity.id, {
+                                        textConfig: {
+                                          ...clipEntity.textConfig!,
+                                          lowerThirdBadgeIcon:
+                                            e.target.value as LowerThirdBadgeIcon,
+                                        },
+                                      });
+                                    }}
+                                    className="px-2.5 py-1.5 text-xs text-slate-100 bg-[#07090F] border border-white/[0.1] rounded-lg"
+                                  >
+                                    <option value="none">Text Only (No Badge)</option>
+                                    <option value="verified">Verified Check</option>
+                                    <option value="live">Live Signal</option>
+                                    <option value="news">Breaking News</option>
+                                    <option value="mic">Podcast Mic</option>
+                                    <option value="cinema">Cinema Reel</option>
+                                    <option value="trophy">Sports Trophy</option>
+                                    <option value="spark">Creator Spark</option>
+                                  </select>
+                                )}
+                                <select
+                                  value={clipEntity.textConfig.lowerThirdVariant}
+                                  onChange={(e) => {
+                                    const nextVar = e.target.value as LowerThirdVariant;
+                                    const spec = LOWER_THIRD_PRESET_STYLE_SPECS.find(
+                                      (s) => s.variant === nextVar
+                                    );
+                                    const curColor = clipEntity.textConfig!.color.toUpperCase();
+                                    const nextColor =
+                                      spec && (curColor === '#0F172A' || curColor === '#FFFFFF')
+                                        ? spec.textColor
+                                        : clipEntity.textConfig!.color;
+                                    onUpdateClip(clipEntity.id, {
+                                      textConfig: {
+                                        ...clipEntity.textConfig!,
+                                        lowerThirdVariant: nextVar,
+                                        color: nextColor,
+                                      },
+                                    });
+                                  }}
+                                  className="px-2.5 py-1.5 text-xs text-slate-100 bg-[#07090F] border border-white/[0.1] rounded-lg"
+                                >
+                                  {LOWER_THIRD_STYLE_OPTIONS.map((opt) => (
+                                    <option key={opt.id} value={opt.id}>
+                                      {opt.label}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                            </div>
+                          )}
 
                         <div className="pt-2.5 border-t border-white/[0.08] space-y-2.5">
                           <div className="flex items-center justify-between gap-2">

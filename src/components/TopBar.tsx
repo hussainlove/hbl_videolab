@@ -1,4 +1,4 @@
-import { Check, Cpu, FolderOutput, Home, Loader2, Redo2, RotateCcw, Save, Undo2 } from 'lucide-react';
+import { Check, Cpu, FolderOutput, Home, Keyboard, Loader2, Redo2, RotateCcw, Save, Search, Undo2 } from 'lucide-react';
 import { AspectRatio, ContextPropertiesTarget } from '../types/editor';
 import { DirectPrerenderStatus } from '../utils/directPrerender';
 import { BrandWordmark } from './BrandWordmark';
@@ -26,6 +26,8 @@ interface TopBarProps {
   hasContent?: boolean;
   prerenderStatus?: DirectPrerenderStatus;
   onManualRender?: () => void;
+  onOpenCommandPalette?: () => void;
+  onOpenShortcuts?: () => void;
   onOpenProperties: (target: ContextPropertiesTarget) => void;
 }
 
@@ -53,6 +55,8 @@ export function TopBar({
   hasContent = hasClips,
   prerenderStatus,
   onManualRender,
+  onOpenCommandPalette,
+  onOpenShortcuts,
   onOpenProperties,
 }: TopBarProps) {
   const autoSaveTimeLabel = lastAutoSavedAt
@@ -189,8 +193,31 @@ export function TopBar({
         </div>
       </div>
 
-      {/* Zone 3: Install App, Save Project, Save As & Export Video */}
+      {/* Zone 3: Command Palette, Install App, Save Project, Save As & Export Video */}
       <div className="flex items-center gap-1 shrink-0">
+        {onOpenCommandPalette && (
+          <button
+            type="button"
+            onClick={onOpenCommandPalette}
+            title="Quick Command Palette (Ctrl/Cmd+K)"
+            className="glow-btn flex items-center gap-1 h-6 px-1.5 text-[10px] font-medium rounded border bg-[#070A11] border-white/[0.1] text-slate-300 hover:text-white hover:border-sky-400/45 whitespace-nowrap shrink-0"
+          >
+            <Search className="w-2.5 h-2.5 text-sky-400" />
+            <span className="hidden xl:inline font-mono text-[9.5px] text-slate-400">Ctrl+K</span>
+          </button>
+        )}
+        {onOpenShortcuts && (
+          <button
+            type="button"
+            onClick={onOpenShortcuts}
+            title="Keyboard Shortcuts Reference (? or F1)"
+            aria-label="Keyboard Shortcuts"
+            className="glow-btn flex items-center gap-1 h-6 px-1.5 text-[10px] font-medium rounded border bg-[#070A11] border-white/[0.1] text-slate-300 hover:text-white hover:border-amber-400/45 whitespace-nowrap shrink-0"
+          >
+            <Keyboard className="w-3 h-3 text-amber-300" />
+            <span className="hidden 2xl:inline text-[9.5px] text-slate-400">?</span>
+          </button>
+        )}
         <PWAInstallButton compact />
         <div className="flex items-center gap-1 shrink-0">
           <button
